@@ -50015,6 +50015,9 @@ mod fast_exec {
         pub r_val0: [u64; 3],
         pub r_tag: [u32; 3],
         pub rel_ops: [i32; 3],
+        pub ov_ob: i16,
+        pub ov_oa: i16,
+        pub ov_cov: i16,
         pub fast_ok: bool,
     }
     const OV_KEY_CACHE_EMPTY: OvKeyCache = OvKeyCache {
@@ -50025,6 +50028,9 @@ mod fast_exec {
         r_val0: [0; 3],
         r_tag: [0; 3],
         rel_ops: [0; 3],
+        ov_ob: 0,
+        ov_oa: 0,
+        ov_cov: -1,
         fast_ok: false,
     };
 
@@ -50032,6 +50038,30 @@ mod fast_exec {
     fn read_ov_fast_tag(r: &FCellRead) -> u32 {
         match r.kind {
             9 | 10 | 14 | 15 => (r.kind as u32) | ((r.arg as u32) << 8),
+            0 => {
+                if r.val[2] == 0 && (r.val[1] == VAL_FALSE || r.val[1] == VAL_TRUE) {
+                    ((r.arg as u32) << 8) | (((r.val[1] == VAL_TRUE) as u32) << 16)
+                } else {
+                    u32::MAX
+                }
+            }
+            1 | 2 => {
+                if r.val[2] == 0 {
+                    if r.val[1] == VAL_NONE {
+                        (r.kind as u32) | ((r.arg as u32) << 8) | (1 << 16)
+                    } else if (r.val[1] & !0xF_00FF) == IMM_CONST {
+                        (r.kind as u32)
+                            | ((r.arg as u32) << 8)
+                            | (2 << 16)
+                            | ((((r.val[1] >> 16) & 0xF) as u32) << 20)
+                            | (((r.val[1] & 0xFF) as u32) << 24)
+                    } else {
+                        u32::MAX
+                    }
+                } else {
+                    u32::MAX
+                }
+            }
             6 => {
                 if r.val[0] != 0 {
                     6 | ((r.arg as u32) << 8)
@@ -51958,6 +51988,9 @@ mod fast_exec {
         pub ov_ob: [i16; 64],     // compact OvProfile mops[0].0 (i16::MAX if n_mops == 0)
         pub ov_oa: [i16; 64],     // compact OvProfile mops[0].1 (i16::MIN if n_mops == 0)
         pub ov_cov: [i16; 64],    // compact OvProfile covered_hi (-1 if unpopulated or n_mops > 1)
+        pub watch_cell: [u16; 64],
+        pub watch_items: [u32; 64],
+        pub watch_flags: [u8; 64],
     }
 
     impl SleepHotSoa {
@@ -51978,11 +52011,20 @@ mod fast_exec {
                 ov_ob: [0; 64],
                 ov_oa: [0; 64],
                 ov_cov: [-1; 64],
+                watch_cell: [0xFFFF; 64],
+                watch_items: [0; 64],
+                watch_flags: [0; 64],
             })
         }
         #[inline(always)]
         pub fn clear_masks(&mut self) {
             self.blk8_mask = [0; 8];
+        }
+        #[inline(always)]
+        pub unsafe fn set_watch(&mut self, k: usize, wc: u16, wi: u32, wf: u8) {
+            *self.watch_cell.get_unchecked_mut(k) = wc;
+            *self.watch_items.get_unchecked_mut(k) = wi;
+            *self.watch_flags.get_unchecked_mut(k) = wf;
         }
         #[inline(always)]
         pub unsafe fn set(&mut self, k: usize, h: CellSleeperHot) {
@@ -52020,7 +52062,91 @@ mod fast_exec {
             *self.ov_ob.get_unchecked_mut(dst) = *self.ov_ob.get_unchecked(src);
             *self.ov_oa.get_unchecked_mut(dst) = *self.ov_oa.get_unchecked(src);
             *self.ov_cov.get_unchecked_mut(dst) = *self.ov_cov.get_unchecked(src);
+            *self.watch_cell.get_unchecked_mut(dst) = *self.watch_cell.get_unchecked(src);
+            *self.watch_items.get_unchecked_mut(dst) = *self.watch_items.get_unchecked(src);
+            *self.watch_flags.get_unchecked_mut(dst) = *self.watch_flags.get_unchecked(src);
         }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,bmi1,bmi2,popcnt")]
+    #[inline(always)]
+    unsafe fn prefilter_sleepers_avx2(
+        soa: &SleepHotSoa,
+        len: usize,
+        mut_cell: u16,
+        mut_items: u32,
+        mut_flags: u8,
+    ) -> u64 {
+        use std::arch::x86_64::*;
+        let valid_mask = if len >= 64 { !0u64 } else { (1u64 << len) - 1 };
+        let mut hit = 0u64;
+        if mut_cell != 0xFFFF {
+            let ptr = soa.watch_cell.as_ptr();
+            if mut_cell == 0xFFFE {
+                let vffff = _mm256_set1_epi16(-1i16);
+                let mut k = 0usize;
+                while k < len {
+                    let v = _mm256_loadu_si256(ptr.add(k) as *const __m256i);
+                    let neq = !(_mm256_movemask_epi8(_mm256_cmpeq_epi16(v, vffff)) as u32);
+                    let m16 = _pext_u32(neq, 0x5555_5555) as u64;
+                    hit |= m16 << k;
+                    k += 16;
+                }
+            } else {
+                let vcell = _mm256_set1_epi16(mut_cell as i16);
+                let vfffe = _mm256_set1_epi16(-2i16);
+                let mut k = 0usize;
+                while k < len {
+                    let v = _mm256_loadu_si256(ptr.add(k) as *const __m256i);
+                    let eq = _mm256_or_si256(_mm256_cmpeq_epi16(v, vcell), _mm256_cmpeq_epi16(v, vfffe));
+                    let mm = _mm256_movemask_epi8(eq) as u32;
+                    let m16 = _pext_u32(mm, 0x5555_5555) as u64;
+                    hit |= m16 << k;
+                    k += 16;
+                }
+            }
+        }
+        if mut_items != 0 {
+            let ptr = soa.watch_items.as_ptr();
+            let vmi = _mm256_set1_epi32(mut_items as i32);
+            let vzero = _mm256_setzero_si256();
+            let mut k = 0usize;
+            while k < len {
+                let v = _mm256_loadu_si256(ptr.add(k) as *const __m256i);
+                let eq0 = _mm256_cmpeq_epi32(_mm256_and_si256(v, vmi), vzero);
+                let nz = (!(_mm256_movemask_ps(_mm256_castsi256_ps(eq0)) as u32) & 0xFF) as u64;
+                hit |= nz << k;
+                k += 8;
+            }
+        }
+        if mut_flags != 0 {
+            let ptr = soa.watch_flags.as_ptr();
+            let vmf = _mm256_set1_epi8(mut_flags as i8);
+            let vzero = _mm256_setzero_si256();
+            let mut k = 0usize;
+            while k < len {
+                let v = _mm256_loadu_si256(ptr.add(k) as *const __m256i);
+                let eq0 = _mm256_cmpeq_epi8(_mm256_and_si256(v, vmf), vzero);
+                let nz = !(_mm256_movemask_epi8(eq0) as u32) as u64;
+                hit |= nz << k;
+                k += 32;
+            }
+        }
+        hit & valid_mask
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,bmi1,bmi2,popcnt")]
+    #[inline(never)]
+    unsafe fn prefilter_sleepers_avx2_fn(
+        soa: &SleepHotSoa,
+        len: usize,
+        mut_cell: u16,
+        mut_items: u32,
+        mut_flags: u8,
+    ) -> u64 {
+        prefilter_sleepers_avx2(soa, len, mut_cell, mut_items, mut_flags)
     }
 
     #[derive(Clone, Copy)]
@@ -52180,8 +52306,13 @@ mod fast_exec {
                 r_val0,
                 r_tag,
                 rel_ops,
+                ov_ob: 0,
+                ov_oa: 0,
+                ov_cov: -1,
                 fast_ok,
             };
+        } else {
+            d.ov_cache.ov_cov = -1;
         }
         k
     }
@@ -52198,6 +52329,7 @@ mod fast_exec {
         let n = pr.n as usize;
         if (pr.n13 | (pr.bad as u8)) != 0 || d.pass_depth > u16::MAX as usize {
             d.ov_key = 0;
+            d.ov_cache.ov_cov = -1;
             return 0;
         }
         let meta = (n as u64)
@@ -52229,7 +52361,35 @@ mod fast_exec {
             }
         }
         d.ov_key = 0;
+        d.ov_cache.ov_cov = -1;
         0
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,bmi1,bmi2,popcnt")]
+    #[inline(never)]
+    unsafe fn try_prepop_ov_soa_avx2(fe: &mut FastExec, dm: &mut FastDrone, si: usize, ssu: usize, p: i64) {
+        let ovk = validate_sticky_ov_key(dm, p);
+        if ovk != 0 {
+            *fe.sleeper_ov_key.get_unchecked_mut(si) = ovk;
+            *fe.sleep_soa.ov_ob.get_unchecked_mut(ssu) = dm.ov_cache.ov_ob;
+            *fe.sleep_soa.ov_oa.get_unchecked_mut(ssu) = dm.ov_cache.ov_oa;
+            *fe.sleep_soa.ov_cov.get_unchecked_mut(ssu) = dm.ov_cache.ov_cov;
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn try_prepop_ov_soa_scalar(fe: &mut FastExec, dm: &mut FastDrone, si: usize, ssu: usize, p: i64) {
+        let ovk = validate_sticky_ov_key(dm, p);
+        if ovk != 0 {
+            unsafe {
+                *fe.sleeper_ov_key.get_unchecked_mut(si) = ovk;
+                *fe.sleep_soa.ov_ob.get_unchecked_mut(ssu) = dm.ov_cache.ov_ob;
+                *fe.sleep_soa.ov_oa.get_unchecked_mut(ssu) = dm.ov_cache.ov_oa;
+                *fe.sleep_soa.ov_cov.get_unchecked_mut(ssu) = dm.ov_cache.ov_cov;
+            }
+        }
     }
 
     #[inline(never)]
@@ -52945,7 +53105,7 @@ mod fast_exec {
                 sleepers: Vec::new(),
                 cell_sleep_hot: SleepLen::new(),
                 sleep_soa: SleepHotSoa::new(),
-                cell_sleepers: Vec::new(),
+                cell_sleepers: Vec::with_capacity(64),
                 sleeper_slot: [0xFF; 64],
                 sleeper_ov_key: [0; 64],
                 maze_slot_drones: [0; 64],
@@ -53052,6 +53212,159 @@ mod fast_exec {
             self.maze_buckets_used = 0;
         }
 
+        #[cold]
+        #[inline(never)]
+        #[allow(clippy::too_many_arguments)]
+        unsafe fn push_cell_sleeper_direct_slow(
+            &mut self,
+            si: usize,
+            anchor: i64,
+            orig_a0: i64,
+            c0: i32,
+            wake_time: i64,
+            virt_over: u16,
+            p: u16,
+            lead: u16,
+            r1: u16,
+            pn: u8,
+            flags: u8,
+            virt_i: u8,
+            wi: u32,
+            wf: u8,
+            wc: u16,
+            wm: u8,
+            prev_rel_ops: &[i32; MAX_PASS_READS],
+            copy_rel_ops: bool,
+        ) -> usize {
+            let mut rel_ops = [0u16; 4];
+            if copy_rel_ops {
+                for rj in 1..((pn as usize) - 1) {
+                    *rel_ops.get_unchecked_mut(rj - 1) = *prev_rel_ops.get_unchecked(rj) as u16;
+                }
+            }
+            let hot = CellSleeperHot {
+                wake_time,
+                anchor: anchor as i32,
+                virt_over,
+                p,
+                lead,
+                r1,
+                si: si as u8,
+                pn,
+                flags,
+                virt_i,
+            };
+            let meta = CellSleeperMeta {
+                anchor,
+                orig_a0,
+                watch_items: wi,
+                c0,
+                si: si as u16,
+                watch_cell: wc,
+                rel_ops,
+                watch_flags: wf,
+                watch_maze: wm,
+                _pad: 0,
+            };
+            self.push_cell_sleeper_slow(hot, meta);
+            *self.sleeper_slot.get_unchecked(si) as usize
+        }
+
+        /// Direct zero-stack-struct SoA + metadata sleeper insertion for `skip_busy_waits_body` (`si < 64`).
+        /// Writes directly into `sleep_soa` and `cell_sleepers`, eliminating 24B `CellSleeperHot` + 40B `CellSleeperMeta`
+        /// stack materialization and the out-of-line `push_cell_sleeper_avx2` call!
+        #[inline(always)]
+        #[allow(clippy::too_many_arguments)]
+        unsafe fn push_cell_sleeper_direct(
+            &mut self,
+            si: usize,
+            bit: u64,
+            anchor: i64,
+            orig_a0: i64,
+            c0: i32,
+            wake_time: i64,
+            virt_over: u16,
+            p: u16,
+            lead: u16,
+            r1: u16,
+            pn: u8,
+            flags: u8,
+            virt_i: u8,
+            wi: u32,
+            wf: u8,
+            wc: u16,
+            wm: u8,
+            prev_rel_ops: &[i32; MAX_PASS_READS],
+            copy_rel_ops: bool,
+        ) -> usize {
+            let s = *self.sleeper_slot.get_unchecked(si);
+            if s == 0xFF {
+                *self.sleeper_ov_key.get_unchecked_mut(si) = 0;
+                self.m_sleeper_dirty &= !bit;
+                if pn != 1 || (flags & (2 | 4)) != 0 {
+                    self.m_sleep_non_pn1 |= bit;
+                }
+                if wm != 0xFF {
+                    let nb = Self::maze_bucket(wm);
+                    *self.maze_slot_drones.get_unchecked_mut(nb) |= bit;
+                    self.maze_buckets_used |= 1u64 << nb;
+                }
+                let k = self.cell_sleepers.len();
+                debug_assert!(k < 64);
+                let soa = &mut *self.sleep_soa;
+                *soa.anchor.get_unchecked_mut(k) = anchor as i32;
+                let pv = p as usize;
+                *soa.recip.get_unchecked_mut(k) = if pv >= 2 && pv < 256 {
+                    *RECIP32.get_unchecked(pv) as u32
+                } else {
+                    0
+                };
+                *soa.wake_time.get_unchecked_mut(k) = wake_time;
+                *soa.p.get_unchecked_mut(k) = p;
+                *soa.lead.get_unchecked_mut(k) = lead;
+                *soa.r1.get_unchecked_mut(k) = r1;
+                *soa.virt_over.get_unchecked_mut(k) = virt_over;
+                *soa.si.get_unchecked_mut(k) = si as u8;
+                *soa.pn.get_unchecked_mut(k) = pn;
+                *soa.flags.get_unchecked_mut(k) = flags;
+                *soa.virt_i.get_unchecked_mut(k) = virt_i;
+                *soa.ov_cov.get_unchecked_mut(k) = -1;
+                *soa.watch_cell.get_unchecked_mut(k) = wc;
+                *soa.watch_items.get_unchecked_mut(k) = wi;
+                *soa.watch_flags.get_unchecked_mut(k) = wf;
+                *soa.blk8_mask.get_unchecked_mut(k >> 3) |= bit;
+                *self.sleeper_slot.get_unchecked_mut(si) = k as u8;
+                self.cell_sleep_hot.push(0);
+                if k == self.cell_sleepers.capacity() {
+                    self.cell_sleepers.reserve(64);
+                }
+                let dst = self.cell_sleepers.as_mut_ptr().add(k);
+                (*dst).anchor = anchor;
+                (*dst).orig_a0 = orig_a0;
+                (*dst).watch_items = wi;
+                (*dst).c0 = c0;
+                (*dst).si = si as u16;
+                (*dst).watch_cell = wc;
+                if copy_rel_ops {
+                    let mut ro = [0u16; 4];
+                    for rj in 1..((pn as usize) - 1) {
+                        *ro.get_unchecked_mut(rj - 1) = *prev_rel_ops.get_unchecked(rj) as u16;
+                    }
+                    (*dst).rel_ops = ro;
+                } else {
+                    (*dst).rel_ops = [0; 4];
+                }
+                (*dst).watch_flags = wf;
+                (*dst).watch_maze = wm;
+                (*dst)._pad = 0;
+                self.cell_sleepers.set_len(k + 1);
+                return k;
+            }
+            self.push_cell_sleeper_direct_slow(
+                si, anchor, orig_a0, c0, wake_time, virt_over, p, lead, r1, pn, flags, virt_i, wi, wf, wc, wm, prev_rel_ops, copy_rel_ops,
+            )
+        }
+
         #[inline(always)]
         fn push_cell_sleeper_inner(&mut self, hot: &CellSleeperHot, meta: &CellSleeperMeta) {
             let si = meta.si as usize;
@@ -53074,6 +53387,7 @@ mod fast_exec {
                     debug_assert!(k < 64);
                     unsafe {
                         self.sleep_soa.set(k, *hot);
+                        self.sleep_soa.set_watch(k, meta.watch_cell, meta.watch_items, meta.watch_flags);
                         *self.sleep_soa.blk8_mask.get_unchecked_mut(k >> 3) |= bit;
                         *self.sleeper_slot.get_unchecked_mut(si) = k as u8;
                     }
@@ -53130,16 +53444,27 @@ mod fast_exec {
                 }
                 unsafe {
                     self.sleep_soa.set(k, hot);
+                    self.sleep_soa.set_watch(k, meta.watch_cell, meta.watch_items, meta.watch_flags);
                     *self.cell_sleepers.get_unchecked_mut(k) = meta;
                 }
                 return;
             }
             if let Some(k) = self.cell_sleepers.iter().position(|e| e.si as usize == si) {
-                if k < 64 { unsafe { self.sleep_soa.set(k, hot); } }
+                if k < 64 {
+                    unsafe {
+                        self.sleep_soa.set(k, hot);
+                        self.sleep_soa.set_watch(k, meta.watch_cell, meta.watch_items, meta.watch_flags);
+                    }
+                }
                 self.cell_sleepers[k] = meta;
             } else {
                 let k = self.cell_sleepers.len();
-                if k < 64 { unsafe { self.sleep_soa.set(k, hot); } }
+                if k < 64 {
+                    unsafe {
+                        self.sleep_soa.set(k, hot);
+                        self.sleep_soa.set_watch(k, meta.watch_cell, meta.watch_items, meta.watch_flags);
+                    }
+                }
                 self.cell_sleep_hot.push(0);
                 self.cell_sleepers.push(meta);
             }
@@ -53368,27 +53693,65 @@ mod fast_exec {
         #[inline(never)]
         fn recheck_cell_sleepers_masked(&mut self, sim: &Sim, cell_filter: u16, item_bit: u32, flag_bit: u8) {
             let filter = cell_filter != 0xFFFF || item_bit != 0 || flag_bit != 0;
-            let mut k = 0;
-            let mut removed = false;
-            while k < self.cell_sleepers.len() {
-                let e = self.cell_sleepers[k];
-                if filter {
-                    let cell_hit = cell_filter != 0xFFFF && e.watch_cell != 0xFFFF && (cell_filter == 0xFFFE || e.watch_cell == 0xFFFE || e.watch_cell == cell_filter);
-                    let item_hit = (e.watch_items & item_bit) != 0;
-                    let flag_hit = (e.watch_flags & flag_bit) != 0;
-                    if !(cell_hit || item_hit || flag_hit) {
-                        k += 1;
-                        continue;
+            let len = self.cell_sleepers.len();
+            if len == 0 {
+                return;
+            }
+            #[cfg(target_arch = "x86_64")]
+            let use_mask = filter && len <= 64 && fe_has_avx2_bmi();
+            #[cfg(not(target_arch = "x86_64"))]
+            let use_mask = false;
+            let mut hit_mask = if use_mask {
+                #[cfg(target_arch = "x86_64")]
+                {
+                    let m = unsafe { prefilter_sleepers_avx2_fn(&self.sleep_soa, len, cell_filter, item_bit, flag_bit) };
+                    if m == 0 {
+                        return;
                     }
+                    m
                 }
-                let si = e.si as usize;
+                #[cfg(not(target_arch = "x86_64"))]
+                { 0u64 }
+            } else {
+                0u64
+            };
+            let mut k_lin = 0usize;
+            let mut removed = false;
+            loop {
+                let k = if use_mask {
+                    if hit_mask == 0 {
+                        break;
+                    }
+                    let kk = 63 - hit_mask.leading_zeros() as usize;
+                    hit_mask &= !(1u64 << kk);
+                    kk
+                } else {
+                    if k_lin >= self.cell_sleepers.len() {
+                        break;
+                    }
+                    if filter {
+                        let e = unsafe { self.cell_sleepers.get_unchecked(k_lin) };
+                        let cell_hit = cell_filter != 0xFFFF && e.watch_cell != 0xFFFF && (cell_filter == 0xFFFE || e.watch_cell == 0xFFFE || e.watch_cell == cell_filter);
+                        let item_hit = (e.watch_items & item_bit) != 0;
+                        let flag_hit = (e.watch_flags & flag_bit) != 0;
+                        if !(cell_hit || item_hit || flag_hit) {
+                            k_lin += 1;
+                            continue;
+                        }
+                    }
+                    k_lin
+                };
+                let (si, e_watch_items, e_c0) = {
+                    let e = unsafe { self.cell_sleepers.get_unchecked(k) };
+                    (e.si as usize, e.watch_items, e.c0 as i64)
+                };
                 if si < 64 && (self.m_sched_dirty & (1u64 << si)) != 0 {
                     self.remove_cell_sleeper(k);
                     removed = true;
                     continue;
                 }
                 self.sync_cell_sleeper_to_drone(k);
-                let anchor = self.cell_sleepers[k].anchor;
+                let anchor = unsafe { self.cell_sleepers.get_unchecked(k).anchor };
                 let same = match self.drones.get_mut(si) {
                     Some(Some(d)) => {
                         let s = d.op == anchor
@@ -53408,10 +53771,12 @@ mod fast_exec {
                 };
                 if same {
                     let hflags = unsafe { *self.sleep_soa.flags.get_unchecked(k) };
-                    if (hflags & 2) != 0 && (!filter || (e.watch_items & item_bit) != 0) {
+                    if (hflags & 2) != 0 && (!filter || (e_watch_items & item_bit) != 0) {
                         unsafe { *self.sleep_soa.wake_time.get_unchecked_mut(k) = i64::MIN; }
                     }
-                    k += 1;
+                    if !use_mask {
+                        k_lin += 1;
+                    }
                     continue;
                 }
                 if let Some(Some(d)) = self.drones.get_mut(si) {
@@ -53419,7 +53784,7 @@ mod fast_exec {
                         let vi = d.virt_i as usize;
                         let a0 = d.op - unsafe { *d.cell_prev.rel_ops.get_unchecked(vi) } as i64;
                         let p = if d.cell_p > 0 { d.cell_p as i64 } else { a0 - d.cell_prev.first_op() };
-                        sync_imod_on_unanchor_from(&self.watch.imod_log, d, si, e.c0 as i64, p, a0, vi);
+                        sync_imod_on_unanchor_from(&self.watch.imod_log, d, si, e_c0, p, a0, vi);
                     }
                     d.cell_anchor = i64::MIN;
                     d.anchor_flag = false;
@@ -53612,8 +53977,11 @@ mod fast_exec {
                     continue;
                 }
                 let k = slot as usize;
-                let e = unsafe { *self.cell_sleepers.get_unchecked(k) };
-                if e.watch_maze != maze_slot && e.watch_maze != 0 {
+                let (e_watch_maze, e_orig_a0, e_c0) = {
+                    let er = unsafe { self.cell_sleepers.get_unchecked(k) };
+                    (er.watch_maze, er.orig_a0, er.c0 as i64)
+                };
+                if e_watch_maze != maze_slot && e_watch_maze != 0 {
                     continue;
                 }
                 if (self.m_sched_dirty & bit) != 0 {
@@ -53635,19 +54003,19 @@ mod fast_exec {
                         } else if vi == 1 {
                             unsafe { *soa.r1.get_unchecked(k) as i64 }
                         } else {
-                            unsafe { *e.rel_ops.get_unchecked(vi - 1) as i64 }
+                            unsafe { *self.cell_sleepers.get_unchecked(k).rel_ops.get_unchecked(vi - 1) as i64 }
                         };
                         let cur_a = q - ro_vi;
                         d.op = q;
                         d.virt_i = vi as u8;
                         d.virt_over = unsafe { *soa.virt_over.get_unchecked(k) } as i64;
-                        d.cell_prev.op_shift += cur_a - e.orig_a0;
+                        d.cell_prev.op_shift += cur_a - e_orig_a0;
                     }
                     if has_imod && (d.cell_prev.flags & PASS_HAS_IMOD) != 0 {
                         let vi = d.virt_i as usize;
                         let a0 = d.op - unsafe { *d.cell_prev.rel_ops.get_unchecked(vi) } as i64;
                         let p = if d.cell_p > 0 { d.cell_p as i64 } else { a0 - d.cell_prev.first_op() };
-                        sync_imod_on_unanchor_from(&self.watch.imod_log, d, si, e.c0 as i64, p, a0, vi);
+                        sync_imod_on_unanchor_from(&self.watch.imod_log, d, si, e_c0, p, a0, vi);
                     }
                     d.cell_anchor = i64::MIN;
                     d.anchor_flag = false;
@@ -53766,38 +54134,76 @@ mod fast_exec {
             if (self.watch.flags & WF_ALL_CELLS) == 0 && !self.watch.cell_is_watched(ci) {
                 return;
             }
+            let len = self.cell_sleepers.len();
+            if len == 0 {
+                return;
+            }
             let ci16 = if ci < 1024 { ci as u16 } else { 0xFFFE };
-            let mut k = 0;
+            #[cfg(target_arch = "x86_64")]
+            let use_mask = len <= 64 && fe_has_avx2_bmi();
+            #[cfg(not(target_arch = "x86_64"))]
+            let use_mask = false;
+            let mut hit_mask = if use_mask {
+                #[cfg(target_arch = "x86_64")]
+                {
+                    let m = unsafe { prefilter_sleepers_avx2_fn(&self.sleep_soa, len, ci16, 0, 0) };
+                    if m == 0 {
+                        return;
+                    }
+                    m
+                }
+                #[cfg(not(target_arch = "x86_64"))]
+                { 0u64 }
+            } else {
+                0u64
+            };
+            let mut k_lin = 0usize;
             let mut removed = false;
-            while k < self.cell_sleepers.len() {
-                let e = unsafe { *self.cell_sleepers.get_unchecked(k) };
-                if e.watch_cell == ci16 || e.watch_cell == 0xFFFE {
-                    let si = e.si as usize;
-                    if si < 64 && (self.m_sched_dirty & (1u64 << si)) != 0 {
-                        self.remove_cell_sleeper(k);
-                        removed = true;
+            loop {
+                let k = if use_mask {
+                    if hit_mask == 0 {
+                        break;
+                    }
+                    let kk = 63 - hit_mask.leading_zeros() as usize;
+                    hit_mask &= !(1u64 << kk);
+                    kk
+                } else {
+                    if k_lin >= self.cell_sleepers.len() {
+                        break;
+                    }
+                    let wc = unsafe { self.cell_sleepers.get_unchecked(k_lin).watch_cell };
+                    if !(wc == ci16 || wc == 0xFFFE) {
+                        k_lin += 1;
                         continue;
                     }
-                    self.sync_cell_sleeper_to_drone(k);
-                    if let Some(Some(d)) = self.drones.get_mut(si) {
-                        if !self.watch.imod_log.is_empty() && (d.cell_prev.flags & PASS_HAS_IMOD) != 0 {
-                            let vi = d.virt_i as usize;
-                            let a0 = d.op - unsafe { *d.cell_prev.rel_ops.get_unchecked(vi) } as i64;
-                            let p = if d.cell_p > 0 { d.cell_p as i64 } else { a0 - d.cell_prev.first_op() };
-                            sync_imod_on_unanchor_from(&self.watch.imod_log, d, si, e.c0 as i64, p, a0, vi);
-                        }
-                        d.cell_anchor = i64::MIN;
-                        d.anchor_flag = false;
-                        if d.virt_i != 0 {
-                            self.settle_q.push(si);
-                        }
-                    }
+                    k_lin
+                };
+                let (si, e_c0) = {
+                    let e = unsafe { self.cell_sleepers.get_unchecked(k) };
+                    (e.si as usize, e.c0 as i64)
+                };
+                if si < 64 && (self.m_sched_dirty & (1u64 << si)) != 0 {
                     self.remove_cell_sleeper(k);
-                    self.sync_bits(si);
                     removed = true;
-                } else {
-                    k += 1;
+                    continue;
                 }
+                self.sync_cell_sleeper_to_drone(k);
+                if let Some(Some(d)) = self.drones.get_mut(si) {
+                    if !self.watch.imod_log.is_empty() && (d.cell_prev.flags & PASS_HAS_IMOD) != 0 {
+                        let vi = d.virt_i as usize;
+                        let a0 = d.op - unsafe { *d.cell_prev.rel_ops.get_unchecked(vi) } as i64;
+                        let p = if d.cell_p > 0 { d.cell_p as i64 } else { a0 - d.cell_prev.first_op() };
+                        sync_imod_on_unanchor_from(&self.watch.imod_log, d, si, e_c0, p, a0, vi);
+                    }
+                    d.cell_anchor = i64::MIN;
+                    d.anchor_flag = false;
+                    if d.virt_i != 0 {
+                        self.settle_q.push(si);
+                    }
+                }
+                self.remove_cell_sleeper(k);
+                self.sync_bits(si);
+                removed = true;
             }
             if removed {
                 self.mark_cell_removed();
@@ -53932,45 +54338,45 @@ mod fast_exec {
 
         /// Fast inline un-anchor for straddling `vi != 0 && a > num && a == a0 + p` sleepers in `extend_sleepers_for_chunk`:
         /// avoids calling `extend_sleeper_slow`, `place_sleeper`, and full `sync_bits` (45k+ calls on `maze_8`!).
-        #[inline]
-        fn fast_unanchor_straddle(&mut self, k: usize, si: usize) {
+        #[cfg(target_arch = "x86_64")]
+        #[target_feature(enable = "avx2,bmi1,bmi2,popcnt")]
+        #[inline(always)]
+        unsafe fn fast_unanchor_straddle_avx2(&mut self, k: usize, si: usize) {
             let bit = 1u64 << si;
             let nb = !bit;
             if (self.m_sched_dirty & bit) != 0 {
                 self.remove_cell_sleeper(k);
                 return;
             }
-            let dp = unsafe { *self.drone_ptrs.get_unchecked(si) };
+            let dp = *self.drone_ptrs.get_unchecked(si);
             if !dp.is_null() {
-                let d = unsafe { &mut *dp };
+                let d = &mut *dp;
                 if (self.m_sleeper_dirty & bit) != 0 && k < 64 {
-                    let flags = unsafe { *self.sleep_soa.flags.get_unchecked(k) };
+                    let flags = *self.sleep_soa.flags.get_unchecked(k);
                     if (flags & 4) == 0 {
-                        unsafe {
-                            let m = self.cell_sleepers.get_unchecked(k);
-                            let q = *self.sleep_soa.anchor.get_unchecked(k) as i64;
-                            let vi = *self.sleep_soa.virt_i.get_unchecked(k) as usize;
-                            let ro_vi = if vi == 0 {
-                                0i64
-                            } else if vi + 1 == *self.sleep_soa.pn.get_unchecked(k) as usize {
-                                *self.sleep_soa.lead.get_unchecked(k) as i64
-                            } else if vi == 1 {
-                                *self.sleep_soa.r1.get_unchecked(k) as i64
-                            } else {
-                                *m.rel_ops.get_unchecked(vi - 1) as i64
-                            };
-                            let cur_a = q - ro_vi;
-                            d.op = q;
-                            d.virt_i = vi as u8;
-                            d.virt_over = *self.sleep_soa.virt_over.get_unchecked(k) as i64;
-                            d.cell_prev.op_shift += cur_a - m.orig_a0;
-                        }
+                        let m = self.cell_sleepers.get_unchecked(k);
+                        let q = *self.sleep_soa.anchor.get_unchecked(k) as i64;
+                        let vi = *self.sleep_soa.virt_i.get_unchecked(k) as usize;
+                        let ro_vi = if vi == 0 {
+                            0i64
+                        } else if vi + 1 == *self.sleep_soa.pn.get_unchecked(k) as usize {
+                            *self.sleep_soa.lead.get_unchecked(k) as i64
+                        } else if vi == 1 {
+                            *self.sleep_soa.r1.get_unchecked(k) as i64
+                        } else {
+                            *m.rel_ops.get_unchecked(vi - 1) as i64
+                        };
+                        let cur_a = q - ro_vi;
+                        d.op = q;
+                        d.virt_i = vi as u8;
+                        d.virt_over = *self.sleep_soa.virt_over.get_unchecked(k) as i64;
+                        d.cell_prev.op_shift += cur_a - m.orig_a0;
                     }
                 }
                 if !self.watch.imod_log.is_empty() && (d.cell_prev.flags & PASS_HAS_IMOD) != 0 {
-                    let c0 = unsafe { self.cell_sleepers.get_unchecked(k).c0 } as i64;
+                    let c0 = self.cell_sleepers.get_unchecked(k).c0 as i64;
                     let vi = d.virt_i as usize;
-                    let a0 = d.op - unsafe { *d.cell_prev.rel_ops.get_unchecked(vi) } as i64;
+                    let a0 = d.op - *d.cell_prev.rel_ops.get_unchecked(vi) as i64;
                     let p = if d.cell_p > 0 { d.cell_p as i64 } else { a0 - d.cell_prev.first_op() };
                     sync_imod_on_unanchor_from(&self.watch.imod_log, d, si, c0, p, a0, vi);
                 }
@@ -53985,7 +54391,7 @@ mod fast_exec {
                     self.settle_q.push(si);
                 } else {
                     if d.awaited_drone_id < 0 {
-                        unsafe { *self.ops_run.0.get_unchecked_mut(si) = d.op as i32; }
+                        *self.ops_run.0.get_unchecked_mut(si) = d.op as i32;
                         if d.op <= self.win_num {
                             self.m_in_win |= bit;
                         } else {
@@ -54002,6 +54408,131 @@ mod fast_exec {
                 self.sync_bits(si);
             }
             self.remove_cell_sleeper(k);
+        }
+
+        /// Batched AVX2 un-anchor for all deferred straddling sleepers collected in `extend_sleepers_non_pn1_fallback_avx2`.
+        /// Hoists invariant checks, batches bitmask clears and `settle_q` pushes, and avoids non-AVX2 call transitions!
+        #[cfg(target_arch = "x86_64")]
+        #[target_feature(enable = "avx2,bmi1,bmi2,popcnt")]
+        #[inline(never)]
+        unsafe fn fast_unanchor_straddle_batch_avx2(&mut self, mut dm: u64) -> bool {
+            let imod_empty = self.watch.imod_log.is_empty();
+            let m_sched_dirty = self.m_sched_dirty;
+            let m_sleeper_dirty = self.m_sleeper_dirty;
+            let mut clear_mask = 0u64;
+            let mut rem_mask = 0u64;
+            let mut any_removed = false;
+            self.settle_q.reserve(dm.count_ones() as usize);
+            let mut sq_len = self.settle_q.len();
+            let sq_ptr = self.settle_q.as_mut_ptr();
+            while dm != 0 {
+                let si = dm.trailing_zeros() as usize;
+                let bit = 1u64 << si;
+                dm &= dm - 1;
+                let slot = *self.sleeper_slot.get_unchecked(si);
+                if slot == 0xFF {
+                    continue;
+                }
+                let k = slot as usize;
+                any_removed = true;
+                if (m_sched_dirty & bit) == 0 {
+                    let dp = *self.drone_ptrs.get_unchecked(si);
+                    if !dp.is_null() {
+                        let d = &mut *dp;
+                        if (m_sleeper_dirty & bit) != 0 {
+                            let flags = *self.sleep_soa.flags.get_unchecked(k);
+                            if (flags & 4) == 0 {
+                                let m = self.cell_sleepers.get_unchecked(k);
+                                let q = *self.sleep_soa.anchor.get_unchecked(k) as i64;
+                                let vi = *self.sleep_soa.virt_i.get_unchecked(k) as usize;
+                                let ro_vi = if vi == 0 {
+                                    0i64
+                                } else if vi + 1 == *self.sleep_soa.pn.get_unchecked(k) as usize {
+                                    *self.sleep_soa.lead.get_unchecked(k) as i64
+                                } else if vi == 1 {
+                                    *self.sleep_soa.r1.get_unchecked(k) as i64
+                                } else {
+                                    *m.rel_ops.get_unchecked(vi - 1) as i64
+                                };
+                                let cur_a = q - ro_vi;
+                                d.op = q;
+                                d.virt_i = vi as u8;
+                                d.virt_over = *self.sleep_soa.virt_over.get_unchecked(k) as i64;
+                                d.cell_prev.op_shift += cur_a - m.orig_a0;
+                            }
+                        }
+                        if !imod_empty && (d.cell_prev.flags & PASS_HAS_IMOD) != 0 {
+                            let c0 = self.cell_sleepers.get_unchecked(k).c0 as i64;
+                            let vi = d.virt_i as usize;
+                            let a0 = d.op - *d.cell_prev.rel_ops.get_unchecked(vi) as i64;
+                            let p = if d.cell_p > 0 { d.cell_p as i64 } else { a0 - d.cell_prev.first_op() };
+                            sync_imod_on_unanchor_from(&self.watch.imod_log, d, si, c0, p, a0, vi);
+                        }
+                        d.cell_anchor = i64::MIN;
+                        d.anchor_flag = false;
+                        clear_mask |= bit;
+                        if d.virt_i != 0 {
+                            *sq_ptr.add(sq_len) = si;
+                            sq_len += 1;
+                        } else {
+                            let nb = !bit;
+                            if d.awaited_drone_id < 0 {
+                                *self.ops_run.0.get_unchecked_mut(si) = d.op as i32;
+                                if d.op <= self.win_num {
+                                    self.m_in_win |= bit;
+                                } else {
+                                    self.m_in_win &= nb;
+                                }
+                            }
+                            if d.is_special_now() {
+                                self.m_special |= bit;
+                            } else {
+                                self.m_special &= nb;
+                            }
+                        }
+                    } else {
+                        self.settle_q.set_len(sq_len);
+                        self.sync_bits(si);
+                        sq_len = self.settle_q.len();
+                    }
+                }
+                // Inline fast64 remove_cell_sleeper (si < 64, cell_sleepers.len() <= 64)
+                let nb = !bit;
+                rem_mask |= bit;
+                let rem_wm = self.cell_sleepers.get_unchecked(k).watch_maze;
+                *self.sleep_soa.blk8_mask.get_unchecked_mut(k >> 3) &= nb;
+                if rem_wm != 0xFF {
+                    let b = Self::maze_bucket(rem_wm);
+                    let v = *self.maze_slot_drones.get_unchecked(b) & nb;
+                    *self.maze_slot_drones.get_unchecked_mut(b) = v;
+                    if v == 0 {
+                        self.maze_buckets_used &= !(1u64 << b);
+                    }
+                }
+                *self.sleeper_slot.get_unchecked_mut(si) = 0xFF;
+                *self.sleeper_ov_key.get_unchecked_mut(si) = 0;
+                let last = self.cell_sleepers.len() - 1;
+                self.cell_sleepers.swap_remove(k);
+                self.cell_sleep_hot.pop();
+                if k < last {
+                    self.sleep_soa.copy_slot(k, last);
+                    let moved_si = self.cell_sleepers.get_unchecked(k).si as usize;
+                    let mbit = 1u64 << moved_si;
+                    *self.sleep_soa.blk8_mask.get_unchecked_mut(last >> 3) &= !mbit;
+                    *self.sleep_soa.blk8_mask.get_unchecked_mut(k >> 3) |= mbit;
+                    *self.sleeper_slot.get_unchecked_mut(moved_si) = k as u8;
+                }
+            }
+            self.settle_q.set_len(sq_len);
+            let nclr = !clear_mask;
+            self.m_anchor &= nclr;
+            self.m_sched_synced &= nclr;
+            self.m_sched_se &= nclr;
+            self.m_lonly_world &= nclr;
+            let nrem = !rem_mask;
+            self.m_sleeper_dirty &= nrem;
+            self.m_sleep_non_pn1 &= nrem;
+            any_removed
         }
 
         #[cold]
@@ -54565,7 +55096,16 @@ mod fast_exec {
             self.over_mask = over_mask;
             self.m_in_win = m_in_win;
             if deferred_straddle != 0 {
-                return self.extend_sleepers_slow_tail_avx2(sim, num, hot_len, handled_over, unflushed_delta, deferred_straddle);
+                let any_rem = self.fast_unanchor_straddle_batch_avx2(deferred_straddle);
+                self.unflushed_ops += unflushed_delta;
+                self.m_sleeper_dirty |= handled_over & self.m_anchor;
+                if any_rem && self.cell_sleepers.is_empty() {
+                    self.mark_cell_removed();
+                }
+                if !self.sleepers.is_empty() {
+                    return self.extend_spin_sleepers_ret(num, handled_over);
+                }
+                return handled_over;
             }
             self.unflushed_ops += unflushed_delta;
             self.m_sleeper_dirty |= handled_over & m_anchor;
@@ -54667,7 +55207,7 @@ mod fast_exec {
                         }
                         self.over_mask = over_mask;
                         self.m_in_win = m_in_win;
-                        self.fast_unanchor_straddle(k, si);
+                        self.fast_unanchor_straddle_avx2(k, si);
                         any_cell_removed = true;
                         over_mask = self.over_mask;
                         m_in_win = self.m_in_win;
@@ -54715,15 +55255,8 @@ mod fast_exec {
                 self.over_mask = over_mask;
                 self.m_in_win = m_in_win;
                 if deferred_straddle != 0 {
-                    let mut dm = deferred_straddle;
-                    while dm != 0 {
-                        let si = dm.trailing_zeros() as usize;
-                        dm &= dm - 1;
-                        let slot = unsafe { *self.sleeper_slot.get_unchecked(si) };
-                        if slot != 0xFF {
-                            self.fast_unanchor_straddle(slot as usize, si);
-                            any_cell_removed = true;
-                        }
+                    if self.fast_unanchor_straddle_batch_avx2(deferred_straddle) {
+                        any_cell_removed = true;
                     }
                 }
             } else {
@@ -87081,6 +87614,26 @@ mod fast_exec {
         }
 
         #[inline(always)]
+        pub fn run_settle_step_last_synced(
+            jm: &JitModule,
+            drone: &mut FastDrone,
+            ctx: &mut JitCtx,
+            target: i64,
+        ) {
+            let entry = ctx.out_resume_ptr;
+            ctx.out_resume_ptr = ptr::null();
+            ctx.op = drone.op;
+            ctx.target = target;
+            ctx.resumes = 0;
+            ctx.stop_reason = STOP_OK;
+            jm.trampoline()(ctx as *mut JitCtx, entry);
+            if !jm.pure_loop_disabled.is_empty() && drone.loop_rec_glid >= 0 {
+                abort_loop_rec(jm, drone, ctx);
+            }
+            let _ = finish_drone_jit_slot(drone, ctx);
+        }
+
+        #[inline(always)]
         pub fn run_settle_step(
             shared: *const JitShared,
             jm: &JitModule,
@@ -87089,8 +87642,9 @@ mod fast_exec {
             ctx: &mut JitCtx,
             target: i64,
             is_last: bool,
+            need_sync: bool,
         ) -> bool {
-            if drone.ctx_dirty || ctx.out_resume_ptr.is_null() {
+            if need_sync && (drone.ctx_dirty || ctx.out_resume_ptr.is_null()) {
                 sync_drone_ctx_full(ctx, shared, const_strs, drone);
             }
             let entry = ctx.out_resume_ptr;
@@ -89735,6 +90289,13 @@ mod fast_exec {
         pass_reads_same_from(sim, drone, pass, false, 1)
     }
 
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,bmi1,bmi2,popcnt")]
+    #[inline(never)]
+    unsafe fn pass_reads_same_tail_avx2(sim: &Sim, drone: &FastDrone, pass: &FCellPass) -> bool {
+        pass_reads_same_from(sim, drone, pass, false, 1)
+    }
+
     #[cold]
     #[inline(never)]
     fn wake_sleepers_fast(sim: &mut Sim, fe: &mut FastExec, g: i64, at: usize) {
@@ -90222,7 +90783,6 @@ mod fast_exec {
                     && sh_ro_s == d.ro_global_static.as_ptr()
                 {
                     let jm = unsafe { jm_opt.unwrap_unchecked() };
-                    let r0_op = unsafe { d.cell_prev.reads.get_unchecked(0).op };
                     let last_r = unsafe { *d.cell_prev.reads.get_unchecked(i) };
                     let last_kind = last_r.kind;
                     let last_arg = last_r.arg;
@@ -90230,18 +90790,20 @@ mod fast_exec {
                     let want = d.op;
                     let counted = want - d.virt_over;
                     d.virt_over = 0;
-                    d.op = want - (last_r.op - r0_op);
                     let slot_ctx = unsafe { fe.ctxs.get_unchecked_mut(si) };
                     let old_sh = slot_ctx.shared;
                     if old_sh != jit_shared {
                         slot_ctx.shared = jit_shared;
                     }
-                    jit::prep_settle_ctx(slot_ctx, jit_shared, const_strs, d, active_count);
-                    let mut fast_mid = false;
-                    for r in 0..i {
-                        let rd = unsafe { *d.cell_prev.reads.get_unchecked(r) };
-                        let c = d.op;
-                        let pos = d.pos();
+                    if i == 1 {
+                        let rd = unsafe { *d.cell_prev.reads.get_unchecked(0) };
+                        let c = want - (last_r.op - rd.op);
+                        d.op = c;
+                        jit::prep_settle_ctx(slot_ctx, jit_shared, const_strs, d, active_count);
+                        let (pos, fp) = {
+                            let f = unsafe { d.frames.get_unchecked(d.frames.len() - 1) };
+                            ((((f.fid as u64) << 32) | (f.pc as u64)), f.fp)
+                        };
                         let ret_v = if rd.kind == 15 && !imod_empty {
                             settle_replay_imod_read(&fe.watch.imod_log, d, rd, c, pos, si)
                         } else {
@@ -90251,29 +90813,62 @@ mod fast_exec {
                             d.cell_cur.push_adj(rd.kind, rd.arg, c, rd.val, rd.adj, pos);
                             if rd.val[0] == 0 { rd.val[1] } else { decode_read64(&rd.val) }
                         };
-                        if fast_mid {
-                            jit::write_settle_ret(slot_ctx, ret_v);
+                        if d.has_pending_ret {
+                            let rreg = d.pending_ret_reg as usize;
+                            val_set(unsafe { d.regs.get_unchecked_mut(fp + rreg) }, ret_v);
+                            d.has_pending_ret = false;
                         } else {
-                            if d.has_pending_ret {
-                                let fp = unsafe { d.frames.get_unchecked(d.frames.len() - 1) }.fp;
-                                let rreg = d.pending_ret_reg as usize;
-                                val_set(unsafe { d.regs.get_unchecked_mut(fp + rreg) }, ret_v);
-                                d.has_pending_ret = false;
+                            val_dec(ret_v);
+                        }
+                        d.clear_se();
+                        let next_op = if rd.kind != 9 { c + 1 } else { c };
+                        d.op = next_op;
+                        if next_op <= stop {
+                            jit::run_settle_step_last_synced(jm, d, slot_ctx, stop);
+                        }
+                    } else {
+                        let r0_op = unsafe { d.cell_prev.reads.get_unchecked(0).op };
+                        d.op = want - (last_r.op - r0_op);
+                        jit::prep_settle_ctx(slot_ctx, jit_shared, const_strs, d, active_count);
+                        let mut fast_mid = false;
+                        for r in 0..i {
+                            let rd = unsafe { *d.cell_prev.reads.get_unchecked(r) };
+                            let c = d.op;
+                            let pos = d.pos();
+                            let ret_v = if rd.kind == 15 && !imod_empty {
+                                settle_replay_imod_read(&fe.watch.imod_log, d, rd, c, pos, si)
                             } else {
-                                val_dec(ret_v);
+                                if rd.kind == 9 {
+                                    d.time_op = c;
+                                }
+                                d.cell_cur.push_adj(rd.kind, rd.arg, c, rd.val, rd.adj, pos);
+                                if rd.val[0] == 0 { rd.val[1] } else { decode_read64(&rd.val) }
+                            };
+                            if fast_mid {
+                                jit::write_settle_ret(slot_ctx, ret_v);
+                            } else {
+                                if d.has_pending_ret {
+                                    let fp = unsafe { d.frames.get_unchecked(d.frames.len() - 1) }.fp;
+                                    let rreg = d.pending_ret_reg as usize;
+                                    val_set(unsafe { d.regs.get_unchecked_mut(fp + rreg) }, ret_v);
+                                    d.has_pending_ret = false;
+                                } else {
+                                    val_dec(ret_v);
+                                }
+                                d.clear_se();
                             }
-                            d.clear_se();
-                        }
-                        if rd.kind != 9 {
-                            d.op += 1;
-                        }
-                        let is_last = r + 1 == i;
-                        let t = if is_last { stop } else { i64::MAX / 2 };
-                        if d.op <= t {
-                            fast_mid = jit::run_settle_step(jit_shared, jm, const_strs, d, slot_ctx, t, is_last);
-                        } else if fast_mid {
-                            jit::sync_settle_frame(d, slot_ctx);
-                            fast_mid = false;
+                            if rd.kind != 9 {
+                                d.op += 1;
+                            }
+                            let is_last = r + 1 == i;
+                            let t = if is_last { stop } else { i64::MAX / 2 };
+                            if d.op <= t {
+                                let need_sync = r > 0 && !fast_mid;
+                                fast_mid = jit::run_settle_step(jit_shared, jm, const_strs, d, slot_ctx, t, is_last, need_sync);
+                            } else if fast_mid {
+                                jit::sync_settle_frame(d, slot_ctx);
+                                fast_mid = false;
+                            }
                         }
                     }
                     if old_sh != jit_shared {
@@ -90523,21 +91118,55 @@ mod fast_exec {
         if mut_items == u32::MAX && fe.watch.items_mod_vlocal_mask != 0 {
             fe.watch.record_all_imod_changes(sim, g, at as i32);
         }
+        let len = fe.cell_sleepers.len();
+        if len == 0 {
+            return;
+        }
+        #[cfg(target_arch = "x86_64")]
+        let use_mask = len <= 64 && fe_has_avx2_bmi();
+        #[cfg(not(target_arch = "x86_64"))]
+        let use_mask = false;
+        let mut hit_mask = if use_mask {
+            #[cfg(target_arch = "x86_64")]
+            {
+                let m = unsafe { prefilter_sleepers_avx2_fn(&fe.sleep_soa, len, mut_cell, mut_items, mut_flags) };
+                if m == 0 {
+                    return;
+                }
+                m
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            { 0u64 }
+        } else {
+            0u64
+        };
         let logged_imod = fe.watch.items_mod_vlocal_mask;
-        let mut k = 0;
+        let mut k_lin = 0usize;
         let mut removed = false;
-        while k < fe.cell_sleepers.len() {
-            let (cell_hit, item_hit, flag_hit, si, c0) = {
-                let e = unsafe { fe.cell_sleepers.get_unchecked(k) };
+        loop {
+            let (k, item_hit, si, c0) = if use_mask {
+                if hit_mask == 0 {
+                    break;
+                }
+                let kk = 63 - hit_mask.leading_zeros() as usize;
+                hit_mask &= !(1u64 << kk);
+                let e = unsafe { fe.cell_sleepers.get_unchecked(kk) };
+                let ih = (unsafe { *fe.sleep_soa.watch_items.get_unchecked(kk) } & mut_items) != 0;
+                (kk, ih, e.si as usize, e.c0 as i64)
+            } else {
+                if k_lin >= fe.cell_sleepers.len() {
+                    break;
+                }
+                let e = unsafe { fe.cell_sleepers.get_unchecked(k_lin) };
                 let ch = e.watch_cell != 0xFFFF && (mut_cell == 0xFFFE || e.watch_cell == 0xFFFE || e.watch_cell == mut_cell);
                 let ih = (e.watch_items & mut_items) != 0;
                 let fh = (e.watch_flags & mut_flags) != 0;
-                (ch, ih, fh, e.si as usize, e.c0 as i64)
+                if !(ch || ih || fh) {
+                    k_lin += 1;
+                    continue;
+                }
+                (k_lin, ih, e.si as usize, e.c0 as i64)
             };
-            if !(cell_hit || item_hit || flag_hit) {
-                k += 1;
-                continue;
-            }
             if si < 64 && (fe.m_sched_dirty & (1u64 << si)) != 0 {
                 fe.remove_cell_sleeper(k);
                 removed = true;
@@ -90581,7 +91210,9 @@ mod fast_exec {
                 if (hflags & 2) != 0 && item_hit {
                     unsafe { *fe.sleep_soa.wake_time.get_unchecked_mut(k) = i64::MIN; }
                 }
-                k += 1;
+                if !use_mask {
+                    k_lin += 1;
+                }
                 continue;
             }
             let w_time_op = match fe.drones.get(at) {
@@ -90930,6 +91561,192 @@ mod fast_exec {
                 r.val[1] = unsafe { *sim.items.get_unchecked(r.arg as usize) }.to_bits();
             }
         }
+    }
+
+    /// Fused single-pass TimeGate validation + `wake_time` computation for straddling sleepers in `skip_busy_waits_body`.
+    /// Eliminates the separate `sleeper_clock_ok` + `compute_timegate_wake_ns` double scan and skips `dur_seconds` +
+    /// `clock_outcome_adj` whenever `at_ns <= safe_ns` (mathematically guaranteed for finite `t_flip` within `[0, 1e7)`).
+    #[inline(always)]
+    fn sleeper_clock_check_and_wake_inner(
+        sim: &Sim,
+        prev: &FCellPass,
+        a: i64,
+        i: usize,
+        prev_pass_skipped: bool,
+        p: i64,
+        base: i64,
+    ) -> Option<i64> {
+        let pn = prev.n as usize;
+        let first_op = unsafe { prev.reads.get_unchecked(0).op };
+        let od = sim.op_duration;
+        let od_pos = od > 0;
+        let od_small = (od as u64) < 1_000_000_000_000;
+        let margin = if od_pos { od.saturating_mul(2).max(1000) } else { 0 };
+        let mut wake = if od_pos { i64::MAX } else { i64::MIN };
+        let cur_t = sim.current_time;
+        for ri in 1..pn {
+            let r = unsafe { prev.reads.get_unchecked(ri) };
+            if r.kind != 9 {
+                continue;
+            }
+            let op = r.arg;
+            let v0 = r.val[0];
+            let sign = (v0 >> 16) as i8;
+            let want = ((v0 >> 8) & 1) != 0;
+            let rhs = f64::from_bits(r.val[2]);
+            let flips = if op <= 1 { want } else { !want };
+            let mut safe_ns = i64::MIN;
+            let mut fast_safe = false;
+            if od_pos && flips {
+                let (t_flip, bounds_ok) = if sign == 0 {
+                    (rhs, rhs >= 0.0 && rhs < 1e7)
+                } else {
+                    let adj = r.adj;
+                    let tf = if sign < 0 { rhs + adj } else { rhs - adj };
+                    (tf, tf >= 0.0 && tf < 1e7 && rhs.abs() < 1e7 && adj.abs() < 1e7)
+                };
+                if od_small && op <= 3 && bounds_ok {
+                    safe_ns = (t_flip * 1e9) as i64 - margin;
+                    fast_safe = true;
+                } else {
+                    safe_ns = compute_timegate_wake_ns_slow(op, sign, want, rhs, r.adj, t_flip, od, margin);
+                }
+                if safe_ns < wake {
+                    wake = safe_ns;
+                }
+            }
+            if ri < i || prev_pass_skipped {
+                let at = if ri < i {
+                    a + (r.op - first_op)
+                } else {
+                    a - p + (r.op - first_op)
+                };
+                let at_ns = cur_t + dur_mul_i64(od, at - base);
+                if !(fast_safe && at_ns <= safe_ns) {
+                    if clock_outcome_adj(op, sign, dur_seconds(at_ns), r.adj, rhs) != want {
+                        return None;
+                    }
+                }
+            }
+        }
+        Some(wake)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,bmi1,bmi2,popcnt")]
+    #[inline(never)]
+    unsafe fn sleeper_clock_check_and_wake_avx2(
+        sim: &Sim,
+        prev: &FCellPass,
+        a: i64,
+        i: usize,
+        prev_pass_skipped: bool,
+        p: i64,
+        base: i64,
+    ) -> Option<i64> {
+        sleeper_clock_check_and_wake_inner(sim, prev, a, i, prev_pass_skipped, p, base)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn sleeper_clock_check_and_wake_scalar(
+        sim: &Sim,
+        prev: &FCellPass,
+        a: i64,
+        i: usize,
+        prev_pass_skipped: bool,
+        p: i64,
+        base: i64,
+    ) -> Option<i64> {
+        sleeper_clock_check_and_wake_inner(sim, prev, a, i, prev_pass_skipped, p, base)
+    }
+
+    /// Fused single-pass TimeGate validation + `wake_time` computation for full-pass sleepers (`i == 0`).
+    #[inline(always)]
+    fn check_timegates_and_wake_inner(
+        sim: &Sim,
+        prev: &FCellPass,
+        anchor: i64,
+        p: i64,
+        base: i64,
+        need_wake: bool,
+    ) -> Option<i64> {
+        let pn = prev.n as usize;
+        let first_op = unsafe { prev.reads.get_unchecked(0).op };
+        let od = sim.op_duration;
+        let od_pos = need_wake && od > 0;
+        let od_small = (od as u64) < 1_000_000_000_000;
+        let margin = if od_pos { od.saturating_mul(2).max(1000) } else { 0 };
+        let mut wake = if od_pos { i64::MAX } else { i64::MIN };
+        let cur_t = sim.current_time;
+        let anchor_m_p_m_base = anchor - p - base;
+        for ri in 1..pn {
+            let r = unsafe { prev.reads.get_unchecked(ri) };
+            if r.kind != 9 {
+                continue;
+            }
+            let op = r.arg;
+            let v0 = r.val[0];
+            let sign = (v0 >> 16) as i8;
+            let want = ((v0 >> 8) & 1) != 0;
+            let rhs = f64::from_bits(r.val[2]);
+            let flips = if op <= 1 { want } else { !want };
+            let mut safe_ns = i64::MIN;
+            let mut fast_safe = false;
+            if od_pos && flips {
+                let (t_flip, bounds_ok) = if sign == 0 {
+                    (rhs, rhs >= 0.0 && rhs < 1e7)
+                } else {
+                    let adj = r.adj;
+                    let tf = if sign < 0 { rhs + adj } else { rhs - adj };
+                    (tf, tf >= 0.0 && tf < 1e7 && rhs.abs() < 1e7 && adj.abs() < 1e7)
+                };
+                if od_small && op <= 3 && bounds_ok {
+                    safe_ns = (t_flip * 1e9) as i64 - margin;
+                    fast_safe = true;
+                } else {
+                    safe_ns = compute_timegate_wake_ns_slow(op, sign, want, rhs, r.adj, t_flip, od, margin);
+                }
+                if safe_ns < wake {
+                    wake = safe_ns;
+                }
+            }
+            let at_ns = cur_t + dur_mul_i64(od, anchor_m_p_m_base + (r.op - first_op));
+            if !(fast_safe && at_ns <= safe_ns) {
+                if clock_outcome_adj(op, sign, dur_seconds(at_ns), r.adj, rhs) != want {
+                    return None;
+                }
+            }
+        }
+        Some(wake)
+    }
+
+    #[cold]
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,bmi1,bmi2,popcnt")]
+    #[inline(never)]
+    unsafe fn check_timegates_and_wake_avx2(
+        sim: &Sim,
+        prev: &FCellPass,
+        anchor: i64,
+        p: i64,
+        base: i64,
+        need_wake: bool,
+    ) -> Option<i64> {
+        check_timegates_and_wake_inner(sim, prev, anchor, p, base, need_wake)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn check_timegates_and_wake_scalar(
+        sim: &Sim,
+        prev: &FCellPass,
+        anchor: i64,
+        p: i64,
+        base: i64,
+        need_wake: bool,
+    ) -> Option<i64> {
+        check_timegates_and_wake_inner(sim, prev, anchor, p, base, need_wake)
     }
 
     #[cold]
@@ -91505,14 +92322,35 @@ mod fast_exec {
                                 let ro = unsafe { *prev.rel_ops.get_unchecked(i) } as i64;
                                 if ro > thresh {
                                     let q = a + ro;
-                                    if !has_clock || sleeper_clock_ok(sim, prev, a, i, a > c, p, base) {
-                                        let reads_ok = if r0_verified {
-                                            (pn == 2 && matches!(unsafe { prev.reads.get_unchecked(1).kind }, 9 | 13))
-                                                || pass_reads_same_tail(sim, d, prev)
-                                        } else {
-                                            pass_reads_same_fast(sim, d, prev, false)
-                                        };
-                                        if reads_ok {
+                                    let reads_ok = if r0_verified {
+                                        (pn == 2 && matches!(unsafe { prev.reads.get_unchecked(1).kind }, 9 | 13))
+                                            || if AVX2 {
+                                                #[cfg(target_arch = "x86_64")]
+                                                { unsafe { pass_reads_same_tail_avx2(sim, d, prev) } }
+                                                #[cfg(not(target_arch = "x86_64"))]
+                                                { pass_reads_same_tail(sim, d, prev) }
+                                            } else {
+                                                pass_reads_same_tail(sim, d, prev)
+                                            }
+                                    } else {
+                                        pass_reads_same_fast(sim, d, prev, false)
+                                    };
+                                    if !reads_ok {
+                                        reads_known_false = true;
+                                        break;
+                                    }
+                                    let clock_wake_opt = if !has_clock {
+                                        Some(i64::MAX)
+                                    } else if AVX2 {
+                                        #[cfg(target_arch = "x86_64")]
+                                        { unsafe { sleeper_clock_check_and_wake_avx2(sim, prev, a, i, a > c, p, base) } }
+                                        #[cfg(not(target_arch = "x86_64"))]
+                                        { sleeper_clock_check_and_wake_scalar(sim, prev, a, i, a > c, p, base) }
+                                    } else {
+                                        sleeper_clock_check_and_wake_scalar(sim, prev, a, i, a > c, p, base)
+                                    };
+                                    if let Some(wake_time) = clock_wake_opt {
+                                        {
                                             let dm = unsafe { &mut *dp };
                                             dm.cell_prev.op_shift += a - c;
                                             dm.op = q;
@@ -91533,19 +92371,8 @@ mod fast_exec {
                                             fe.unflushed_ops += q - c - over + dm.virt_over;
                                             if over != 0 { fe.over_mask |= bit; } else { fe.over_mask &= !bit; }
                                             dm.virt_over = over;
-                                            let wake_time = if !has_clock {
-                                                i64::MAX
-                                            } else {
-                                                compute_timegate_wake_ns(&dm.cell_prev, sim.op_duration)
-                                            };
                                             dm.cell_p = p as i32;
-                                            let mut rel_ops = [0u16; 4];
                                             let inline_ok = pn <= 6 && lead >= 0 && lead <= u16::MAX as i64 && c >= 0 && c <= i32::MAX as i64;
-                                            if inline_ok && pn > 2 {
-                                                for rj in 1..(pn - 1) {
-                                                    rel_ops[rj - 1] = unsafe { *dm.cell_prev.rel_ops.get_unchecked(rj) } as u16;
-                                                }
-                                            }
                                             let (wi, wf, wc, wm) = if known_maze != 0xFE
                                                 && pn == 2
                                                 && unsafe { dm.cell_prev.reads.get_unchecked(1).kind } == 9
@@ -91569,37 +92396,46 @@ mod fast_exec {
                                                 | ((!inline_ok || p <= 0 || p > u16::MAX as i64 || lead < 0 || lead > u16::MAX as i64 || q >= 0x7000_0000 || over > u16::MAX as i64) as u8) << 2
                                                 | (((pn == 0 || pn > 3) as u8) << 4);
                                             let lead_u16 = lead.min(u16::MAX as i64) as u16;
-                                            let hot = CellSleeperHot {
-                                                wake_time,
-                                                anchor: q as i32,
-                                                virt_over: over.min(u16::MAX as i64) as u16,
-                                                p: p.min(u16::MAX as i64) as u16,
-                                                lead: lead_u16,
-                                                r1: if pn == 2 { lead_u16 } else { rel_ops[0] },
-                                                si: si as u8,
-                                                pn: pn as u8,
-                                                flags: e_flags,
-                                                virt_i: i as u8,
-                                            };
-                                            let meta = CellSleeperMeta {
-                                                anchor: q,
-                                                orig_a0: a,
-                                                watch_items: wi,
-                                                c0: c as i32,
-                                                si: si as u16,
-                                                watch_cell: wc,
-                                                rel_ops,
-                                                watch_flags: wf,
-                                                watch_maze: wm,
-                                                _pad: 0,
-                                            };
-                                            if AVX2 {
-                                                #[cfg(target_arch = "x86_64")]
-                                                { unsafe { fe.push_cell_sleeper_avx2(&hot, &meta); } }
-                                                #[cfg(not(target_arch = "x86_64"))]
-                                                { fe.push_cell_sleeper_scalar(&hot, &meta); }
+                                            let copy_ro = inline_ok && pn > 2;
+                                            let r1_u16 = if pn == 2 {
+                                                lead_u16
+                                            } else if copy_ro {
+                                                unsafe { *dm.cell_prev.rel_ops.get_unchecked(1) as u16 }
                                             } else {
-                                                fe.push_cell_sleeper_scalar(&hot, &meta);
+                                                0
+                                            };
+                                            let ssu = unsafe {
+                                                fe.push_cell_sleeper_direct(
+                                                    si,
+                                                    bit,
+                                                    q,
+                                                    a,
+                                                    c as i32,
+                                                    wake_time,
+                                                    over.min(u16::MAX as i64) as u16,
+                                                    p.min(u16::MAX as i64) as u16,
+                                                    lead_u16,
+                                                    r1_u16,
+                                                    pn as u8,
+                                                    e_flags,
+                                                    i as u8,
+                                                    wi,
+                                                    wf,
+                                                    wc,
+                                                    wm,
+                                                    &dm.cell_prev.rel_ops,
+                                                    copy_ro,
+                                                )
+                                            };
+                                            if over != 0 && dm.ov_cache.ov_cov >= 0 {
+                                                if AVX2 {
+                                                    #[cfg(target_arch = "x86_64")]
+                                                    { unsafe { try_prepop_ov_soa_avx2(fe, dm, si, ssu, p); } }
+                                                    #[cfg(not(target_arch = "x86_64"))]
+                                                    { try_prepop_ov_soa_scalar(fe, dm, si, ssu, p); }
+                                                } else {
+                                                    try_prepop_ov_soa_scalar(fe, dm, si, ssu, p);
+                                                }
                                             }
                                             fe.sleepers_od = sim.op_duration;
                                             if has_w { fe.cell_sleepers_has_water = true; }
@@ -91614,8 +92450,6 @@ mod fast_exec {
                                             fe.m_sched_se &= nb;
                                             any_moved = true;
                                             continue 'sm_loop;
-                                        } else {
-                                            reads_known_false = true;
                                         }
                                     }
                                     break;
@@ -91629,8 +92463,26 @@ mod fast_exec {
                         }
                         // Full-pass sleeper (i == 0):
                         let mut clock_ok = true;
+                        let mut full_wake_time = i64::MAX;
                         if has_clock {
-                            clock_ok = c < tgt && check_timegates_at_anchor(sim, prev, a, p, base);
+                            if c < tgt {
+                                let w_opt = if pn == 2 && n13 == 1 && prev.idx13 == 1 {
+                                    Some(i64::MIN)
+                                } else if AVX2 {
+                                    #[cfg(target_arch = "x86_64")]
+                                    { unsafe { check_timegates_and_wake_avx2(sim, prev, a, p, base, n13 == 0) } }
+                                    #[cfg(not(target_arch = "x86_64"))]
+                                    { check_timegates_and_wake_scalar(sim, prev, a, p, base, n13 == 0) }
+                                } else {
+                                    check_timegates_and_wake_scalar(sim, prev, a, p, base, n13 == 0)
+                                };
+                                match w_opt {
+                                    Some(wt) => full_wake_time = wt,
+                                    None => clock_ok = false,
+                                }
+                            } else {
+                                clock_ok = false;
+                            }
                         }
                         let mut cv_set: Option<(u16, f64, f64, i64)> = None;
                         if clock_ok && n13 != 0 {
@@ -91639,7 +92491,14 @@ mod fast_exec {
                         let reads_ok = clock_ok && if r0_verified {
                             pn == 1
                                 || (pn == 2 && matches!(unsafe { prev.reads.get_unchecked(1).kind }, 9 | 13))
-                                || pass_reads_same_tail(sim, d, prev)
+                                || if AVX2 {
+                                    #[cfg(target_arch = "x86_64")]
+                                    { unsafe { pass_reads_same_tail_avx2(sim, d, prev) } }
+                                    #[cfg(not(target_arch = "x86_64"))]
+                                    { pass_reads_same_tail(sim, d, prev) }
+                                } else {
+                                    pass_reads_same_tail(sim, d, prev)
+                                }
                         } else {
                             pass_reads_same_fast(sim, d, prev, false)
                         };
@@ -91668,21 +92527,9 @@ mod fast_exec {
                                 if let Some((at, _)) = dm.spin_read.as_mut() {
                                     *at = anchor - p;
                                 }
-                                let wake_time = if !has_clock {
-                                    i64::MAX
-                                } else if n13 == 0 {
-                                    compute_timegate_wake_ns(&dm.cell_prev, sim.op_duration)
-                                } else {
-                                    i64::MIN
-                                };
+                                let wake_time = full_wake_time;
                                 dm.cell_p = p as i32;
-                                let mut rel_ops = [0u16; 4];
                                 let inline_ok = pn <= 6 && lead >= 0 && lead <= u16::MAX as i64 && c >= 0 && c <= i32::MAX as i64;
-                                if inline_ok && pn > 2 {
-                                    for rj in 1..(pn - 1) {
-                                        rel_ops[rj - 1] = unsafe { *dm.cell_prev.rel_ops.get_unchecked(rj) } as u16;
-                                    }
-                                }
                                 let (wi, wf, wc, wm) = if pn == 1 && n13 == 0 && known_non_maze_cell && (sim.wx * sim.wy) <= 1024 {
                                     fe.watch.has_cell_sleepers = true;
                                     unsafe { *fe.watch.cells_bits.get_unchecked_mut(known_ci >> 6) |= 1u64 << (known_ci & 63); }
@@ -91719,37 +92566,46 @@ mod fast_exec {
                                     | ((!inline_ok || p <= 0 || p > u16::MAX as i64 || lead < 0 || lead > u16::MAX as i64 || anchor >= 0x7000_0000 || pn > u8::MAX as usize) as u8) << 2
                                     | (((pn == 0 || pn > 3) as u8) << 4);
                                 let lead_u16 = lead.min(u16::MAX as i64) as u16;
-                                let hot = CellSleeperHot {
-                                    wake_time,
-                                    anchor: anchor as i32,
-                                    virt_over: 0,
-                                    p: p.min(u16::MAX as i64) as u16,
-                                    lead: lead_u16,
-                                    r1: if pn == 2 { lead_u16 } else { rel_ops[0] },
-                                    si: si as u8,
-                                    pn: pn.min(u8::MAX as usize) as u8,
-                                    flags: e_flags,
-                                    virt_i: 0,
-                                };
-                                let meta = CellSleeperMeta {
-                                    anchor,
-                                    orig_a0: anchor,
-                                    watch_items: wi,
-                                    c0: c as i32,
-                                    si: si as u16,
-                                    watch_cell: wc,
-                                    rel_ops,
-                                    watch_flags: wf,
-                                    watch_maze: wm,
-                                    _pad: 0,
-                                };
-                                if AVX2 {
-                                    #[cfg(target_arch = "x86_64")]
-                                    { unsafe { fe.push_cell_sleeper_avx2(&hot, &meta); } }
-                                    #[cfg(not(target_arch = "x86_64"))]
-                                    { fe.push_cell_sleeper_scalar(&hot, &meta); }
+                                let copy_ro = inline_ok && pn > 2;
+                                let r1_u16 = if pn == 2 {
+                                    lead_u16
+                                } else if copy_ro {
+                                    unsafe { *dm.cell_prev.rel_ops.get_unchecked(1) as u16 }
                                 } else {
-                                    fe.push_cell_sleeper_scalar(&hot, &meta);
+                                    0
+                                };
+                                let ssu = unsafe {
+                                    fe.push_cell_sleeper_direct(
+                                        si,
+                                        bit,
+                                        anchor,
+                                        anchor,
+                                        c as i32,
+                                        wake_time,
+                                        0,
+                                        p.min(u16::MAX as i64) as u16,
+                                        lead_u16,
+                                        r1_u16,
+                                        pn.min(u8::MAX as usize) as u8,
+                                        e_flags,
+                                        0,
+                                        wi,
+                                        wf,
+                                        wc,
+                                        wm,
+                                        &dm.cell_prev.rel_ops,
+                                        copy_ro,
+                                    )
+                                };
+                                if pn > 1 && has_clock && known_maze != 0xFE && dm.ov_cache.ov_cov >= 0 {
+                                    if AVX2 {
+                                        #[cfg(target_arch = "x86_64")]
+                                        { unsafe { try_prepop_ov_soa_avx2(fe, dm, si, ssu, p); } }
+                                        #[cfg(not(target_arch = "x86_64"))]
+                                        { try_prepop_ov_soa_scalar(fe, dm, si, ssu, p); }
+                                    } else {
+                                        try_prepop_ov_soa_scalar(fe, dm, si, ssu, p);
+                                    }
                                 }
                                 fe.sleepers_od = sim.op_duration;
                                 if has_w { fe.cell_sleepers_has_water = true; }
@@ -93766,17 +94622,25 @@ mod fast_exec {
                                     let pslot = (key >> 57) as usize;
                                     let pe = unsafe { fe.ov_table.get_unchecked(pslot) };
                                     if pe.key == key && pe.n_mops <= 8 && (w as i32) <= pe.covered_hi {
-                                        if s_slot != 0xFF && pe.n_mops <= 1 {
-                                            let ss = s_slot as usize;
+                                        if pe.n_mops <= 1 {
                                             let (ob, oa) = if pe.n_mops == 1 {
                                                 unsafe { *pe.mops.get_unchecked(0) }
                                             } else {
                                                 (i16::MAX, i16::MIN)
                                             };
-                                            unsafe {
-                                                *fe.sleep_soa.ov_ob.get_unchecked_mut(ss) = ob;
-                                                *fe.sleep_soa.ov_oa.get_unchecked_mut(ss) = oa;
-                                                *fe.sleep_soa.ov_cov.get_unchecked_mut(ss) = pe.covered_hi.min(i16::MAX as i32) as i16;
+                                            let cov16 = pe.covered_hi.min(i16::MAX as i32) as i16;
+                                            if d.ov_key == key {
+                                                d.ov_cache.ov_ob = ob;
+                                                d.ov_cache.ov_oa = oa;
+                                                d.ov_cache.ov_cov = cov16;
+                                            }
+                                            if s_slot != 0xFF {
+                                                let ss = s_slot as usize;
+                                                unsafe {
+                                                    *fe.sleep_soa.ov_ob.get_unchecked_mut(ss) = ob;
+                                                    *fe.sleep_soa.ov_oa.get_unchecked_mut(ss) = oa;
+                                                    *fe.sleep_soa.ov_cov.get_unchecked_mut(ss) = cov16;
+                                                }
                                             }
                                         }
                                         let max_rel = (d.op - a).min(i32::MAX as i64) as i32;
@@ -93929,11 +94793,27 @@ mod fast_exec {
                             };
                             if prof.lookup(w as i32, want_max_rel) == final_rel {
                                 unsafe { *fe.ov_table.get_unchecked_mut(pslot) = prof; }
+                                if prof.n_mops <= 1 && d.ov_key == key {
+                                    let (ob, oa) = if prof.n_mops == 1 {
+                                        unsafe { *prof.mops.get_unchecked(0) }
+                                    } else {
+                                        (i16::MAX, i16::MIN)
+                                    };
+                                    d.ov_cache.ov_ob = ob;
+                                    d.ov_cache.ov_oa = oa;
+                                    d.ov_cache.ov_cov = prof.covered_hi.min(i16::MAX as i32) as i16;
+                                }
                             } else {
                                 unsafe { *fe.ov_table.get_unchecked_mut(pslot) = OvProfile { key, covered_hi: -1, n_mops: 255, mops: [(0, 0); 8] }; }
+                                if d.ov_key == key {
+                                    d.ov_cache.ov_cov = -1;
+                                }
                             }
                         } else if st.n_mops == 255 {
                             unsafe { *fe.ov_table.get_unchecked_mut(pslot) = OvProfile { key, covered_hi: -1, n_mops: 255, mops: [(0, 0); 8] }; }
+                            if d.ov_key == key {
+                                d.ov_cache.ov_cov = -1;
+                            }
                         }
                     }
                     unsafe { *fe.ov_memo.get_unchecked_mut(slot) = (key, w as i32, final_rel); }
@@ -94039,16 +94919,20 @@ mod fast_exec {
                         if dirty_m != 0 {
                             cur_dirty |= bits8;
                         }
-                        let zero_m = (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(new_vo, vzero))) as u32) & lane_mask;
-                        if zero_m == lane_mask {
+                        let is_zero = _mm256_cmpeq_epi32(new_vo, vzero);
+                        let all_zero_m = (_mm256_movemask_ps(_mm256_castsi256_ps(is_zero)) as u32) & lane_mask;
+                        if all_zero_m == lane_mask {
                             cur_om &= !bits8;
-                        } else if zero_m != 0 {
-                            let si_raw = *(soa.si.as_ptr().add(k) as *const u64);
-                            let mut zm = zero_m;
-                            while zm != 0 {
-                                let lane = zm.trailing_zeros() as usize;
-                                zm &= zm - 1;
-                                cur_om &= !(1u64 << (((si_raw >> (lane * 8)) & 63) as usize));
+                        } else {
+                            let became_zero_m = (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_andnot_si256(no_vo, is_zero))) as u32) & lane_mask;
+                            if became_zero_m != 0 {
+                                let si_raw = *(soa.si.as_ptr().add(k) as *const u64);
+                                let mut zm = became_zero_m;
+                                while zm != 0 {
+                                    let lane = zm.trailing_zeros() as usize;
+                                    zm &= zm - 1;
+                                    cur_om &= !(1u64 << (((si_raw >> (lane * 8)) & 63) as usize));
+                                }
                             }
                         }
                         vmin_r = _mm256_min_epi32(vmin_r, s2_min);
@@ -94096,6 +94980,21 @@ mod fast_exec {
                 key = get_or_compute_ov_key(d, hp);
                 if key != 0 {
                     unsafe { *fe.sleeper_ov_key.get_unchecked_mut(si) = key; }
+                    let cov = d.ov_cache.ov_cov as i32;
+                    if wi <= cov {
+                        let ob = d.ov_cache.ov_ob;
+                        let oa = d.ov_cache.ov_oa;
+                        unsafe {
+                            *fe.sleep_soa.ov_ob.get_unchecked_mut(ss) = ob;
+                            *fe.sleep_soa.ov_oa.get_unchecked_mut(ss) = oa;
+                            *fe.sleep_soa.ov_cov.get_unchecked_mut(ss) = d.ov_cache.ov_cov;
+                        }
+                        return Some(if wi >= ob as i32 && wi < oa as i32 {
+                            (a + oa as i64).min(d_op)
+                        } else {
+                            num1.min(d_op)
+                        });
+                    }
                 }
             }
         }
@@ -94105,19 +95004,39 @@ mod fast_exec {
         let pe = unsafe { fe.ov_table.get_unchecked((key >> 57) as usize) };
         if pe.key == key && pe.n_mops <= 8 && wi <= pe.covered_hi {
             if pe.n_mops == 0 {
+                let cov16 = pe.covered_hi.min(i16::MAX as i32) as i16;
                 unsafe {
                     *fe.sleep_soa.ov_ob.get_unchecked_mut(ss) = i16::MAX;
                     *fe.sleep_soa.ov_oa.get_unchecked_mut(ss) = i16::MIN;
-                    *fe.sleep_soa.ov_cov.get_unchecked_mut(ss) = pe.covered_hi.min(i16::MAX as i32) as i16;
+                    *fe.sleep_soa.ov_cov.get_unchecked_mut(ss) = cov16;
+                    let dp = *fe.drone_ptrs.get_unchecked(si);
+                    if !dp.is_null() {
+                        let d = &mut *dp;
+                        if d.ov_key == key {
+                            d.ov_cache.ov_ob = i16::MAX;
+                            d.ov_cache.ov_oa = i16::MIN;
+                            d.ov_cache.ov_cov = cov16;
+                        }
+                    }
                 }
                 return Some(num1.min(d_op));
             }
             if pe.n_mops == 1 {
                 let (ob, oa) = unsafe { *pe.mops.get_unchecked(0) };
+                let cov16 = pe.covered_hi.min(i16::MAX as i32) as i16;
                 unsafe {
                     *fe.sleep_soa.ov_ob.get_unchecked_mut(ss) = ob;
                     *fe.sleep_soa.ov_oa.get_unchecked_mut(ss) = oa;
-                    *fe.sleep_soa.ov_cov.get_unchecked_mut(ss) = pe.covered_hi.min(i16::MAX as i32) as i16;
+                    *fe.sleep_soa.ov_cov.get_unchecked_mut(ss) = cov16;
+                    let dp = *fe.drone_ptrs.get_unchecked(si);
+                    if !dp.is_null() {
+                        let d = &mut *dp;
+                        if d.ov_key == key {
+                            d.ov_cache.ov_ob = ob;
+                            d.ov_cache.ov_oa = oa;
+                            d.ov_cache.ov_cov = cov16;
+                        }
+                    }
                 }
                 return Some(if wi >= ob as i32 && wi < oa as i32 {
                     (a + oa as i64).min(d_op)
