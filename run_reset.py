@@ -1473,7 +1473,8 @@ def _run_3x3():
 		if t1:
 			break
 		chk_c1 = num_items(ITEM_CARROT) >= 88 and num_items(ITEM_WOOD) >= 35
-		for mv in m_sse:
+		need_h = num_items(ITEM_HAY) < 55
+		for mv in (South, South, (West, East)[need_h]):
 			if can_harvest():
 				harvest()
 				if chk_c1 and unlock(UNLOCK_TREES):
@@ -1488,9 +1489,9 @@ def _run_3x3():
 			move(mv)
 		if t1:
 			break
-		if num_items(ITEM_HAY) < 55:
+		if need_h:
 			harvest()
-		move(East)
+			move(East)
 	# Phase 2: Trees 1 -> Speed 3 (50w + 50c) on 5-move 3C + 1T cycle:
 	# (0,0)[C] -> N -> (0,1)[C] -> N -> (0,2)[C] -> W -> (2,2)[T] -> N -> (2,0)[B] -> E -> (0,0)
 	s3 = num_unlocked(Unlocks.Speed) >= 3
@@ -2808,77 +2809,80 @@ def _run_4x4():
 	global EARLY_4X4_PM4_SOIL
 	if num_unlocked(UNLOCK_SUNFLOWERS) == 0:
 		gy4 = (), (North,), (North, North), (South,)
-		for d in gy4[(get_pos_x() + 2 - get_pos_y()) % 4]:
-			move(d)
-		for s in (0, 1, 2, 3):
-			e = get_entity_type()
-			if e != ENTITY_BUSH:
-				if e:
+		d1a = True
+		d1pa = True
+		px = get_pos_x()
+		py = get_pos_y()
+		go_w = (py - px) % 4 == 1
+		hd = (East, West)[go_w]
+		dx_s = (1, 3)[go_w]
+		for col_i in (0, 1, 2, 3):
+			vd = (North, South)[col_i % 2]
+			dy_s = (1, 3)[col_i % 2]
+			for row_i in (0, 1, 2, 3):
+				k = (py - px) % 4
+				if k == 0:
+					plant(ENTITY_TREE)
+					if get_water() < 0.45:
+						use_item(ITEM_WATER)
+						if num_items(ITEM_WATER) >= 3 and get_water() < 0.45:
+							use_item(ITEM_WATER)
+				elif k == 1:
+					if num_items(ITEM_HAY) >= 1 and num_items(ITEM_WOOD) >= 1:
+						if get_ground_type() != GROUND_SOIL:
+							till()
+						if not plant(ENTITY_CARROT):
+							d1a = False
+							d1pa = False
+					else:
+						d1a = False
+						d1pa = False
+				elif k == 2:
+					plant(ENTITY_BUSH)
+				else:
 					harvest()
-				plant(ENTITY_BUSH)
-			if s < 3:
-				move(North)
-				move(East)
-		for d in gy4[(get_pos_x() - get_pos_y()) % 4]:
+				if row_i < 3:
+					move(vd)
+					py = (py + dy_s) % 4
+			if col_i < 3:
+				move(hd)
+				px = (px + dx_s) % 4
+		for d in gy4[(px - py) % 4]:
 			move(d)
 		c3 = num_unlocked(UNLOCK_CARROTS) >= 3
 		g3 = num_unlocked(UNLOCK_GRASS) >= 3
-		d0a = False
-		d1a = False
-		d1pa = False
-		d3c = False
+		d0a = True
+		d3c = True
 		last_d3 = True
 		lim_h = 10
 		r4s = 0, 1, 2, 3
-		while not c3:
-			if num_unlocked(UNLOCK_CARROTS) < 2:
-				if num_items(ITEM_WOOD) >= 250:
-					unlock(UNLOCK_CARROTS)
-			if d0a:
-				if d3c:
-					if d1pa:
-						break
+		while not c3 and not d1pa:
+			if num_unlocked(UNLOCK_CARROTS) < 2 and num_items(ITEM_WOOD) >= 250:
+				unlock(UNLOCK_CARROTS)
 			if num_items(ITEM_HAY) < lim_h:
 				lim_h = 220
 				last_d3 = True
-				if d0a:
-					if d3c:
-						e_4_d3_4(num_unlocked(UNLOCK_CARROTS) < 2)
-						continue
-				for s4 in r4s:
-					e_4_c3_t(d0a)
-					move(East)
-					if d3c:
-						harvest()
-					else:
-						e_4_d3_set()
-					move(North)
-				d0a = True
-				d3c = True
+				e_4_d3_4(num_unlocked(UNLOCK_CARROTS) < 2)
 			else:
 				lim_h = 220
 				last_d3 = False
 				all1 = True
 				for s4 in r4s:
-					e_4_c3_t(d0a)
+					e_4_c3_t(True)
 					move(North)
-					if num_items(ITEM_HAY) >= 2:
-						if num_items(ITEM_WOOD) >= 2:
-							if can_harvest():
-								harvest()
-								e_4_pc(d1a)
-							elif not d1pa:
-								_e4 = get_entity_type()
-								if _e4 != ENTITY_CARROT:
-									if _e4:
-										harvest()
-									e_4_pc(d1a)
+					if num_items(ITEM_HAY) >= 2 and num_items(ITEM_WOOD) >= 2:
+						if can_harvest():
+							harvest()
+							e_4_pc(d1a)
 						else:
-							all1 = False
+							_e4 = get_entity_type()
+							if _e4 != ENTITY_CARROT:
+								if _e4:
+									harvest()
+								e_4_pc(d1a)
 					else:
 						all1 = False
 					move(East)
-				d0a = True
 				if all1:
 					d1a = True
 					d1pa = True
