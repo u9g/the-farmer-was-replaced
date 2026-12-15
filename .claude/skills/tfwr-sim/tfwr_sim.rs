@@ -1488,7 +1488,7 @@ impl SysRandom {
                 _mm256_min_epu32(d, _mm256_add_epi32(d, v_max))
             }};
         }
-        if rem >= 55 {
+        if rem >= 16 {
             let [mut r0, mut r1, mut r2, mut r3, mut r4, mut r5, mut r6] = Self::load_ring_rot_nostlf_avx2(sa, a);
             while rem >= 55 {
                 let vb0 = _mm256_alignr_epi8::<4>(r3, _mm256_permute2x128_si256::<0x21>(r2, r3));
@@ -1510,15 +1510,19 @@ impl SysRandom {
                 r6 = sub_mod8!(r6, vb6);
                 let m46 = _mm256_min_epi32(m45, r6);
                 let mall = _mm256_min_epi32(m03, m46);
-                if _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, mall))) != 0 {
-                    let m6 = (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r6))) as u32) & 0x7f;
-                    let mut m55 = (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r0))) as u64)
-                        | ((_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r1))) as u64) << 8)
-                        | ((_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r2))) as u64) << 16)
-                        | ((_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r3))) as u64) << 24)
-                        | ((_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r4))) as u64) << 32)
-                        | ((_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, r5))) as u64) << 40)
-                        | ((m6 as u64) << 48);
+                let any = _mm256_cmpgt_epi32(v_thresh, mall);
+                if _mm256_testz_si256(any, any) == 0 {
+                    let v_unpack = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
+                    let c0 = _mm256_cmpgt_epi32(v_thresh, r0);
+                    let c1 = _mm256_cmpgt_epi32(v_thresh, r1);
+                    let c2 = _mm256_cmpgt_epi32(v_thresh, r2);
+                    let c3 = _mm256_cmpgt_epi32(v_thresh, r3);
+                    let c4 = _mm256_cmpgt_epi32(v_thresh, r4);
+                    let c5 = _mm256_cmpgt_epi32(v_thresh, r5);
+                    let c6 = _mm256_cmpgt_epi32(v_thresh, r6);
+                    let q0 = _mm256_permutevar8x32_epi32(_mm256_packs_epi16(_mm256_packs_epi32(c0, c1), _mm256_packs_epi32(c2, c3)), v_unpack);
+                    let q1 = _mm256_permutevar8x32_epi32(_mm256_packs_epi16(_mm256_packs_epi32(c4, c5), _mm256_packs_epi32(c6, c6)), v_unpack);
+                    let mut m55 = ((_mm256_movemask_epi8(q0) as u32 as u64) | ((_mm256_movemask_epi8(q1) as u32 as u64) << 32)) & ((1u64 << 55) - 1);
                     let base = ci as u16;
                     while m55 != 0 {
                         let bit = m55.trailing_zeros() as u16;
@@ -2145,9 +2149,28 @@ impl SysRandom {
             self.inextp = 21;
             return nh;
         }
-        // Small farm fast path (n < 55: e.g. 3x3=9, 4x4=16, 5x5=25, 6x6=36, 7x7=49).
-        // All wet cells fit in wet_bits[0]; seed_array has 64 i32 slots so 8-wide masked tail is always in-bounds!
+        // Small farm fast path (n < 16: e.g. 3x3=9).
+        // All wet cells fit in wet_bits[0]; seed_array has 64 i32 slots so 8-wide loads are always in-bounds!
         let wb = *wet_bits.get_unchecked(0);
+        if n == 9 && a <= 47 && b <= 47 {
+            let va = _mm256_loadu_si256(sa.add(a) as *const __m256i);
+            let vb = _mm256_loadu_si256(sa.add(b) as *const __m256i);
+            let vr = sub_mod8!(va, vb);
+            _mm256_storeu_si256(sa.add(a) as *mut __m256i, vr);
+            let m0 = _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(v_thresh, vr))) as u32 as u64;
+            let mut d = *sa.add(a + 8) - *sa.add(b + 8);
+            if d < 0 { d += i32::MAX; }
+            *sa.add(a + 8) = d;
+            self.inext = a + 8;
+            self.inextp = b + 8;
+            let hit_mask = (m0 | (((d < thresh) as u64) << 8)) & wb;
+            if hit_mask != 0 {
+                *out_masks.get_unchecked_mut(0) = hit_mask;
+                *out_bases.get_unchecked_mut(0) = 0;
+                return 1;
+            }
+            return 0;
+        }
         let mut hit_mask: u64 = 0;
         let mut ci = 0usize;
         let mut rem = n;
@@ -16093,7 +16116,8 @@ struct Ent {
     prev_grow_time_factor: f64,// +16
     grown_percent: f64,        // +24
     gen: u32,                  // +32
-    _pad_tid: u32,             // +36 (live timer id lives in Sim::grow_tid!)
+    tree_adj: u8,              // +36 (cached orthogonal CELL_TREE neighbor count 0..=4 for EC::Tree; 0 otherwise)
+    _pad_tid: [u8; 3],         // +37 (live timer id lives in Sim::grow_tid!)
     random_factor: f32,        // +40
     extra_idx: u32,            // +44 (u32::MAX if no EntExtra allocated)
     x: i16,                    // +48
@@ -16110,6 +16134,9 @@ struct Ent {
     flags: u8,                 // +63
 }
 const _: () = assert!(std::mem::size_of::<Ent>() == 64);
+const _: () = assert!(std::mem::offset_of!(Ent, gen) == 32);
+const _: () = assert!(std::mem::offset_of!(Ent, tree_adj) == 36);
+const _: () = assert!(std::mem::offset_of!(Ent, random_factor) == 40);
 
 impl Ent {
     #[inline(always)] fn so(&self) -> &'static EntSO { unsafe { ENTITIES.get_unchecked(self.so_idx as usize) } }
@@ -18012,10 +18039,7 @@ impl Sim {
             let extra: u32 = match b.class {
                 EC::Cactus => (b.number as i32 + 1).clamp(0, 15) as u32,
                 EC::Sunflower => (b.number as i32).clamp(0, 15) as u32,
-                EC::Hedge | EC::Treasure => {
-                    let wl = self.ent_extra(e).walls;
-                    (0..4).fold(0, |a, k| a | ((wl[k] as u32) << k))
-                }
+                EC::Hedge | EC::Treasure => (c.wall_bits & 0x0f) as u32,
                 _ => 0,
             };
             code |= (ei << 2) | (grow << 7) | ((b.weird as u32) << 13) | (extra << 14);
@@ -19302,7 +19326,7 @@ impl Sim {
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx2,bmi1,bmi2")]
     #[inline(never)]
-    unsafe fn clear_grid_dry_avx2(&mut self, wx: i32, wy: i32, n: usize, now: i64) {
+    unsafe fn clear_grid_fast_avx2<const ALL_DRY: bool>(&mut self, wx: i32, wy: i32, n: usize, now: i64) {
         use std::arch::x86_64::*;
         const DRY_GRASS_GT: i64 = 500_000_000;
         const VALID_COMP_MASK: u64 = 0x0008_1c3e_773e_1c08u64;
@@ -19316,7 +19340,7 @@ impl Sim {
             self.grow_tid.reserve(need_new);
         }
         self.timers.reserve_extra(n, Timer::pack(TimerFn::WaterDecay));
-        let exp = now + DRY_GRASS_GT;
+        let exp_dry = now + DRY_GRASS_GT;
         let mut tlen = self.timers.elems.len();
         let pp = self.timers.prios.as_mut_ptr();
         let ep = self.timers.elems.as_mut_ptr();
@@ -19330,7 +19354,7 @@ impl Sim {
         let rv = &mut self.random_various;
         let rp = &mut self.random_poly;
 
-        let v_ent_lo = _mm256_set_epi64x(0i64, 1.0f64.to_bits() as i64, now, DRY_GRASS_GT);
+        let v_ent_lo_dry = _mm256_set_epi64x(0i64, 1.0f64.to_bits() as i64, now, DRY_GRASS_GT);
         let w5_const: u64 = (1.0f32.to_bits() as u64) | ((u32::MAX as u64) << 32);
         let w7_base: u64 = (ENT_GRASS as u64)
             | ((EC::Growable as u8 as u64) << 8)
@@ -19346,6 +19370,12 @@ impl Sim {
         let mut rp_pos = 0usize;
         let mut rp_len = 0usize;
 
+        let fast_tid = elen + n < 0x1000_0000;
+        let append_timers_ok = ALL_DRY && (tlen == 0 || (tlen == 1 && *pp <= exp_dry)) && fast_tid;
+        let no_tid_wrap = next_tid <= u32::MAX - 4096;
+        let mut last_wb = 0u64;
+        let mut last_f = 1.0f64;
+        let mut last_gt = DRY_GRASS_GT;
         let mut ci = 0usize;
         for j in 0..wy {
             let y_u64 = ((j as u16) as u64) << 16;
@@ -19411,11 +19441,39 @@ impl Sim {
                 };
                 let e = E(idx, std::num::NonZeroU32::new_unchecked(gen));
                 let tid = next_tid;
-                let nt = tid.wrapping_add(1);
-                next_tid = if nt == 0 { 1 } else { nt };
+                next_tid = if no_tid_wrap {
+                    tid + 1
+                } else {
+                    let nt = tid.wrapping_add(1);
+                    if nt == 0 { 1 } else { nt }
+                };
 
+                let c = &mut *cells_p.add(ci);
                 let bp = ents_p.add(idx as usize) as *mut u64;
-                _mm256_store_si256(bp as *mut __m256i, v_ent_lo);
+                let exp = if ALL_DRY {
+                    _mm256_store_si256(bp as *mut __m256i, v_ent_lo_dry);
+                    exp_dry
+                } else {
+                    let w = c.water_volume;
+                    if w == 0.0 {
+                        _mm256_store_si256(bp as *mut __m256i, v_ent_lo_dry);
+                        exp_dry
+                    } else {
+                        let wb = w.to_bits();
+                        let (f, gt) = if wb == last_wb {
+                            (last_f, last_gt)
+                        } else {
+                            let f0 = 1.0 / (1.0 + w * 4.0);
+                            let gt0 = dur_from_seconds_fast(f0 * 0.5);
+                            last_wb = wb;
+                            last_f = f0;
+                            last_gt = gt0;
+                            (f0, gt0)
+                        };
+                        _mm256_store_si256(bp as *mut __m256i, _mm256_set_epi64x(0i64, f.to_bits() as i64, now, gt));
+                        now + gt
+                    }
+                };
                 *bp.add(4) = gen as u64;
                 *bp.add(5) = w5_const;
                 *bp.add(6) = ((k as u16) as u64)
@@ -19426,12 +19484,22 @@ impl Sim {
                     | ((orient as u64) << 16)
                     | ((comp_so as u64) << 24);
                 *gtid_p.add(idx as usize) = tid;
-                let c = &mut *cells_p.add(ci);
                 c.entity = Some(e);
                 c.wall_bits = 0;
                 c.ent_so_idx = (ENT_GRASS + 1) as u8;
                 c.ent_flags = CELL_GROWING | CELL_OVERPLANT;
-                PriorityQueue::enqueue_unchecked_raw(pp, ep, &mut tlen, Timer::pack(TimerFn::Grow(e, tid)), exp);
+                if append_timers_ok {
+                    *pp.add(tlen) = exp;
+                    *ep.add(tlen) = Timer((Timer::TAG_GROW << 60) | ((idx as u64) << 32) | (tid as u64));
+                    tlen += 1;
+                } else {
+                    let grow_t = if fast_tid {
+                        Timer((Timer::TAG_GROW << 60) | ((idx as u64) << 32) | (tid as u64))
+                    } else {
+                        Timer::pack(TimerFn::Grow(e, tid))
+                    };
+                    PriorityQueue::enqueue_unchecked_raw(pp, ep, &mut tlen, grow_t, exp);
+                }
                 ci += 1;
             }
         }
@@ -19444,22 +19512,70 @@ impl Sim {
     }
 
     fn clear_grid_inner(&mut self, from_empty_grassland: bool) {
+        let mut grid_empty = from_empty_grassland;
         if !from_empty_grassland {
             // groundData = new GroundData(WorldSize): the surface is grassland again
-            for c in self.cells.iter_mut() {
-                c.ground = GROUND_GRASSLAND;
+            let can_bulk_clear = self.fast_plant_fused
+                && self.hedge_cells == 0
+                && self.dino_or_apple == 0
+                && self.tree_cells == 0
+                && self.sunflower_count == 0;
+            if can_bulk_clear {
+                let mut all_simple = true;
+                for c in self.cells.iter_mut() {
+                    c.ground = GROUND_GRASSLAND;
+                    let s = c.ent_so_idx;
+                    if s != 0 && s != 9 && s != 6 && s != 5 && s != 4 && s != 3 {
+                        all_simple = false;
+                    }
+                }
+                if all_simple {
+                    let n = self.cells.len();
+                    self.free_ents.reserve(n);
+                    let ents_p = self.ents.as_mut_ptr();
+                    let gtid_p = self.grow_tid.as_mut_ptr();
+                    for c in self.cells.iter_mut() {
+                        if let Some(e) = c.entity {
+                            let idx = e.0 as usize;
+                            unsafe {
+                                if (c.ent_flags & CELL_GROWING) != 0 {
+                                    *gtid_p.add(idx) = 0;
+                                }
+                                let ob = ents_p.add(idx);
+                                let ei = (*ob).extra_idx;
+                                if ei != u32::MAX {
+                                    (*ob).extra_idx = u32::MAX;
+                                    self.free_extras.push(ei);
+                                }
+                            }
+                            self.free_ents.push(e.0);
+                            c.entity = None;
+                            c.wall_bits = 0;
+                            c.ent_so_idx = 0;
+                            c.ent_flags = 0;
+                        } else {
+                            c.wall_bits = 0;
+                        }
+                    }
+                    self.growing_cells = 0;
+                    grid_empty = true;
+                }
+            } else {
+                for c in self.cells.iter_mut() {
+                    c.ground = GROUND_GRASSLAND;
+                }
             }
         }
         let (wx, wy) = (self.wx, self.wy);
         if self.fast_plant_ok
-            && (from_empty_grassland
+            && (grid_empty
                 || (self.hedge_cells == 0
                     && self.dino_or_apple == 0
                     && self.tree_cells == 0
                     && self.sunflower_count == 0
                     && self.cells.iter().all(|c| c.entity.is_none())))
         {
-            // Fast bulk grass placement on empty grid (resize_grid / fresh Sim):
+            // Fast bulk grass placement on empty grid (resize_grid / fresh Sim / simple clear):
             // exact (j in 0..wy, k in 0..wx) RNG & timer order, zero destroy/dispatch overhead!
             let now = self.current_time;
             let fast_water = self.fast_water_tweak_none;
@@ -19471,12 +19587,16 @@ impl Sim {
                 self.ents.reserve(n);
                 self.grow_tid.reserve(n);
             }
-            if all_dry_fast && self.crn_rngs.is_empty() && n > 0 {
-                #[cfg(target_arch = "x86_64")]
-                if wx > 3 && wy > 3 && fast_exec::fe_has_avx2_bmi() {
-                    unsafe { self.clear_grid_dry_avx2(wx, wy, n, now); }
-                    return;
+            #[cfg(target_arch = "x86_64")]
+            if fast_water && fast_grow && self.crn_rngs.is_empty() && n > 0 && wx > 3 && wy > 3 && fast_exec::fe_has_avx2_bmi() {
+                if self.wet_cells == 0 {
+                    unsafe { self.clear_grid_fast_avx2::<true>(wx, wy, n, now); }
+                } else {
+                    unsafe { self.clear_grid_fast_avx2::<false>(wx, wy, n, now); }
                 }
+                return;
+            }
+            if all_dry_fast && self.crn_rngs.is_empty() && n > 0 {
                 // Ultra-fast all-dry non-CRN bulk grass placement (handles both empty and non-empty free_ents!):
                 // hoists pending water flush, direct RNG refs, pre-reserved unchecked timer enqueue, constant gt = 500_000_000!
                 const DRY_GRASS_GT: i64 = 500_000_000;
@@ -19529,7 +19649,8 @@ impl Sim {
                                     prev_grow_time_factor: 1.0,
                                     grown_percent: 0.0,
                                     gen,
-                                    _pad_tid: 0,
+                                    tree_adj: 0,
+                                    _pad_tid: [0; 3],
                                     random_factor: 1.0,
                                     extra_idx: u32::MAX,
                                     x: k as i16,
@@ -19582,7 +19703,8 @@ impl Sim {
                                     prev_grow_time_factor: 1.0,
                                     grown_percent: 0.0,
                                     gen,
-                                    _pad_tid: 0,
+                                    tree_adj: 0,
+                                    _pad_tid: [0; 3],
                                     random_factor: 1.0,
                                     extra_idx: u32::MAX,
                                     x: k as i16,
@@ -19668,7 +19790,8 @@ impl Sim {
                         prev_grow_time_factor: f,
                         grown_percent: 0.0,
                         gen,
-                        _pad_tid: 0,
+                        tree_adj: 0,
+                        _pad_tid: [0; 3],
                         random_factor: 1.0,
                         extra_idx: u32::MAX,
                         x: k as i16,
@@ -19704,7 +19827,12 @@ impl Sim {
                     if gt == 0 {
                         self.grow(e);
                     } else {
-                        self.timers.enqueue(Timer::pack(TimerFn::Grow(e, tid)), now + gt);
+                        let grow_t = if idx < 0x1000_0000 {
+            Timer((Timer::TAG_GROW << 60) | ((idx as u64) << 32) | (tid as u64))
+        } else {
+            Timer::pack(TimerFn::Grow(e, tid))
+        };
+        self.timers.enqueue(grow_t, now + gt);
                     }
                 }
             }
@@ -19743,24 +19871,26 @@ impl Sim {
     fn update_growing_water(&mut self, ci: usize, e: E, cflags: u8, w: f64) {
         if self.fast_water_tweak_none && self.fast_grow_ok {
             let eidx = e.0 as usize;
-            let f = if (cflags & CELL_TREE_GROW) == 0 {
-                if w == 0.0 {
-                    1.0
-                } else {
-                    let wb = w.to_bits();
-                    if wb == self.last_w_bits {
-                        self.last_w_f
-                    } else {
-                        let f0 = 1.0 / (1.0 + w * 4.0);
-                        self.last_w_bits = wb;
-                        self.last_w_f = f0;
-                        f0
-                    }
-                }
+            let f0 = if w == 0.0 {
+                1.0
             } else {
-                self.water_decay_tree_factor(ci, self.wx as usize, w)
+                let wb = w.to_bits();
+                if wb == self.last_w_bits {
+                    self.last_w_f
+                } else {
+                    let f1 = 1.0 / (1.0 + w * 4.0);
+                    self.last_w_bits = wb;
+                    self.last_w_f = f1;
+                    f1
+                }
             };
             let b = unsafe { self.ents.get_unchecked_mut(eidx) };
+            let f = if (cflags & CELL_TREE_GROW) == 0 {
+                f0
+            } else {
+                const TREE_ADJ_MUL: [f64; 5] = [1.0, 2.0, 4.0, 8.0, 16.0];
+                f0 * unsafe { *TREE_ADJ_MUL.get_unchecked(b.tree_adj as usize) }
+            };
             if b.is_grown || b.prev_grow_time_factor == f {
                 return;
             }
@@ -20051,6 +20181,7 @@ impl Sim {
                     }
                 }
             } else {
+                const TREE_ADJ_MUL: [f64; 5] = [1.0, 2.0, 4.0, 8.0, 16.0];
                 let max_enq = (self.growing_cells as usize) + 1;
                 let wd_timer = Timer::pack(TimerFn::WaterDecay);
                 self.timers.reserve_extra(max_enq, wd_timer);
@@ -20062,119 +20193,55 @@ impl Sim {
                 let mut gtid_ptr = self.grow_tid.as_mut_ptr();
                 let mg_ptr = MEAN_GROW_F64.as_ptr();
                 let mut next_tid = self.next_timer_id;
-                let no_wrap = next_tid <= u32::MAX - 65536;
-                if self.tree_cells == 0 && no_wrap {
-                    for hi in 0..nh {
-                        let base = *hit_bases.get_unchecked(hi) as usize;
-                        let mut base_ptr = cells_ptr.add(base);
-                        let mut m = *hit_masks.get_unchecked(hi);
-                        while m != 0 {
-                            let bit = m.trailing_zeros() as usize;
-                            m &= m - 1;
-                            let c = base_ptr.add(bit);
-                            let nw_val = (*c).water_volume * 0.99;
-                            (*c).water_volume = nw_val;
-                            if ((*c).ent_flags & CELL_GROWING) != 0 {
-                                let eidx = (*c).entity.unwrap_unchecked().0 as usize;
-                                let b = ents_ptr.add(eidx);
-                                // Start both independent f64 divides in parallel (water_safe_ticks guarantees nw_val >= 1e-13!).
-                                let f = 1.0 / (1.0 + nw_val * 4.0);
-                                let gp = (*b).grown_percent + (now - (*b).grow_start) as f64 / (*b).grow_time as f64;
-                                (*b).grown_percent = gp;
-                                (*b).prev_grow_time_factor = f;
-                                let mg = *mg_ptr.add((*b).so_idx as usize);
-                                let gt = dur_from_seconds_fast(f * mg * (*b).random_factor as f64);
-                                (*b).grow_time = gt;
-                                (*b).grow_start = now;
-                                let duration = dur_mul_fast(gt, 1.0 - gp);
-                                if duration == 0 {
-                                    let e = (*c).entity.unwrap_unchecked();
-                                    self.next_timer_id = next_tid;
-                                    self.timers.elems.set_len(tlen);
-                                    self.water_decay_grow_now_cold(e, eidx);
-                                    self.timers.reserve_extra(max_enq, wd_timer);
-                                    tlen = self.timers.elems.len();
-                                    pp = self.timers.prios.as_mut_ptr();
-                                    ep = self.timers.elems.as_mut_ptr();
-                                    cells_ptr = self.cells.as_mut_ptr();
-                                    ents_ptr = self.ents.as_mut_ptr();
-                                    gtid_ptr = self.grow_tid.as_mut_ptr();
-                                    next_tid = self.next_timer_id;
-                                    base_ptr = cells_ptr.add(base);
-                                } else {
-                                    let tid = next_tid;
-                                    next_tid = tid + 1;
-                                    *gtid_ptr.add(eidx) = tid;
-                                    let grow_t = Timer((Timer::TAG_GROW << 60) | (((eidx as u64) & 0x0fff_ffff) << 32) | (tid as u64));
-                                    PriorityQueue::enqueue_unchecked_raw(
-                                        pp,
-                                        ep,
-                                        &mut tlen,
-                                        grow_t,
-                                        now + duration,
-                                    );
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    let wx = self.wx as usize;
-                    let wy = self.wy as usize;
-                    for hi in 0..nh {
-                        let base = *hit_bases.get_unchecked(hi) as usize;
-                        let mut base_ptr = cells_ptr.add(base);
-                        let mut m = *hit_masks.get_unchecked(hi);
-                        while m != 0 {
-                            let bit = m.trailing_zeros() as usize;
-                            m &= m - 1;
-                            let c = base_ptr.add(bit);
-                            let nw_val = (*c).water_volume * 0.99;
-                            (*c).water_volume = nw_val;
-                            let cflags = (*c).ent_flags;
-                            if (cflags & CELL_GROWING) != 0 {
-                                let eidx = (*c).entity.unwrap_unchecked().0 as usize;
-                                let b = ents_ptr.add(eidx);
-                                let mut f = 1.0 / (1.0 + nw_val * 4.0);
-                                let gp = (*b).grown_percent + (now - (*b).grow_start) as f64 / (*b).grow_time as f64;
-                                if (cflags & CELL_TREE_GROW) != 0 {
-                                    let shift = Self::water_decay_tree_shift_ptr(cells_ptr, base + bit, wx, wy);
-                                    f = f64::from_bits(f.to_bits() + (shift << 52));
-                                }
-                                (*b).grown_percent = gp;
-                                (*b).prev_grow_time_factor = f;
-                                let mg = *mg_ptr.add((*b).so_idx as usize);
-                                let gt = dur_from_seconds_fast(f * mg * (*b).random_factor as f64);
-                                (*b).grow_time = gt;
-                                (*b).grow_start = now;
-                                let duration = dur_mul_fast(gt, 1.0 - gp);
-                                if duration == 0 {
-                                    let e = (*c).entity.unwrap_unchecked();
-                                    self.next_timer_id = next_tid;
-                                    self.timers.elems.set_len(tlen);
-                                    self.water_decay_grow_now_cold(e, eidx);
-                                    self.timers.reserve_extra(max_enq, wd_timer);
-                                    tlen = self.timers.elems.len();
-                                    pp = self.timers.prios.as_mut_ptr();
-                                    ep = self.timers.elems.as_mut_ptr();
-                                    cells_ptr = self.cells.as_mut_ptr();
-                                    ents_ptr = self.ents.as_mut_ptr();
-                                    gtid_ptr = self.grow_tid.as_mut_ptr();
-                                    next_tid = self.next_timer_id;
-                                    base_ptr = cells_ptr.add(base);
-                                } else {
-                                    let tid = next_tid;
-                                    let nt = tid.wrapping_add(1);
-                                    next_tid = if nt == 0 { 1 } else { nt };
-                                    *gtid_ptr.add(eidx) = tid;
-                                    let grow_t = Timer((Timer::TAG_GROW << 60) | (((eidx as u64) & 0x0fff_ffff) << 32) | (tid as u64));
-                                    PriorityQueue::enqueue_unchecked_raw(
-                                        pp,
-                                        ep,
-                                        &mut tlen,
-                                        grow_t,
-                                        now + duration,
-                                    );
-                                }
+                for hi in 0..nh {
+                    let base = *hit_bases.get_unchecked(hi) as usize;
+                    let mut base_ptr = cells_ptr.add(base);
+                    let mut m = *hit_masks.get_unchecked(hi);
+                    while m != 0 {
+                        let bit = m.trailing_zeros() as usize;
+                        m &= m - 1;
+                        let c = base_ptr.add(bit);
+                        let nw_val = (*c).water_volume * 0.99;
+                        (*c).water_volume = nw_val;
+                        if ((*c).ent_flags & CELL_GROWING) != 0 {
+                            let eidx = (*c).entity.unwrap_unchecked().0 as usize;
+                            let b = ents_ptr.add(eidx);
+                            // Start both independent f64 divides in parallel; TREE_ADJ_MUL[tree_adj] is 2^tree_adj (1.0 for non-trees), bit-exact!
+                            let f = *TREE_ADJ_MUL.get_unchecked((*b).tree_adj as usize) / (1.0 + nw_val * 4.0);
+                            let gp = (*b).grown_percent + (now - (*b).grow_start) as f64 / (*b).grow_time as f64;
+                            (*b).grown_percent = gp;
+                            (*b).prev_grow_time_factor = f;
+                            let mg = *mg_ptr.add((*b).so_idx as usize);
+                            let gt = dur_from_seconds_fast(f * mg * (*b).random_factor as f64);
+                            (*b).grow_time = gt;
+                            (*b).grow_start = now;
+                            let duration = dur_mul_fast(gt, 1.0 - gp);
+                            if duration == 0 {
+                                let e = (*c).entity.unwrap_unchecked();
+                                self.next_timer_id = next_tid;
+                                self.timers.elems.set_len(tlen);
+                                self.water_decay_grow_now_cold(e, eidx);
+                                self.timers.reserve_extra(max_enq, wd_timer);
+                                tlen = self.timers.elems.len();
+                                pp = self.timers.prios.as_mut_ptr();
+                                ep = self.timers.elems.as_mut_ptr();
+                                cells_ptr = self.cells.as_mut_ptr();
+                                ents_ptr = self.ents.as_mut_ptr();
+                                gtid_ptr = self.grow_tid.as_mut_ptr();
+                                next_tid = self.next_timer_id;
+                                base_ptr = cells_ptr.add(base);
+                            } else {
+                                let tid = next_tid;
+                                next_tid = tid + 1;
+                                *gtid_ptr.add(eidx) = tid;
+                                let grow_t = Timer((Timer::TAG_GROW << 60) | (((eidx as u64) & 0x0fff_ffff) << 32) | (tid as u64));
+                                PriorityQueue::enqueue_unchecked_raw(
+                                    pp,
+                                    ep,
+                                    &mut tlen,
+                                    grow_t,
+                                    now + duration,
+                                );
                             }
                         }
                     }
@@ -20200,7 +20267,7 @@ impl Sim {
         }
         self.flush_pending_water();
         #[cfg(target_arch = "x86_64")]
-        if self.fast_water_avx2 && self.audit.is_none() && self.fast_water_tweak_none && self.fast_grow_ok {
+        if self.fast_water_avx2 && self.audit.is_none() && self.fast_water_tweak_none && self.fast_grow_ok && self.next_timer_id <= u32::MAX - 65536 {
             if self.water_safe_ticks > 0 {
                 self.water_safe_ticks -= 1;
                 unsafe { self.water_decay_fast_avx2(n); }
@@ -20481,7 +20548,7 @@ impl Sim {
             }
             EC::Tree => {
                 self.tree_cells -= 1;
-                self.update_neighbors(x, y);
+                self.update_neighbors_tree_delta(x, y, -1);
             }
             EC::Sunflower => {
                 let n = unsafe { self.ents.get_unchecked(old.0 as usize).number } as usize;
@@ -20585,7 +20652,12 @@ impl Sim {
             c.ent_flags = CELL_GROWING | CELL_OVERPLANT;
             self.growing_cells += add_g;
         }
-        self.timers.enqueue(Timer::pack(TimerFn::Grow(e, tid)), now + gt);
+        let grow_t = if idx < 0x1000_0000 {
+            Timer((Timer::TAG_GROW << 60) | ((idx as u64) << 32) | (tid as u64))
+        } else {
+            Timer::pack(TimerFn::Grow(e, tid))
+        };
+        self.timers.enqueue(grow_t, now + gt);
         e
     }
 
@@ -20627,13 +20699,26 @@ impl Sim {
             let idx = self.ents.len() as u32;
             (idx, 1u32)
         };
+        let tree_adj = if class == EC::Tree {
+            let mut adj = 0u8;
+            let (wx, wy) = (self.wx as usize, self.wy as usize);
+            let (xu, yu) = (x as usize, y as usize);
+            if yu + 1 < wy && (unsafe { self.cells.get_unchecked(ci + wx).ent_flags } & CELL_TREE) != 0 { adj += 1; }
+            if xu + 1 < wx && (unsafe { self.cells.get_unchecked(ci + 1).ent_flags } & CELL_TREE) != 0 { adj += 1; }
+            if yu > 0 && (unsafe { self.cells.get_unchecked(ci - wx).ent_flags } & CELL_TREE) != 0 { adj += 1; }
+            if xu > 0 && (unsafe { self.cells.get_unchecked(ci - 1).ent_flags } & CELL_TREE) != 0 { adj += 1; }
+            adj
+        } else {
+            0
+        };
         let ent = Ent {
             grow_time: 0,
             grow_start: 0,
             prev_grow_time_factor: 1.0,
             grown_percent: 0.0,
             gen,
-            _pad_tid: 0,
+            tree_adj,
+            _pad_tid: [0; 3],
             random_factor: 0.0,
             extra_idx: u32::MAX,
             x: x as i16,
@@ -20791,7 +20876,12 @@ impl Sim {
         if gt == 0 {
             self.grow_zero_cold(e);
         } else {
-            self.timers.enqueue(Timer::pack(TimerFn::Grow(e, tid)), now + gt);
+            let grow_t = if idx < 0x1000_0000 {
+            Timer((Timer::TAG_GROW << 60) | ((idx as u64) << 32) | (tid as u64))
+        } else {
+            Timer::pack(TimerFn::Grow(e, tid))
+        };
+        self.timers.enqueue(grow_t, now + gt);
         }
     }
 
@@ -20864,7 +20954,12 @@ impl Sim {
         c.ent_so_idx = (ENT_GRASS + 1) as u8;
         c.ent_flags = CELL_GROWING | CELL_OVERPLANT;
         self.growing_cells += add_g;
-        self.timers.enqueue(Timer::pack(TimerFn::Grow(e, tid)), now + gt);
+        let grow_t = if idx < 0x1000_0000 {
+            Timer((Timer::TAG_GROW << 60) | ((idx as u64) << 32) | (tid as u64))
+        } else {
+            Timer::pack(TimerFn::Grow(e, tid))
+        };
+        self.timers.enqueue(grow_t, now + gt);
     }
 
     fn remove_entity(&mut self, x: i32, y: i32, regrow_grass: bool) {
@@ -20892,6 +20987,7 @@ impl Sim {
             let b = self.ent(e);
             (b.x as i32, b.y as i32, b.class)
         };
+        let mut tree_removed = false;
         if self.in_bounds(x, y) {
             let i = self.idx(x, y);
             if self.cells[i].entity == Some(e) {
@@ -20943,8 +21039,12 @@ impl Sim {
                     }
                 } else if class == EC::Tree {
                     self.tree_cells -= 1;
+                    tree_removed = true;
                 }
             }
+        }
+        if tree_removed {
+            self.update_neighbors_tree_delta(x, y, -1);
         }
         self.on_free(e);
         let ei = self.ents[e.0 as usize].extra_idx;
@@ -20959,86 +21059,134 @@ impl Sim {
     fn swap_update_growing_cacti_hot(&mut self, raw1: u64, raw2: u64, grow_mask: u8, w1: f64, w2: f64) {
         let now = self.current_time;
         let fast_tid = self.ents.len() < 0x1000_0000;
-        if (grow_mask & 1) != 0 {
+        if grow_mask == 3 {
+            // Both swapped cacti are growing under fast_water_tweak_none && fast_grow_ok (random_factor == 1.0, mean_grow == 1.0):
+            // b1 already holds (f(w1), gt(w1)) and b2 already holds (f(w2), gt(w2)) -> zero f64 divides & zero dur_from_seconds_fast!
             let e1: E = unsafe { std::mem::transmute::<u64, Option<E>>(raw1).unwrap_unchecked() };
-            let eidx = e1.0 as usize;
-            let (f, gt) = if w2 == 0.0 {
-                (1.0f64, 1_000_000_000i64)
-            } else {
-                let wb = w2.to_bits();
-                if wb == self.last_w_cact_bits {
-                    (self.last_w_cact_f, self.last_w_cact_gt)
-                } else {
-                    let f0 = 1.0 / (1.0 + w2 * 4.0);
-                    let gt0 = dur_from_seconds_fast(f0);
-                    self.last_w_cact_bits = wb;
-                    self.last_w_cact_f = f0;
-                    self.last_w_cact_gt = gt0;
-                    (f0, gt0)
-                }
-            };
-            let b = unsafe { self.ents.get_unchecked_mut(eidx) };
-            if b.prev_grow_time_factor != f {
-                b.grown_percent += (now - b.grow_start) as f64 / b.grow_time as f64;
-                b.prev_grow_time_factor = f;
-                b.grow_time = gt;
-                b.grow_start = now;
-                let duration = dur_mul_fast(gt, 1.0 - b.grown_percent);
-                if duration == 0 {
-                    self.water_decay_grow_now_cold(e1, eidx);
-                } else {
-                    let tid = self.next_timer_id;
-                    let nt = tid.wrapping_add(1);
-                    self.next_timer_id = if nt == 0 { 1 } else { nt };
-                    unsafe { *self.grow_tid.get_unchecked_mut(eidx) = tid; }
-                    let grow_t = if fast_tid {
-                        Timer(((((eidx as u32) | 0x1000_0000) as u64) << 32) | (tid as u64))
-                    } else {
-                        Timer::pack(TimerFn::Grow(e1, tid))
-                    };
-                    self.timers.enqueue(grow_t, now + duration);
-                }
-            }
-        }
-        if (grow_mask & 2) != 0 {
             let e2: E = unsafe { std::mem::transmute::<u64, Option<E>>(raw2).unwrap_unchecked() };
-            let eidx = e2.0 as usize;
-            let (f, gt) = if w1 == 0.0 {
-                (1.0f64, 1_000_000_000i64)
-            } else {
-                let wb = w1.to_bits();
-                if wb == self.last_w_cact_bits {
-                    (self.last_w_cact_f, self.last_w_cact_gt)
-                } else {
-                    let f0 = 1.0 / (1.0 + w1 * 4.0);
-                    let gt0 = dur_from_seconds_fast(f0);
-                    self.last_w_cact_bits = wb;
-                    self.last_w_cact_f = f0;
-                    self.last_w_cact_gt = gt0;
-                    (f0, gt0)
-                }
+            let eidx1 = e1.0 as usize;
+            let eidx2 = e2.0 as usize;
+            let (f1, gt1, gs1, gp1, f2, gt2, gs2, gp2) = unsafe {
+                let b1 = self.ents.get_unchecked(eidx1);
+                let b2 = self.ents.get_unchecked(eidx2);
+                (
+                    b1.prev_grow_time_factor, b1.grow_time, b1.grow_start, b1.grown_percent,
+                    b2.prev_grow_time_factor, b2.grow_time, b2.grow_start, b2.grown_percent,
+                )
             };
-            let b = unsafe { self.ents.get_unchecked_mut(eidx) };
-            if b.prev_grow_time_factor != f {
-                b.grown_percent += (now - b.grow_start) as f64 / b.grow_time as f64;
-                b.prev_grow_time_factor = f;
-                b.grow_time = gt;
-                b.grow_start = now;
-                let duration = dur_mul_fast(gt, 1.0 - b.grown_percent);
-                if duration == 0 {
-                    self.water_decay_grow_now_cold(e2, eidx);
-                } else {
-                    let tid = self.next_timer_id;
-                    let nt = tid.wrapping_add(1);
-                    self.next_timer_id = if nt == 0 { 1 } else { nt };
-                    unsafe { *self.grow_tid.get_unchecked_mut(eidx) = tid; }
-                    let grow_t = if fast_tid {
-                        Timer(((((eidx as u32) | 0x1000_0000) as u64) << 32) | (tid as u64))
-                    } else {
-                        Timer::pack(TimerFn::Grow(e2, tid))
-                    };
-                    self.timers.enqueue(grow_t, now + duration);
+            if f1 == f2 {
+                return;
+            }
+            let ngp1 = gp1 + (now - gs1) as f64 / gt1 as f64;
+            let ngp2 = gp2 + (now - gs2) as f64 / gt2 as f64;
+            unsafe {
+                let b1 = self.ents.get_unchecked_mut(eidx1);
+                b1.grown_percent = ngp1;
+                b1.prev_grow_time_factor = f2;
+                b1.grow_time = gt2;
+                b1.grow_start = now;
+                let b2 = self.ents.get_unchecked_mut(eidx2);
+                b2.grown_percent = ngp2;
+                b2.prev_grow_time_factor = f1;
+                b2.grow_time = gt1;
+                b2.grow_start = now;
+            }
+            let d1 = dur_mul_fast(gt2, 1.0 - ngp1);
+            let d2 = dur_mul_fast(gt1, 1.0 - ngp2);
+            if d1 != 0 && d2 != 0 && fast_tid && self.next_timer_id <= u32::MAX - 4 {
+                let tid1 = self.next_timer_id;
+                let tid2 = tid1 + 1;
+                self.next_timer_id = tid1 + 2;
+                unsafe {
+                    *self.grow_tid.get_unchecked_mut(eidx1) = tid1;
+                    *self.grow_tid.get_unchecked_mut(eidx2) = tid2;
+                    let t1 = Timer(((((eidx1 as u32) | 0x1000_0000) as u64) << 32) | (tid1 as u64));
+                    let t2 = Timer(((((eidx2 as u32) | 0x1000_0000) as u64) << 32) | (tid2 as u64));
+                    self.timers.reserve_extra(2, t1);
+                    let mut tlen = self.timers.elems.len();
+                    let pp = self.timers.prios.as_mut_ptr();
+                    let ep = self.timers.elems.as_mut_ptr();
+                    PriorityQueue::enqueue_unchecked_raw(pp, ep, &mut tlen, t1, now + d1);
+                    PriorityQueue::enqueue_unchecked_raw(pp, ep, &mut tlen, t2, now + d2);
+                    self.timers.elems.set_len(tlen);
                 }
+                return;
+            }
+            if d1 == 0 {
+                self.water_decay_grow_now_cold(e1, eidx1);
+            } else {
+                let tid = self.next_timer_id;
+                let nt = tid.wrapping_add(1);
+                self.next_timer_id = if nt == 0 { 1 } else { nt };
+                unsafe { *self.grow_tid.get_unchecked_mut(eidx1) = tid; }
+                let grow_t = if fast_tid {
+                    Timer(((((eidx1 as u32) | 0x1000_0000) as u64) << 32) | (tid as u64))
+                } else {
+                    Timer::pack(TimerFn::Grow(e1, tid))
+                };
+                self.timers.enqueue(grow_t, now + d1);
+            }
+            if d2 == 0 {
+                self.water_decay_grow_now_cold(e2, eidx2);
+            } else {
+                let tid = self.next_timer_id;
+                let nt = tid.wrapping_add(1);
+                self.next_timer_id = if nt == 0 { 1 } else { nt };
+                unsafe { *self.grow_tid.get_unchecked_mut(eidx2) = tid; }
+                let grow_t = if fast_tid {
+                    Timer(((((eidx2 as u32) | 0x1000_0000) as u64) << 32) | (tid as u64))
+                } else {
+                    Timer::pack(TimerFn::Grow(e2, tid))
+                };
+                self.timers.enqueue(grow_t, now + d2);
+            }
+            return;
+        }
+        let (e, w) = if (grow_mask & 1) != 0 {
+            (unsafe { std::mem::transmute::<u64, Option<E>>(raw1).unwrap_unchecked() }, w2)
+        } else {
+            (unsafe { std::mem::transmute::<u64, Option<E>>(raw2).unwrap_unchecked() }, w1)
+        };
+        let eidx = e.0 as usize;
+        let (f, gt) = if w == 0.0 {
+            (1.0f64, 1_000_000_000i64)
+        } else {
+            let wb = w.to_bits();
+            if wb == self.last_w_cact_bits {
+                (self.last_w_cact_f, self.last_w_cact_gt)
+            } else {
+                let f0 = if wb == self.last_w_bits {
+                    self.last_w_f
+                } else {
+                    1.0 / (1.0 + w * 4.0)
+                };
+                let gt0 = dur_from_seconds_fast(f0);
+                self.last_w_cact_bits = wb;
+                self.last_w_cact_f = f0;
+                self.last_w_cact_gt = gt0;
+                (f0, gt0)
+            }
+        };
+        let b = unsafe { self.ents.get_unchecked_mut(eidx) };
+        if b.prev_grow_time_factor != f {
+            b.grown_percent += (now - b.grow_start) as f64 / b.grow_time as f64;
+            b.prev_grow_time_factor = f;
+            b.grow_time = gt;
+            b.grow_start = now;
+            let duration = dur_mul_fast(gt, 1.0 - b.grown_percent);
+            if duration == 0 {
+                self.water_decay_grow_now_cold(e, eidx);
+            } else {
+                let tid = self.next_timer_id;
+                let nt = tid.wrapping_add(1);
+                self.next_timer_id = if nt == 0 { 1 } else { nt };
+                unsafe { *self.grow_tid.get_unchecked_mut(eidx) = tid; }
+                let grow_t = if fast_tid {
+                    Timer(((((eidx as u32) | 0x1000_0000) as u64) << 32) | (tid as u64))
+                } else {
+                    Timer::pack(TimerFn::Grow(e, tid))
+                };
+                self.timers.enqueue(grow_t, now + duration);
             }
         }
     }
@@ -21152,19 +21300,31 @@ impl Sim {
 
     // ---- Entity / Growable ------------------------------------------------------------------
     fn update_neighbors(&mut self, x: i32, y: i32) {
-        if self.tree_cells == 0 {
+        self.update_neighbors_tree_delta(x, y, 0);
+    }
+
+    fn update_neighbors_tree_delta(&mut self, x: i32, y: i32, delta: i8) {
+        if self.tree_cells == 0 || (delta > 0 && self.tree_cells <= 1) {
             return;
         }
-        // Only growing EC::Tree entities depend on orthogonal neighbors in grow_time_factor.
+        // Maintain cached Ent.tree_adj for all adjacent EC::Tree entities and reschedule growing trees.
         let (wx, wy) = (self.wx, self.wy);
         macro_rules! upd_nb {
             ($ni:expr) => {{
                 let ni = $ni;
-                let c = unsafe { self.cells.get_unchecked(ni) };
-                if (c.ent_flags & CELL_TREE_GROW) != 0 {
-                    if let Some(n) = c.entity {
-                        let w = c.water_volume;
-                        self.update_growing_water(ni, n, CELL_TREE_GROW, w);
+                let (cflags, ent_opt, w) = {
+                    let c = unsafe { self.cells.get_unchecked(ni) };
+                    (c.ent_flags, c.entity, c.water_volume)
+                };
+                if (cflags & CELL_TREE) != 0 {
+                    if let Some(n) = ent_opt {
+                        if delta != 0 {
+                            let b = unsafe { self.ents.get_unchecked_mut(n.0 as usize) };
+                            b.tree_adj = (b.tree_adj as i8 + delta) as u8;
+                        }
+                        if (cflags & CELL_TREE_GROW) != 0 {
+                            self.update_growing_water(ni, n, CELL_TREE_GROW, w);
+                        }
                     }
                 }
             }};
@@ -21215,13 +21375,8 @@ impl Sim {
         };
         let base = 1.0 / num;
         if class == EC::Tree {
-            let mut shift = 0u32;
-            let (wx, wy) = (self.wx, self.wy);
-            if y + 1 < wy && (self.cells[(x + wx * (y + 1)) as usize].ent_flags & CELL_TREE) != 0 { shift += 1; }
-            if x + 1 < wx && (self.cells[(x + 1 + wx * y) as usize].ent_flags & CELL_TREE) != 0 { shift += 1; }
-            if y > 0 && (self.cells[(x + wx * (y - 1)) as usize].ent_flags & CELL_TREE) != 0 { shift += 1; }
-            if x > 0 && (self.cells[(x - 1 + wx * y) as usize].ent_flags & CELL_TREE) != 0 { shift += 1; }
-            return base * ((1u32 << shift) as f64);
+            const TREE_ADJ_MUL: [f64; 5] = [1.0, 2.0, 4.0, 8.0, 16.0];
+            return base * unsafe { *TREE_ADJ_MUL.get_unchecked(b.tree_adj as usize) };
         }
         base
     }
@@ -21456,7 +21611,8 @@ impl Sim {
                                 prev_grow_time_factor: 1.0,
                                 grown_percent: 0.0,
                                 gen,
-                                _pad_tid: 0,
+                                tree_adj: 0,
+                                _pad_tid: [0; 3],
                                 random_factor: 0.0,
                                 extra_idx: u32::MAX,
                                 x: x as i16,
@@ -22286,7 +22442,7 @@ impl Sim {
                     self.ent_extra_mut(e).plant_time = now;
                 }
             }
-            EC::Tree => self.update_neighbors(x, y),
+            EC::Tree => self.update_neighbors_tree_delta(x, y, 1),
             EC::Pumpkin => {
                 let mut buf = [0u8; 16];
                 self.random_pumpkin.next_bytes(&mut buf);
@@ -22334,7 +22490,7 @@ impl Sim {
             unsafe { *self.grow_tid.get_unchecked_mut(e.0 as usize) = 0; }
         }
         match class {
-            EC::Tree => self.update_neighbors(x, y),
+            EC::Tree => {}
             EC::Sunflower => {
                 let n = self.ent(e).number as usize;
                 if n < 16 && self.sunflower_petals[n] > 0 {
@@ -24362,26 +24518,23 @@ impl Sim {
     fn orc_true_mask(&self, x: i32, y: i32) -> u8 {
         let mut m = 0u8;
         let n = self.wx;
-        if let Some(e) = self.entity_at(x, y) {
-            let b = self.ent(e);
-            if !is_hedge(b.class) {
-                return 0;
+        let ci = self.idx(x, y);
+        let c = self.cells[ci];
+        if (c.ent_flags & CELL_HEDGE) == 0 {
+            return 0;
+        }
+        let wm = c.wall_bits & 0x0f;
+        for k in 0..4u8 {
+            let (vx, vy) = (x + DIRS[k as usize].0, y + DIRS[k as usize].1);
+            if vx < 0 || vy < 0 || vx >= n || vy >= self.wy {
+                continue;
             }
-            let w = self.ent_extra(e).walls;
-            for k in 0..4u8 {
-                let (vx, vy) = (x + DIRS[k as usize].0, y + DIRS[k as usize].1);
-                if vx < 0 || vy < 0 || vx >= n || vy >= self.wy {
-                    continue;
-                }
-                if w[k as usize] {
-                    continue;
-                }
-                if let Some(e2) = self.entity_at(vx, vy) {
-                    let b2 = self.ent(e2);
-                    if is_hedge(b2.class) && !self.ent_extra(e2).walls[reverse_dir(k) as usize] {
-                        m |= 1 << k;
-                    }
-                }
+            if (wm & (1 << k)) != 0 {
+                continue;
+            }
+            let c2 = self.cells[self.idx(vx, vy)];
+            if (c2.ent_flags & CELL_HEDGE) != 0 && (c2.wall_bits & (1 << reverse_dir(k))) == 0 {
+                m |= 1 << k;
             }
         }
         m
@@ -24689,18 +24842,25 @@ impl Sim {
         let wxu = self.wx as usize;
         self.skip_wall_sync = true;
         let mut hedges_added = 0i32;
-        for num13 in 0..num {
-            let x = num13 + v.0;
-            let mut ci = (x + self.wx * v.1) as usize;
-            let mut wg_i = wg_origin + (num13 as usize);
-            let mut m_idx = num13 as usize;
-            for num14 in 0..num {
+        let mut had_old_hedge = false;
+        for num14 in 0..num {
+            let y = num14 + v.1;
+            let mut ci = (v.0 + self.wx * y) as usize;
+            let mut wg_i = wg_origin + (num14 as usize) * wg_stride;
+            let mut m_idx = (num14 as usize) * numu;
+            for num13 in 0..num {
                 let flag2 = num12 == m_idx;
-                let y = num14 + v.1;
+                let x = num13 + v.0;
                 let wm = unsafe { *wg_ptr.add(wg_i) } & 0x0f;
-                let warr = [(wm & 1) != 0, (wm & 2) != 0, (wm & 4) != 0, (wm & 8) != 0];
+                let wb_full = wm | (wm << 4);
                 if !flag2 {
-                    let old_ent = unsafe { self.cells.get_unchecked(ci).entity };
+                    let (old_ent, old_flags) = unsafe {
+                        let c = self.cells.get_unchecked(ci);
+                        (c.entity, c.ent_flags)
+                    };
+                    if (old_flags & CELL_HEDGE) != 0 {
+                        had_old_hedge = true;
+                    }
                     let reuse_idx = if let Some(old) = old_ent {
                         if self.fast_plant_ok {
                             let ob = unsafe { self.ents.get_unchecked(old.0 as usize) };
@@ -24725,14 +24885,12 @@ impl Sim {
                     };
                     let ei = if let Some(ei) = self.free_extras.pop() {
                         let ex = unsafe { self.ent_extras.get_unchecked_mut(ei as usize) };
-                        ex.walls = warr;
                         ex.low_left_corner = v;
                         ex.maze_size = num;
                         ex.grown_time = 0;
                         ei
                     } else {
                         let mut ex = EntExtra::new_default();
-                        ex.walls = warr;
                         ex.low_left_corner = v;
                         ex.maze_size = num;
                         self.push_ent_extra_cold(ex)
@@ -24758,7 +24916,7 @@ impl Sim {
                         self.growing_cells -= ((c.ent_flags & CELL_GROWING) != 0) as i32;
                         c.ground = GROUND_GRASSLAND;
                         c.entity = Some(e);
-                        c.wall_bits = if full_farm_maze { wm | (wm << 4) } else { (c.wall_bits & 0xf0) | wm };
+                        c.wall_bits = wb_full;
                         c.ent_so_idx = (ENT_HEDGE + 1) as u8;
                         c.ent_flags = CELL_HEDGE | CELL_HARVESTABLE;
                         if slot != 0 {
@@ -24767,17 +24925,22 @@ impl Sim {
                     }
                     hedges_added += 1;
                 } else {
-                    unsafe { self.cells.get_unchecked_mut(ci).ground = GROUND_GRASSLAND; }
+                    unsafe {
+                        let c = self.cells.get_unchecked_mut(ci);
+                        if (c.ent_flags & CELL_HEDGE) != 0 {
+                            had_old_hedge = true;
+                        }
+                        c.ground = GROUND_GRASSLAND;
+                    }
                     let hedge = self.set_entity_idx(x, y, ENT_TREASURE);
                     {
                         let ex = self.ent_extra_mut(hedge);
-                        ex.walls = warr;
                         ex.low_left_corner = v;
                         ex.maze_size = num;
                     }
                     unsafe {
                         let c = self.cells.get_unchecked_mut(ci);
-                        c.wall_bits = if full_farm_maze { wm | (wm << 4) } else { (c.wall_bits & 0xf0) | wm };
+                        c.wall_bits = wb_full;
                         if slot != 0 {
                             c.maze_slot = slot;
                         }
@@ -24787,9 +24950,9 @@ impl Sim {
                     }
                     self.choose_next_position(hedge);
                 }
-                ci += wxu;
-                wg_i += wg_stride;
-                m_idx += numu;
+                ci += 1;
+                wg_i += 1;
+                m_idx += 1;
             }
         }
         if hedges_added != 0 {
@@ -24803,11 +24966,38 @@ impl Sim {
         }
         self.skip_wall_sync = false;
         if !full_farm_maze {
-            for dy in -1..=num {
-                let sy = Sim::wrap_axis(v.1 + dy, self.wy);
-                for dx in -1..=num {
-                    let sx = Sim::wrap_axis(v.0 + dx, self.wx);
-                    self.sync_wall_blocked_cell(sx, sy);
+            if !had_old_hedge {
+                // Every maze boundary cell has solid outer wall bits set => every cell inside the maze already has
+                // exact wall_bits = wm | (wm << 4). Only the 4 exterior halo strips need their inward blocked bit ORed!
+                let (wx, wy) = (self.wx, self.wy);
+                let top_y = if v.1 + num == wy { 0 } else { v.1 + num };
+                let bot_y = if v.1 == 0 { wy - 1 } else { v.1 - 1 };
+                let rgt_x = if v.0 + num == wx { 0 } else { v.0 + num };
+                let lft_x = if v.0 == 0 { wx - 1 } else { v.0 - 1 };
+                let cp = self.cells.as_mut_ptr();
+                unsafe {
+                    let top_row = (v.0 + wx * top_y) as usize;
+                    let bot_row = (v.0 + wx * bot_y) as usize;
+                    for d in 0..numu {
+                        (*cp.add(top_row + d)).wall_bits |= 0x40; // South blocked
+                        (*cp.add(bot_row + d)).wall_bits |= 0x10; // North blocked
+                    }
+                    let mut rgt_ci = (rgt_x + wx * v.1) as usize;
+                    let mut lft_ci = (lft_x + wx * v.1) as usize;
+                    for _ in 0..numu {
+                        (*cp.add(rgt_ci)).wall_bits |= 0x80; // West blocked
+                        (*cp.add(lft_ci)).wall_bits |= 0x20; // East blocked
+                        rgt_ci += wxu;
+                        lft_ci += wxu;
+                    }
+                }
+            } else {
+                for dy in -1..=num {
+                    let sy = Sim::wrap_axis(v.1 + dy, self.wy);
+                    for dx in -1..=num {
+                        let sx = Sim::wrap_axis(v.0 + dx, self.wx);
+                        self.sync_wall_blocked_cell(sx, sy);
+                    }
                 }
             }
         }
@@ -24892,12 +25082,17 @@ impl Sim {
             }
         }
         // a game timer of 200 ticks: --tweak compute keeps it at its real time, like an action
-        let d = if self.tweak.compute == 1.0 {
-            dur_mul_i64(self.op_duration, 200)
+        if self.tweak.compute == 1.0 && self.op_duration > 0 {
+            let d = self.op_duration * 200;
+            self.timers.enqueue(Timer::pack(TimerFn::CompleteRepositioning(t)), self.current_time + d);
         } else {
-            dur_mul(self.op_duration, 200.0 * self.tweak.action_scale())
-        };
-        self.start_timer(TimerFn::CompleteRepositioning(t), d);
+            let d = if self.tweak.compute == 1.0 {
+                dur_mul_i64(self.op_duration, 200)
+            } else {
+                dur_mul(self.op_duration, 200.0 * self.tweak.action_scale())
+            };
+            self.start_timer(TimerFn::CompleteRepositioning(t), d);
+        }
         (true, true)
     }
 
@@ -24915,23 +25110,22 @@ impl Sim {
         corner: (i32, i32),
         factor: i32,
         start_time: i64,
-        walls: [bool; 4],
+        walls_wm: u8,
         mslot: u8,
         mslot_valid: bool,
     ) {
         self.ent_mut(hedge).set_removed(true);
-        let hedge_walls = self.ent_extra(hedge).walls;
+        let ci_next = self.idx(next.0, next.1);
+        let hedge_wm = self.cells[ci_next].wall_bits & 0x0f;
         let obj = self.set_entity(next.0, next.1, "treasure");
         {
             let ex = self.ent_extra_mut(obj);
-            ex.walls = hedge_walls;
             ex.treasure_factor = factor + 1;
             ex.start_time = start_time;
             ex.maze_size = size;
             ex.low_left_corner = corner;
         }
-        let ci_next = self.idx(next.0, next.1);
-        self.cells[ci_next].wall_bits = (self.cells[ci_next].wall_bits & 0xf0) | wall_bits_from_arr(hedge_walls);
+        self.cells[ci_next].wall_bits = (self.cells[ci_next].wall_bits & 0xf0) | hedge_wm;
         self.choose_next_position(obj);
         if self.audit.is_some() {
             self.audit_maze_spawn(next, (x, y));
@@ -24940,12 +25134,11 @@ impl Sim {
         let obj2 = self.set_entity(x, y, "hedge");
         {
             let ex = self.ent_extra_mut(obj2);
-            ex.walls = walls;
             ex.maze_size = size;
             ex.low_left_corner = corner;
         }
         let ci_old = self.idx(x, y);
-        self.cells[ci_old].wall_bits = (self.cells[ci_old].wall_bits & 0xf0) | wall_bits_from_arr(walls);
+        self.cells[ci_old].wall_bits = (self.cells[ci_old].wall_bits & 0xf0) | walls_wm;
         self.sync_wall_blocked_nb(next.0, next.1);
         self.sync_wall_blocked_nb(x, y);
         if mslot_valid {
@@ -24959,18 +25152,14 @@ impl Sim {
     #[cold]
     #[inline(never)]
     fn complete_repositioning_walls_scalar_cold(&mut self, size: i32, corner: (i32, i32)) {
-        let same_maze = |sim: &Sim, px: i32, py: i32| -> Option<E> {
-            let h = sim.entity_or_null(px, py)?;
+        let same_maze = |sim: &Sim, px: i32, py: i32| -> bool {
+            let h = match sim.entity_or_null(px, py) { Some(h) => h, None => return false };
             let b = sim.ent(h);
             if !is_hedge(b.class) || b.removed() {
-                return None;
+                return false;
             }
             let ex = sim.ent_extra(h);
-            if ex.maze_size == size && ex.low_left_corner == corner {
-                Some(h)
-            } else {
-                None
-            }
+            ex.maze_size == size && ex.low_left_corner == corner
         };
         for i in corner.0..corner.0 + size {
             for j in corner.1..corner.1 + size {
@@ -24985,10 +25174,8 @@ impl Sim {
                         && vx < corner.0 + size
                         && vy < corner.1 + size
                     {
-                        if let (Some(h2), Some(h3)) = (same_maze(self, i, j), same_maze(self, vx, vy)) {
-                            self.ent_extra_mut(h2).walls[item as usize] = false;
+                        if same_maze(self, i, j) && same_maze(self, vx, vy) {
                             let rdir = reverse_dir(item);
-                            self.ent_extra_mut(h3).walls[rdir as usize] = false;
                             let c2 = self.idx(i, j);
                             self.cells[c2].wall_bits &= !((1u8 << item) | (16u8 << item));
                             let c3 = self.idx(vx, vy);
@@ -25003,19 +25190,17 @@ impl Sim {
     #[cold]
     #[inline(never)]
     fn complete_repositioning_wall_slow_cold(&mut self, i: i32, j: i32, vx: i32, vy: i32, size: i32, corner: (i32, i32), item: u8, c2: usize, c3: usize) {
-        let same_maze = |sim: &Sim, px: i32, py: i32| -> Option<E> {
-            let h = sim.entity_or_null(px, py)?;
+        let same_maze = |sim: &Sim, px: i32, py: i32| -> bool {
+            let h = match sim.entity_or_null(px, py) { Some(h) => h, None => return false };
             let b = sim.ent(h);
             if !is_hedge(b.class) || b.removed() {
-                return None;
+                return false;
             }
             let ex = sim.ent_extra(h);
-            if ex.maze_size == size && ex.low_left_corner == corner { Some(h) } else { None }
+            ex.maze_size == size && ex.low_left_corner == corner
         };
-        if let (Some(h2), Some(h3)) = (same_maze(self, i, j), same_maze(self, vx, vy)) {
-            self.ent_extra_mut(h2).walls[item as usize] = false;
+        if same_maze(self, i, j) && same_maze(self, vx, vy) {
             let rdir = reverse_dir(item);
-            self.ent_extra_mut(h3).walls[rdir as usize] = false;
             unsafe {
                 self.cells.get_unchecked_mut(c2).wall_bits &= !((1u8 << item) | (16u8 << item));
                 self.cells.get_unchecked_mut(c3).wall_bits &= !((1u8 << rdir) | (16u8 << rdir));
@@ -25058,13 +25243,13 @@ impl Sim {
             b.set_repositioning(false);
             (b.x as i32, b.y as i32, b.extra_idx)
         };
-        let (next, size, corner, factor, start_time, walls) = {
+        let (next, size, corner, factor, start_time) = {
             let ex = if t_ei != u32::MAX {
                 unsafe { self.ent_extras.get_unchecked(t_ei as usize) }
             } else {
                 &DEFAULT_ENT_EXTRA
             };
-            (ex.next_pos, ex.maze_size, ex.low_left_corner, ex.treasure_factor, ex.start_time, ex.walls)
+            (ex.next_pos, ex.maze_size, ex.low_left_corner, ex.treasure_factor, ex.start_time)
         };
         let (wx, wy) = (self.wx, self.wy);
         if (x as u32) >= (wx as u32) || (y as u32) >= (wy as u32)
@@ -25136,11 +25321,12 @@ impl Sim {
                 let g = hb.gen.wrapping_add(1);
                 let gen = if g == 0 { 1 } else { g };
                 hb.gen = gen;
-                hb.so_idx = 13; // ENT_TREASURE
-                hb.class = EC::Treasure;
-                hb.orientation = 2;
-                hb.weird = false;
-                hb.flags = ENT_F_IN_SNAKE;
+                unsafe {
+                    *(hb as *mut Ent as *mut u64).add(7) = (13u64)
+                        | ((EC::Treasure as u8 as u64) << 8)
+                        | (2u64 << 16)
+                        | ((ENT_F_IN_SNAKE as u64) << 56);
+                }
                 let ex = unsafe { self.ent_extras.get_unchecked_mut(hb.extra_idx as usize) };
                 ex.treasure_factor = factor + 1;
                 ex.start_time = start_time;
@@ -25158,11 +25344,12 @@ impl Sim {
                 let g = tb.gen.wrapping_add(1);
                 let gen = if g == 0 { 1 } else { g };
                 tb.gen = gen;
-                tb.so_idx = 9; // ENT_HEDGE
-                tb.class = EC::Hedge;
-                tb.orientation = 2;
-                tb.weird = false;
-                tb.flags = ENT_F_IN_SNAKE;
+                unsafe {
+                    *(tb as *mut Ent as *mut u64).add(7) = (9u64)
+                        | ((EC::Hedge as u8 as u64) << 8)
+                        | (2u64 << 16)
+                        | ((ENT_F_IN_SNAKE as u64) << 56);
+                }
                 E(t.0, unsafe { std::num::NonZeroU32::new_unchecked(gen) })
             };
             unsafe {
@@ -25189,7 +25376,8 @@ impl Sim {
                 unsafe { *self.maze_treasures.get_unchecked_mut(mslot as usize) = fast_exec::val_pair2_i16(next.0 as i16, next.1 as i16); }
             }
         } else {
-            self.complete_repositioning_swap_slow_cold(t, hedge, x, y, next, size, corner, factor, start_time, walls, mslot, mslot_valid);
+            let walls_wm = unsafe { self.cells.get_unchecked(ci_old0).wall_bits } & 0x0f;
+            self.complete_repositioning_swap_slow_cold(t, hedge, x, y, next, size, corner, factor, start_time, walls_wm, mslot, mslot_valid);
         }
         #[cfg(target_arch = "x86_64")]
         if size > 0 && corner.0 >= 0 && corner.1 >= 0 && (self.fast_water_avx2 || fast_exec::fe_has_avx2_bmi()) {
@@ -25221,51 +25409,109 @@ impl Sim {
                 let half_pow2 = is_even && half != 0 && (half & (half - 1)) == 0;
                 let half_sh = half.trailing_zeros();
                 let half_mask = half.wrapping_sub(1);
-                if half_pow2 && mslot_valid && nh <= 64 {
+                if mslot_valid && nh <= 64 && size <= 32 {
+                    const RECIP_16: [u32; 33] = [
+                        0, 65536, 32768, 21846, 16384, 13108, 10923, 9363, 8192,
+                        7282, 6554, 5958, 5462, 5042, 4682, 4370, 4096,
+                        3856, 3641, 3450, 3277, 3121, 2979, 2850, 2731,
+                        2622, 2521, 2428, 2341, 2260, 2185, 2115, 2048,
+                    ];
                     let (c0x, c0y) = corner;
                     let szu = size as u32;
                     let mut cells_p = self.cells.as_mut_ptr();
-                    let mut ents_p = self.ents.as_ptr();
-                    let mut extras_p = self.ent_extras.as_mut_ptr();
-                    for hi in 0..nh {
-                        let hu = unsafe { *hits_buf.get_unchecked(hi) as usize };
-                        let item = (hu & 3) as u8;
-                        let pair_idx = hu >> 2;
-                        let di = (pair_idx >> half_sh) as i32;
-                        let k = (pair_idx & half_mask) as i32;
-                        let i = c0x + di;
-                        let j = c0y + ((i + c0y) & 1) + (k << 1);
-                        let (dx, dy) = unsafe { *DIRS.get_unchecked(item as usize) };
-                        let vx = i + dx;
-                        let vy = j + dy;
-                        if ((vx - c0x) as u32) < szu && ((vy - c0y) as u32) < szu {
-                            let c2 = (i + wx * j) as usize;
-                            let c3 = (vx + wx * vy) as usize;
-                            unsafe {
-                                let cc2 = cells_p.add(c2);
-                                let cc3 = cells_p.add(c3);
-                                if (*cc2).maze_slot == mslot && (*cc3).maze_slot == mslot {
-                                    if let (Some(h2), Some(h3)) = ((*cc2).entity, (*cc3).entity) {
+                    if half_pow2 {
+                        for hi in 0..nh {
+                            let hu = unsafe { *hits_buf.get_unchecked(hi) as usize };
+                            let item = (hu & 3) as u8;
+                            let pair_idx = hu >> 2;
+                            let di = (pair_idx >> half_sh) as i32;
+                            let k = (pair_idx & half_mask) as i32;
+                            let i = c0x + di;
+                            let j = c0y + ((i + c0y) & 1) + (k << 1);
+                            let (dx, dy) = unsafe { *DIRS.get_unchecked(item as usize) };
+                            let vx = i + dx;
+                            let vy = j + dy;
+                            if ((vx - c0x) as u32) < szu && ((vy - c0y) as u32) < szu {
+                                let c2 = (i + wx * j) as usize;
+                                let c3 = (vx + wx * vy) as usize;
+                                unsafe {
+                                    let cc2 = cells_p.add(c2);
+                                    let cc3 = cells_p.add(c3);
+                                    if (*cc2).maze_slot == mslot && (*cc3).maze_slot == mslot {
                                         let rdir = item ^ 2;
-                                        let ei2 = (*ents_p.add(h2.0 as usize)).extra_idx;
-                                        let ei3 = (*ents_p.add(h3.0 as usize)).extra_idx;
-                                        if ei2 != u32::MAX && ei3 != u32::MAX {
-                                            *(*extras_p.add(ei2 as usize)).walls.get_unchecked_mut(item as usize) = false;
-                                            *(*extras_p.add(ei3 as usize)).walls.get_unchecked_mut(rdir as usize) = false;
-                                            (*cc2).wall_bits &= !((1u8 << item) | (16u8 << item));
-                                            (*cc3).wall_bits &= !((1u8 << rdir) | (16u8 << rdir));
-                                        } else {
-                                            self.complete_repositioning_wall_slow_cold(i, j, vx, vy, size, corner, item, c2, c3);
-                                            cells_p = self.cells.as_mut_ptr();
-                                            ents_p = self.ents.as_ptr();
-                                            extras_p = self.ent_extras.as_mut_ptr();
-                                        }
+                                        (*cc2).wall_bits &= !((1u8 << item) | (16u8 << item));
+                                        (*cc3).wall_bits &= !((1u8 << rdir) | (16u8 << rdir));
+                                    } else {
+                                        self.complete_repositioning_wall_slow_cold(i, j, vx, vy, size, corner, item, c2, c3);
+                                        cells_p = self.cells.as_mut_ptr();
                                     }
-                                } else {
-                                    self.complete_repositioning_wall_slow_cold(i, j, vx, vy, size, corner, item, c2, c3);
-                                    cells_p = self.cells.as_mut_ptr();
-                                    ents_p = self.ents.as_ptr();
-                                    extras_p = self.ent_extras.as_mut_ptr();
+                                }
+                            }
+                        }
+                    } else if is_even {
+                        let recip = unsafe { *RECIP_16.get_unchecked(half) as usize };
+                        for hi in 0..nh {
+                            let hu = unsafe { *hits_buf.get_unchecked(hi) as usize };
+                            let item = (hu & 3) as u8;
+                            let pair_idx = hu >> 2;
+                            let di = ((pair_idx * recip) >> 16) as i32;
+                            let k = (pair_idx - (di as usize) * half) as i32;
+                            let i = c0x + di;
+                            let j = c0y + ((i + c0y) & 1) + (k << 1);
+                            let (dx, dy) = unsafe { *DIRS.get_unchecked(item as usize) };
+                            let vx = i + dx;
+                            let vy = j + dy;
+                            if ((vx - c0x) as u32) < szu && ((vy - c0y) as u32) < szu {
+                                let c2 = (i + wx * j) as usize;
+                                let c3 = (vx + wx * vy) as usize;
+                                unsafe {
+                                    let cc2 = cells_p.add(c2);
+                                    let cc3 = cells_p.add(c3);
+                                    if (*cc2).maze_slot == mslot && (*cc3).maze_slot == mslot {
+                                        let rdir = item ^ 2;
+                                        (*cc2).wall_bits &= !((1u8 << item) | (16u8 << item));
+                                        (*cc3).wall_bits &= !((1u8 << rdir) | (16u8 << rdir));
+                                    } else {
+                                        self.complete_repositioning_wall_slow_cold(i, j, vx, vy, size, corner, item, c2, c3);
+                                        cells_p = self.cells.as_mut_ptr();
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        let sz_us = size as usize;
+                        let recip = unsafe { *RECIP_16.get_unchecked(sz_us) as usize };
+                        let c0 = if p0 == 0 { ((size + 1) >> 1) as usize } else { ((size - 1) >> 1) as usize };
+                        for hi in 0..nh {
+                            let hu = unsafe { *hits_buf.get_unchecked(hi) as usize };
+                            let item = (hu & 3) as u8;
+                            let pair_idx = hu >> 2;
+                            let grp = (pair_idx * recip) >> 16;
+                            let rem = pair_idx - grp * sz_us;
+                            let (di, dj) = if rem < c0 {
+                                ((2 * grp) as i32, p0 + 2 * (rem as i32))
+                            } else {
+                                ((2 * grp + 1) as i32, (1 - p0) + 2 * ((rem - c0) as i32))
+                            };
+                            let i = c0x + di;
+                            let j = c0y + dj;
+                            let (dx, dy) = unsafe { *DIRS.get_unchecked(item as usize) };
+                            let vx = i + dx;
+                            let vy = j + dy;
+                            if ((vx - c0x) as u32) < szu && ((vy - c0y) as u32) < szu {
+                                let c2 = (i + wx * j) as usize;
+                                let c3 = (vx + wx * vy) as usize;
+                                unsafe {
+                                    let cc2 = cells_p.add(c2);
+                                    let cc3 = cells_p.add(c3);
+                                    if (*cc2).maze_slot == mslot && (*cc3).maze_slot == mslot {
+                                        let rdir = item ^ 2;
+                                        (*cc2).wall_bits &= !((1u8 << item) | (16u8 << item));
+                                        (*cc3).wall_bits &= !((1u8 << rdir) | (16u8 << rdir));
+                                    } else {
+                                        self.complete_repositioning_wall_slow_cold(i, j, vx, vy, size, corner, item, c2, c3);
+                                        cells_p = self.cells.as_mut_ptr();
+                                    }
                                 }
                             }
                         }
@@ -25316,19 +25562,9 @@ impl Sim {
                                 let cells_p = self.cells.as_mut_ptr();
                                 let cc2 = cells_p.add(c2);
                                 let cc3 = cells_p.add(c3);
-                                if let (Some(h2), Some(h3)) = ((*cc2).entity, (*cc3).entity) {
-                                    let rdir = reverse_dir(item);
-                                    let ei2 = self.ents.get_unchecked(h2.0 as usize).extra_idx;
-                                    let ei3 = self.ents.get_unchecked(h3.0 as usize).extra_idx;
-                                    if ei2 != u32::MAX && ei3 != u32::MAX {
-                                        *self.ent_extras.get_unchecked_mut(ei2 as usize).walls.get_unchecked_mut(item as usize) = false;
-                                        *self.ent_extras.get_unchecked_mut(ei3 as usize).walls.get_unchecked_mut(rdir as usize) = false;
-                                        (*cc2).wall_bits &= !((1u8 << item) | (16u8 << item));
-                                        (*cc3).wall_bits &= !((1u8 << rdir) | (16u8 << rdir));
-                                    } else {
-                                        self.complete_repositioning_wall_slow_cold(i, j, vx, vy, size, corner, item, c2, c3);
-                                    }
-                                }
+                                let rdir = reverse_dir(item);
+                                (*cc2).wall_bits &= !((1u8 << item) | (16u8 << item));
+                                (*cc3).wall_bits &= !((1u8 << rdir) | (16u8 << rdir));
                             }
                         } else {
                             self.complete_repositioning_wall_slow_cold(i, j, vx, vy, size, corner, item, c2, c3);
@@ -26818,19 +27054,83 @@ impl Sim {
         ];
         let yf = unsafe { *POW2_YIELD_F64.get_unchecked((self.unlock_fast[6] as usize) & 31) };
         let (n_pop, num_weird) = if wx <= 32 && wy <= 32 && n_cells <= 1024 {
-            // 1-pass linear check for BOTH full-grid AND partial/sub-grid sorted soil cactus harvests!
+            // Band-limited scan radiating UP and DOWN from row dy: stops immediately on the first empty row!
+            // No 4-connected cactus component can cross an empty row, so scanning outside [y_lo..=y_hi] is skipped completely!
             let mut cact_row_uninit = std::mem::MaybeUninit::<[u32; 32]>::uninit();
             let cact_row = unsafe { &mut *cact_row_uninit.as_mut_ptr() };
+            let sy = dy as usize;
             let mut n_cactus = 0usize;
-            let mut y_lo = wy;
-            let mut y_hi = 0usize;
+            let mut y_lo = sy;
+            let mut y_hi = sy;
             let mut all_sorted = true;
             let cells_ptr = self.cells.as_ptr();
             if wy > 0 {
                 'check: {
-                    let wy_m1 = wy - 1;
-                    let mut row = 0usize;
-                    for y in 0..wy_m1 {
+                    // Row sy: horizontal check only (vertical edges checked from sy+1 and sy-1).
+                    let row_sy = sy * wx;
+                    let mut rmask = 0u32;
+                    let mut prev_v = -1i8;
+                    for x in 0..wx {
+                        let c = unsafe { &*cells_ptr.add(row_sy + x) };
+                        if c.ent_so_idx != 4 {
+                            prev_v = -1;
+                            continue;
+                        }
+                        if (c.ent_flags & CELL_HARVESTABLE) == 0 || c.ground == GROUND_GRASSLAND {
+                            all_sorted = false;
+                            break 'check;
+                        }
+                        let v = c.ent_num;
+                        if prev_v > v {
+                            all_sorted = false;
+                            break 'check;
+                        }
+                        prev_v = v;
+                        rmask |= 1u32 << x;
+                        n_cactus += 1;
+                    }
+                    unsafe { *cact_row.get_unchecked_mut(sy) = rmask; }
+                    // Scan UP from sy + 1..wy, comparing vertically against already-scanned row y - 1 (L1-hot!).
+                    let mut row = row_sy + wx;
+                    for y in (sy + 1)..wy {
+                        let mut rmask = 0u32;
+                        let mut prev_v = -1i8;
+                        for x in 0..wx {
+                            let i = row + x;
+                            let c = unsafe { &*cells_ptr.add(i) };
+                            if c.ent_so_idx != 4 {
+                                prev_v = -1;
+                                continue;
+                            }
+                            if (c.ent_flags & CELL_HARVESTABLE) == 0 || c.ground == GROUND_GRASSLAND {
+                                all_sorted = false;
+                                break 'check;
+                            }
+                            let v = c.ent_num;
+                            if prev_v > v {
+                                all_sorted = false;
+                                break 'check;
+                            }
+                            let s = unsafe { &*cells_ptr.add(i - wx) };
+                            if s.ent_so_idx == 4 && s.ent_num > v {
+                                all_sorted = false;
+                                break 'check;
+                            }
+                            prev_v = v;
+                            rmask |= 1u32 << x;
+                            n_cactus += 1;
+                        }
+                        if rmask == 0 {
+                            break;
+                        }
+                        unsafe { *cact_row.get_unchecked_mut(y) = rmask; }
+                        y_hi = y;
+                        row += wx;
+                    }
+                    // Scan DOWN from (0..sy).rev(), comparing vertically against already-scanned row y + 1 (L1-hot!).
+                    let mut row = row_sy;
+                    for y in (0..sy).rev() {
+                        row -= wx;
                         let mut rmask = 0u32;
                         let mut prev_v = -1i8;
                         for x in 0..wx {
@@ -26858,39 +27158,11 @@ impl Sim {
                             rmask |= 1u32 << x;
                             n_cactus += 1;
                         }
+                        if rmask == 0 {
+                            break;
+                        }
                         unsafe { *cact_row.get_unchecked_mut(y) = rmask; }
-                        if rmask != 0 {
-                            if y_lo == wy { y_lo = y; }
-                            y_hi = y;
-                        }
-                        row += wx;
-                    }
-                    // Last row y = wy - 1 (no up-neighbor check!).
-                    let mut rmask = 0u32;
-                    let mut prev_v = -1i8;
-                    for x in 0..wx {
-                        let c = unsafe { &*cells_ptr.add(row + x) };
-                        if c.ent_so_idx != 4 {
-                            prev_v = -1;
-                            continue;
-                        }
-                        if (c.ent_flags & CELL_HARVESTABLE) == 0 || c.ground == GROUND_GRASSLAND {
-                            all_sorted = false;
-                            break 'check;
-                        }
-                        let v = c.ent_num;
-                        if prev_v > v {
-                            all_sorted = false;
-                            break 'check;
-                        }
-                        prev_v = v;
-                        rmask |= 1u32 << x;
-                        n_cactus += 1;
-                    }
-                    unsafe { *cact_row.get_unchecked_mut(wy_m1) = rmask; }
-                    if rmask != 0 {
-                        if y_lo == wy { y_lo = wy_m1; }
-                        y_hi = wy_m1;
+                        y_lo = y;
                     }
                 }
             }
@@ -27358,7 +27630,7 @@ impl Sim {
                         self.growing_cells -= ((cflags & CELL_GROWING) != 0) as i32;
                         c.ent_flags = 0;
                         self.tree_cells -= 1;
-                        self.update_neighbors(dx, dy);
+                        self.update_neighbors_tree_delta(dx, dy, -1);
                     }
                     #[cfg(target_arch = "x86_64")]
                     if AVX2 {
@@ -27391,7 +27663,7 @@ impl Sim {
                     self.free_ents.push(entity.0);
                     if c_so == 15 {
                         self.tree_cells -= 1;
-                        self.update_neighbors(dx, dy);
+                        self.update_neighbors_tree_delta(dx, dy, -1);
                     }
                 }
                 return true;
@@ -27432,14 +27704,50 @@ impl Sim {
     fn drone_till(&mut self, di: usize) {
         let (x, y) = self.dpos(di);
         let ci = self.idx(x, y);
-        let ground = self.cells[ci].ground;
+        let (ground, c_so, cflags) = unsafe {
+            let c = self.cells.get_unchecked(ci);
+            (c.ground, c.ent_so_idx, c.ent_flags)
+        };
+        if self.fast_plant_fused {
+            if ground == GROUND_GRASSLAND {
+                if c_so == 0 {
+                    unsafe { self.cells.get_unchecked_mut(ci).ground = GROUND_SOIL; }
+                    return;
+                }
+                // Grass(9), DeadPumpkin(6), Carrot(5), Cactus(4), Bush(3): zero special on_free & extra_idx == u32::MAX under fast_plant_fused!
+                if c_so == 9 || c_so == 6 || c_so == 5 || c_so == 4 || c_so == 3 {
+                    let e = unsafe {
+                        let c = self.cells.get_unchecked_mut(ci);
+                        let e = c.entity.unwrap_unchecked();
+                        c.entity = None;
+                        c.wall_bits &= 0xf0;
+                        c.ent_so_idx = 0;
+                        c.ent_flags = 0;
+                        c.ground = GROUND_SOIL;
+                        e
+                    };
+                    if (cflags & CELL_GROWING) != 0 {
+                        self.growing_cells -= 1;
+                        unsafe { *self.grow_tid.get_unchecked_mut(e.0 as usize) = 0; }
+                    }
+                    self.free_ents.push(e.0);
+                    return;
+                }
+            } else if ground == GROUND_SOIL && c_so == 0 {
+                unsafe {
+                    self.cells.get_unchecked_mut(ci).ground = GROUND_GRASSLAND;
+                    self.set_grass_at_ci_fast(ci, x, y);
+                }
+                return;
+            }
+        }
         if ground != GROUND_GRASSLAND && ground != GROUND_SOIL {
             return;
         }
         if let Some(a) = &mut self.audit {
             a.mark_acted(di);
         }
-        let under_hedge = (self.cells[ci].ent_flags & CELL_HEDGE) != 0;
+        let under_hedge = (cflags & CELL_HEDGE) != 0;
         if !under_hedge {
             self.kill_cause("till");
             self.remove_entity(x, y, false);
@@ -27602,7 +27910,8 @@ impl Sim {
             prev_grow_time_factor: 1.0,
             grown_percent: 0.0,
             gen: 0,
-            _pad_tid: 0,
+            tree_adj: 0,
+            _pad_tid: [0; 3],
             random_factor: 1.0,
             extra_idx: u32::MAX,
             x: 0,
@@ -27788,7 +28097,11 @@ impl Sim {
                 if wb == self.last_w_cact_bits {
                     (self.last_w_cact_f, self.last_w_cact_gt)
                 } else {
-                    let f0 = 1.0 / (1.0 + w * 4.0);
+                    let f0 = if wb == self.last_w_bits {
+                        self.last_w_f
+                    } else {
+                        1.0 / (1.0 + w * 4.0)
+                    };
                     let gt0 = dur_from_seconds_fast(f0);
                     self.last_w_cact_bits = wb;
                     self.last_w_cact_f = f0;
@@ -27809,6 +28122,7 @@ impl Sim {
                 (f0, 0i64)
             }
         };
+        let mut tree_adj_shift = 0u64;
         if SO == 14 {
             let mut shift = 0u64;
             let (wx, wy) = (self.wx as usize, self.wy as usize);
@@ -27817,6 +28131,7 @@ impl Sim {
             if xu + 1 < wx && (unsafe { self.cells.get_unchecked(ci + 1).ent_flags } & CELL_TREE) != 0 { shift += 1; }
             if yu > 0 && (unsafe { self.cells.get_unchecked(ci - wx).ent_flags } & CELL_TREE) != 0 { shift += 1; }
             if xu > 0 && (unsafe { self.cells.get_unchecked(ci - 1).ent_flags } & CELL_TREE) != 0 { shift += 1; }
+            tree_adj_shift = shift;
             // f is a positive normal f64 in [0.2, 1.0], shift in 0..=4 => adding shift<<52 multiplies by exact 2^shift.
             f = f64::from_bits(f.to_bits() + (shift << 52));
         }
@@ -27897,7 +28212,7 @@ impl Sim {
             *bp.add(1) = now as u64;
             *bp.add(2) = f.to_bits();
             *bp.add(3) = 0;
-            *bp.add(4) = gen as u64;
+            *bp.add(4) = (gen as u64) | (if SO == 14 { tree_adj_shift << 32 } else { 0 });
             *bp.add(5) = (rf.to_bits() as u64) | ((extra_idx as u64) << 32);
             *bp.add(6) = ((x as u16) as u64)
                 | (((y as u16) as u64) << 16)
@@ -27931,9 +28246,14 @@ impl Sim {
         if SO == 14 {
             self.tree_cells += 1;
         }
-        self.timers.enqueue(Timer::pack(TimerFn::Grow(e, tid)), now + gt);
+        let grow_t = if idx < 0x1000_0000 {
+            Timer((Timer::TAG_GROW << 60) | ((idx as u64) << 32) | (tid as u64))
+        } else {
+            Timer::pack(TimerFn::Grow(e, tid))
+        };
+        self.timers.enqueue(grow_t, now + gt);
         if SO == 14 {
-            self.update_neighbors(x, y);
+            self.update_neighbors_tree_delta(x, y, 1);
         }
         1
     }
@@ -32502,12 +32822,13 @@ impl Sim {
         q.push_back((gx, gy));
         while let Some((cx, cy)) = q.pop_front() {
             let d0 = dist[(cx + cy * size) as usize];
-            let walls = match self.entity_at(corner.0 + cx, corner.1 + cy) {
-                Some(e) => self.ent_extra(e).walls,
-                None => [true; 4],
+            let wm = {
+                let ci = self.idx(corner.0 + cx, corner.1 + cy);
+                let c = self.cells[ci];
+                if (c.ent_flags & CELL_HEDGE) != 0 { c.wall_bits & 0x0f } else { 0x0f }
             };
             for dir in 0..4usize {
-                if walls[dir] {
+                if (wm & (1 << dir)) != 0 {
                     continue;
                 }
                 let nx = cx + DIRS[dir].0;
@@ -35773,6 +36094,23 @@ mod fork_cache {
             sim.dino_or_apple = da_cnt;
             sim.hedge_cells = hd_cnt;
             sim.tree_cells = tr_cnt;
+            if tr_cnt > 0 {
+                let (wx, wy) = (self.wx as usize, self.wy as usize);
+                for ci in 0..sim.cells.len() {
+                    if (sim.cells[ci].ent_flags & CELL_TREE) != 0 {
+                        if let Some(e) = sim.cells[ci].entity {
+                            let x = ci % wx;
+                            let y = ci / wx;
+                            let mut adj = 0u8;
+                            if y + 1 < wy && (sim.cells[ci + wx].ent_flags & CELL_TREE) != 0 { adj += 1; }
+                            if x + 1 < wx && (sim.cells[ci + 1].ent_flags & CELL_TREE) != 0 { adj += 1; }
+                            if y > 0 && (sim.cells[ci - wx].ent_flags & CELL_TREE) != 0 { adj += 1; }
+                            if x > 0 && (sim.cells[ci - 1].ent_flags & CELL_TREE) != 0 { adj += 1; }
+                            sim.ents[e.0 as usize].tree_adj = adj;
+                        }
+                    }
+                }
+            }
             sim.growing_cells = gr_cnt;
             sim.recompute_dino_hat();
             sim.recompute_fast_flags();
@@ -36060,7 +36398,13 @@ mod fork_cache {
                 w.u64(ex.grown_time as u64);
                 w.u8(e.get_boost() as u8);
                 w.f64(ex.pumpkin_mysterious());
-                let wmask = (ex.walls[0] as u8) | ((ex.walls[1] as u8) << 1) | ((ex.walls[2] as u8) << 2) | ((ex.walls[3] as u8) << 3);
+                let wmask = if is_hedge(e.class) && !e.removed()
+                    && (e.x as i32) >= 0 && (e.x as i32) < s.wx && (e.y as i32) >= 0 && (e.y as i32) < s.wy
+                {
+                    s.cells[(e.x as i32 + s.wx * e.y as i32) as usize].wall_bits & 0x0f
+                } else {
+                    (ex.walls[0] as u8) | ((ex.walls[1] as u8) << 1) | ((ex.walls[2] as u8) << 2) | ((ex.walls[3] as u8) << 3)
+                };
                 w.u8(wmask);
                 w.u32(ex.maze_size as u32);
                 w.u32(ex.low_left_corner.0 as u32);
@@ -36257,7 +36601,7 @@ mod fork_cache {
                     let gen = r.u32()?;
                     ents.push(Ent {
                         grow_time: 0, grow_start: 0, prev_grow_time_factor: 1.0, grown_percent: 0.0,
-                        gen, _pad_tid: 0, random_factor: 0.0, extra_idx: u32::MAX,
+                        gen, tree_adj: 0, _pad_tid: [0; 3], random_factor: 0.0, extra_idx: u32::MAX,
                         x: 0, y: 0, comp_x: 0, comp_y: 0, so_idx: 0, class: EC::Growable,
                         orientation: 2, comp_so_idx: 0, number: 0, is_grown: false, weird: false,
                         flags: ENT_F_REMOVED,
@@ -36345,7 +36689,7 @@ mod fork_cache {
                     };
                     ents.push(Ent {
                         grow_time, grow_start, prev_grow_time_factor, grown_percent,
-                        gen, _pad_tid: 0, random_factor, extra_idx,
+                        gen, tree_adj: 0, _pad_tid: [0; 3], random_factor, extra_idx,
                         x: x as i16, y: y as i16, comp_x: companion_pos.0 as i16, comp_y: companion_pos.1 as i16,
                         so_idx, class, orientation, comp_so_idx, number: number as i8,
                         is_grown, weird, flags,
