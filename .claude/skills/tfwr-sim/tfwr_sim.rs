@@ -35488,21 +35488,26 @@ mod fast_exec {
             (self.uid as u64) | ((self.fork_gen as u64) << 32)
         }
     }
+    #[repr(C)]
     pub struct FCowHist<T> {
+        // 32-slot direct-mapped cache indexed by (uid & 31) with 32-bit valid bitmask (O(1) init & invalidate!).
+        // Stores direct `*const T` (invalidated via cache_mask=0 on EVERY snaps/views push!).
+        pub cache_mask: Cell<u32>,
+        pub _pad: u32,
+        pub cache_uid: std::cell::UnsafeCell<[std::mem::MaybeUninit<u32>; 32]>,
+        pub cache_ptr: std::cell::UnsafeCell<[std::mem::MaybeUninit<*const T>; 32]>,
         pub snaps: Vec<(u32, u32, T)>,
         pub views: Vec<(u32, u32, T)>,
-        // 32-slot direct-mapped cache indexed by (uid & 31) with 32-bit valid bitmask (O(1) init & invalidate!):
-        // slot: 0 = owner_data, 1..=0x7fff_ffff = &snaps[slot - 1].2, >= 0x8000_0000 = &views[slot & 0x7fff_ffff].2.
-        cache_mask: Cell<u32>,
-        cache: std::cell::UnsafeCell<[std::mem::MaybeUninit<(u32, u32)>; 32]>,
     }
     impl<T> FCowHist<T> {
         fn new() -> Self {
             FCowHist {
+                cache_mask: Cell::new(0),
+                _pad: 0,
+                cache_uid: std::cell::UnsafeCell::new([const { std::mem::MaybeUninit::uninit() }; 32]),
+                cache_ptr: std::cell::UnsafeCell::new([const { std::mem::MaybeUninit::uninit() }; 32]),
                 snaps: Vec::new(),
                 views: Vec::new(),
-                cache_mask: Cell::new(0),
-                cache: std::cell::UnsafeCell::new([const { std::mem::MaybeUninit::uninit() }; 32]),
             }
         }
         #[inline(always)]
@@ -35510,8 +35515,11 @@ mod fast_exec {
             self.cache_mask.set(0);
         }
         #[inline(always)]
-        fn cache_put(&self, ci: usize, bit: u32, uid: u32, slot: u32) {
-            unsafe { (*self.cache.get()).get_unchecked_mut(ci).write((uid, slot)); }
+        fn cache_put(&self, ci: usize, bit: u32, uid: u32, p: *const T) {
+            unsafe {
+                (*self.cache_uid.get()).get_unchecked_mut(ci).write(uid);
+                (*self.cache_ptr.get()).get_unchecked_mut(ci).write(p);
+            }
             self.cache_mask.set(self.cache_mask.get() | bit);
         }
         fn resolve<'a>(&'a self, ctx: &FCowCtx, owner: u32, owner_data: &'a T) -> &'a T {
@@ -35522,15 +35530,9 @@ mod fast_exec {
             let ci = (uid as usize) & 31;
             let bit = 1u32 << ci;
             if (self.cache_mask.get() & bit) != 0 {
-                let (cuid, slot) = unsafe { (*self.cache.get()).get_unchecked(ci).assume_init() };
+                let cuid = unsafe { (*self.cache_uid.get()).get_unchecked(ci).assume_init() };
                 if cuid == uid {
-                    return if slot == 0 {
-                        owner_data
-                    } else if (slot & 0x8000_0000) != 0 {
-                        unsafe { &self.views.get_unchecked((slot & 0x7fff_ffff) as usize).2 }
-                    } else {
-                        unsafe { &self.snaps.get_unchecked((slot - 1) as usize).2 }
-                    };
+                    return unsafe { &*(*self.cache_ptr.get()).get_unchecked(ci).assume_init() };
                 }
             }
             self.resolve_slow(ctx, owner, owner_data, ci, bit)
@@ -35539,9 +35541,9 @@ mod fast_exec {
         #[inline(never)]
         fn resolve_slow<'a>(&'a self, ctx: &FCowCtx, owner: u32, owner_data: &'a T, ci: usize, bit: u32) -> &'a T {
             let uid = ctx.uid;
-            for (i, v) in self.views.iter().enumerate() {
+            for v in self.views.iter() {
                 if v.0 == uid {
-                    self.cache_put(ci, bit, uid, 0x8000_0000 | (i as u32));
+                    self.cache_put(ci, bit, uid, &v.2 as *const T);
                     return &v.2;
                 }
             }
@@ -35550,28 +35552,28 @@ mod fast_exec {
             if has_snaps || has_views {
                 for &(au, ag) in ctx.ancestors.iter() {
                     if has_snaps {
-                        for (i, s) in self.snaps.iter().enumerate() {
+                        for s in self.snaps.iter() {
                             if s.0 == au && s.1 >= ag {
-                                self.cache_put(ci, bit, uid, (i + 1) as u32);
+                                self.cache_put(ci, bit, uid, &s.2 as *const T);
                                 return &s.2;
                             }
                         }
                     }
                     if au == owner {
-                        self.cache_put(ci, bit, uid, 0);
+                        self.cache_put(ci, bit, uid, owner_data as *const T);
                         return owner_data;
                     }
                     if has_views {
-                        for (i, v) in self.views.iter().enumerate() {
+                        for v in self.views.iter() {
                             if v.0 == au {
-                                self.cache_put(ci, bit, uid, 0x8000_0000 | (i as u32));
+                                self.cache_put(ci, bit, uid, &v.2 as *const T);
                                 return &v.2;
                             }
                         }
                     }
                 }
             }
-            self.cache_put(ci, bit, uid, 0);
+            self.cache_put(ci, bit, uid, owner_data as *const T);
             owner_data
         }
     }
@@ -36298,6 +36300,10 @@ mod fast_exec {
         lists: [*mut FList; 1024],
         maps: [*mut FMap; 512],
         dense_vals: [*mut u64; 256],
+        n_dense_vals1024: usize,
+        n_dense_bits128: usize,
+        dense_vals1024: [*mut u64; 64],
+        dense_bits128: [*mut u64; 128],
     }
     impl TlsPools {
         const fn new() -> Self {
@@ -36318,6 +36324,10 @@ mod fast_exec {
                 lists: [ptr::null_mut(); 1024],
                 maps: [ptr::null_mut(); 512],
                 dense_vals: [ptr::null_mut(); 256],
+                n_dense_vals1024: 0,
+                n_dense_bits128: 0,
+                dense_vals1024: [ptr::null_mut(); 64],
+                dense_bits128: [ptr::null_mut(); 128],
             }
         }
     }
@@ -36332,8 +36342,11 @@ mod fast_exec {
                 for i in 0..self.n_lists { drop(Box::from_raw(self.lists[i])); }
                 for i in 0..self.n_maps { drop(Box::from_raw(self.maps[i])); }
                 for i in 0..self.n_dense_vals { dealloc(self.dense_vals[i] as *mut u8, Layout::from_size_align_unchecked(2048, 8)); }
+                for i in 0..self.n_dense_vals1024 { dealloc(self.dense_vals1024[i] as *mut u8, Layout::from_size_align_unchecked(8192, 8)); }
+                for i in 0..self.n_dense_bits128 { dealloc(self.dense_bits128[i] as *mut u8, Layout::from_size_align_unchecked(128, 8)); }
                 self.n_tup2 = 0; self.n_tup3 = 0; self.n_tup4 = 0; self.n_tup8 = 0; self.n_tup16 = 0;
                 self.n_lists = 0; self.n_maps = 0; self.n_dense_vals = 0;
+                self.n_dense_vals1024 = 0; self.n_dense_bits128 = 0;
             }
         }
     }
@@ -36709,6 +36722,58 @@ mod fast_exec {
             }
         });
     }
+    /// Returns an 8KB `[u64; 1024]` slab pre-initialized to `VAL_UNASSIGNED`.
+    #[inline(always)]
+    fn tls_alloc_dense_vals1024() -> *mut u64 {
+        POOLS.with(|p| unsafe {
+            let pool = &mut *p.get();
+            if pool.n_dense_vals1024 > 0 {
+                pool.n_dense_vals1024 -= 1;
+                return *pool.dense_vals1024.get_unchecked(pool.n_dense_vals1024);
+            }
+            let raw = alloc(Layout::from_size_align_unchecked(8192, 8)) as *mut u64;
+            std::slice::from_raw_parts_mut(raw, 1024).fill(VAL_UNASSIGNED);
+            raw
+        })
+    }
+    /// Returns a cleaned (all `VAL_UNASSIGNED`) 8KB `[u64; 1024]` slab to the pool.
+    #[inline(always)]
+    fn tls_free_dense_vals1024(raw: *mut u64) {
+        POOLS.with(|p| unsafe {
+            let pool = &mut *p.get();
+            if pool.n_dense_vals1024 < 64 {
+                *pool.dense_vals1024.get_unchecked_mut(pool.n_dense_vals1024) = raw;
+                pool.n_dense_vals1024 += 1;
+            } else {
+                dealloc(raw as *mut u8, Layout::from_size_align_unchecked(8192, 8));
+            }
+        });
+    }
+    /// Returns a 128-byte `[u64; 16]` zeroed bitset slab for DenseSetPair32 / DenseSetU10.
+    #[inline(always)]
+    fn tls_alloc_dense_bits128() -> *mut u64 {
+        POOLS.with(|p| unsafe {
+            let pool = &mut *p.get();
+            if pool.n_dense_bits128 > 0 {
+                pool.n_dense_bits128 -= 1;
+                return *pool.dense_bits128.get_unchecked(pool.n_dense_bits128);
+            }
+            std::alloc::alloc_zeroed(Layout::from_size_align_unchecked(128, 8)) as *mut u64
+        })
+    }
+    /// Returns a zeroed 128-byte `[u64; 16]` bitset slab to the pool.
+    #[inline(always)]
+    fn tls_free_dense_bits128(raw: *mut u64) {
+        POOLS.with(|p| unsafe {
+            let pool = &mut *p.get();
+            if pool.n_dense_bits128 < 128 {
+                *pool.dense_bits128.get_unchecked_mut(pool.n_dense_bits128) = raw;
+                pool.n_dense_bits128 += 1;
+            } else {
+                dealloc(raw as *mut u8, Layout::from_size_align_unchecked(128, 8));
+            }
+        });
+    }
 
     #[inline(always)]
     fn alloc_tuple_raw(len: usize) -> *mut u8 {
@@ -36995,8 +37060,12 @@ mod fast_exec {
     }
 
     pub const IDX_CAP_SMALL: u32 = 0;
-    pub const IDX_CAP_DENSE_PAIR16: u32 = 1; // heap = *mut u64 ([u64; 256], VAL_UNASSIGNED=empty, else direct value!)
-    pub const IDX_CAP_DENSE_U8: u32 = 2;     // heap = *mut u64 ([u64; 256], VAL_UNASSIGNED=empty, else direct value!)
+    pub const IDX_CAP_DENSE_PAIR16: u32 = 1;     // heap = *mut u64 ([u64; 256], VAL_UNASSIGNED=empty); small_v[0]=quad16; small_v[1]=none_slot+1
+    pub const IDX_CAP_DENSE_U8: u32 = 2;         // heap = *mut u64 ([u64; 256], VAL_UNASSIGNED=empty); small_v[1]=none_slot+1
+    pub const IDX_CAP_DENSE_PAIR32: u32 = 3;     // heap = *mut u64 ([u64; 1024], VAL_UNASSIGNED=empty); small_v[0]=quad32; small_v[1]=none_slot+1
+    pub const IDX_CAP_DENSE_U10: u32 = 4;        // heap = *mut u64 ([u64; 1024], VAL_UNASSIGNED=empty); small_v[1]=none_slot+1
+    pub const IDX_CAP_DENSE_SET_PAIR32: u32 = 5; // heap = *mut u64 ([u64; 16] = 128B bitset for FSet); small_v[0]=quad32; small_v[1]=none_slot+1
+    pub const IDX_CAP_DENSE_SET_U10: u32 = 6;    // heap = *mut u64 ([u64; 16] = 128B bitset for FSet); small_v[1]=none_slot+1
 
     #[inline(always)]
     fn dense_pair16_idx(key: u64, quad: u32) -> Option<usize> {
@@ -37004,6 +37073,16 @@ mod fast_exec {
             let diff = (key as u32) ^ quad;
             if (diff & 0xfff0_fff0) == 0 {
                 return Some((((diff >> 12) | (diff & 15)) & 0xff) as usize);
+            }
+        }
+        None
+    }
+    #[inline(always)]
+    fn dense_pair32_idx(key: u64, quad32: u32) -> Option<usize> {
+        if (key >> 32) == (FKEY64_PAIR_TAG >> 32) {
+            let diff = (key as u32) ^ quad32;
+            if (diff & 0xffe0_ffe0) == 0 {
+                return Some((((diff >> 11) | (diff & 31)) & 0x3ff) as usize);
             }
         }
         None
@@ -37020,11 +37099,23 @@ mod fast_exec {
         None
     }
     #[inline(always)]
+    fn dense_u10_idx(key: u64) -> Option<usize> {
+        if (key >> 48) <= 0x408f {
+            let f = f64::from_bits(key);
+            let i = f as i32;
+            if (i as f64) == f && (i as u32) < 1024 {
+                return Some(i as usize);
+            }
+        }
+        None
+    }
+    #[inline(always)]
     fn dense_idx_for_cap(cap: u32, quad: u32, key: u64) -> Option<usize> {
-        if cap == IDX_CAP_DENSE_U8 {
-            dense_u8_idx(key)
-        } else {
-            dense_pair16_idx(key, quad)
+        match cap {
+            IDX_CAP_DENSE_U8 => dense_u8_idx(key),
+            IDX_CAP_DENSE_PAIR16 => dense_pair16_idx(key, quad),
+            IDX_CAP_DENSE_U10 | IDX_CAP_DENSE_SET_U10 => dense_u10_idx(key),
+            _ => dense_pair32_idx(key, quad),
         }
     }
 
@@ -37058,7 +37149,15 @@ mod fast_exec {
         }
         #[inline(always)]
         pub fn is_dense(&self) -> bool {
-            self.cap == IDX_CAP_DENSE_PAIR16 || self.cap == IDX_CAP_DENSE_U8
+            self.cap >= IDX_CAP_DENSE_PAIR16 && self.cap <= IDX_CAP_DENSE_SET_U10
+        }
+        #[inline(always)]
+        pub fn is_dense_bits(&self) -> bool {
+            self.cap >= IDX_CAP_DENSE_SET_PAIR32 && self.cap <= IDX_CAP_DENSE_SET_U10
+        }
+        #[inline(always)]
+        pub fn is_dense_vals1024(&self) -> bool {
+            self.cap == IDX_CAP_DENSE_PAIR32 || self.cap == IDX_CAP_DENSE_U10
         }
         #[inline(always)]
         fn hash32(key: u64) -> u32 {
@@ -37119,7 +37218,13 @@ mod fast_exec {
         #[inline(always)]
         pub fn contains_key(&self, key: u64, slots: &FSlotVec, has_norm: bool) -> bool {
             if self.is_dense() {
+                if key == VAL_NONE {
+                    return self.small_v[1] != 0;
+                }
                 if let Some(idx) = dense_idx_for_cap(self.cap, self.small_v[0], key) {
+                    if self.is_dense_bits() {
+                        return (unsafe { *(self.heap as *const u64).add(idx >> 6) } & (1u64 << (idx & 63))) != 0;
+                    }
                     return unsafe { *(self.heap as *const u64).add(idx) } != VAL_UNASSIGNED;
                 }
                 return false;
@@ -37334,7 +37439,14 @@ mod fast_exec {
         fn drop(&mut self) {
             if self.cap != 0 && !self.heap.is_null() {
                 if self.is_dense() {
-                    unsafe { dealloc(self.heap as *mut u8, Layout::from_size_align_unchecked(2048, 8)); }
+                    let sz = if self.is_dense_bits() {
+                        128
+                    } else if self.is_dense_vals1024() {
+                        8192
+                    } else {
+                        2048
+                    };
+                    unsafe { dealloc(self.heap as *mut u8, Layout::from_size_align_unchecked(sz, 8)); }
                 } else {
                     unsafe {
                         dealloc(self.heap as *mut u8, Layout::array::<u32>(self.cap as usize).unwrap());
@@ -37396,7 +37508,11 @@ mod fast_exec {
         #[cold]
         #[inline(never)]
         fn grow(&mut self, min_cap: usize) {
-            let new_cap = (self.cap * 2).max(4).max(min_cap);
+            let new_cap = if self.cap == 4 {
+                16usize.max(min_cap)
+            } else {
+                (self.cap * 2).max(4).max(min_cap)
+            };
             let new_ptr = if self.cap == 0 {
                 unsafe { alloc(Layout::array::<FMapSlot>(new_cap).unwrap()) as *mut FMapSlot }
             } else {
@@ -37455,13 +37571,13 @@ mod fast_exec {
 
     #[repr(C)]
     pub struct FMapData {
-        pub slots: FSlotVec,
+        pub flags: u8,
         pub index64: FlatIdx64,
+        pub slots: FSlotVec,
         pub live_len: usize,
         pub version: u64,
         pub free: Vec<usize>,
         pub index_slow: Option<Box<FxMap<FKey, usize>>>,
-        pub flags: u8,
     }
     impl FMapData {
         pub fn new(is_set: bool) -> FMapData {
@@ -37493,8 +37609,12 @@ mod fast_exec {
         }
         #[inline(always)]
         pub fn slot_val(&self, s: FMapSlot) -> u64 {
-            if self.is_dense() {
-                unsafe { *(self.index64.heap as *const u64).add(s.v as usize) }
+            if self.is_dense() && s.k != VAL_NONE {
+                if self.index64.is_dense_bits() {
+                    VAL_NONE
+                } else {
+                    unsafe { *(self.index64.heap as *const u64).add(s.v as usize) }
+                }
             } else {
                 s.v
             }
@@ -37504,9 +37624,16 @@ mod fast_exec {
             if self.is_dense() {
                 unsafe {
                     let s = self.slots.get_unchecked_mut(slot_i);
-                    let idx = s.v as usize;
-                    s.k = nk;
-                    *(self.index64.heap as *mut u64).add(idx) = nv;
+                    if s.k == VAL_NONE || self.index64.is_dense_bits() {
+                        s.k = nk;
+                        if s.k == VAL_NONE {
+                            s.v = nv;
+                        }
+                    } else {
+                        let idx = s.v as usize;
+                        s.k = nk;
+                        *(self.index64.heap as *mut u64).add(idx) = nv;
+                    }
                 }
             } else {
                 unsafe { *self.slots.get_unchecked_mut(slot_i) = FMapSlot { k: nk, v: nv }; }
@@ -37515,7 +37642,15 @@ mod fast_exec {
         #[inline(always)]
         pub fn get_val_ref64(&self, k: u64) -> Option<u64> {
             if self.is_dense() {
+                if k == VAL_NONE {
+                    let sp1 = self.index64.small_v[1] as usize;
+                    return if sp1 == 0 { None } else { Some(unsafe { self.slots.get_unchecked(sp1 - 1).v }) };
+                }
                 let idx = dense_idx_for_cap(self.index64.cap, self.index64.small_v[0], k)?;
+                if self.index64.is_dense_bits() {
+                    let bit = unsafe { *(self.index64.heap as *const u64).add(idx >> 6) } & (1u64 << (idx & 63));
+                    return if bit != 0 { Some(VAL_NONE) } else { None };
+                }
                 let v = unsafe { *(self.index64.heap as *const u64).add(idx) };
                 if v == VAL_UNASSIGNED { None } else { Some(v) }
             } else {
@@ -37526,6 +37661,14 @@ mod fast_exec {
         #[inline(always)]
         pub fn set_existing_val64(&mut self, k: u64, new_v: u64) {
             if self.is_dense() {
+                if k == VAL_NONE {
+                    let sp1 = self.index64.small_v[1] as usize;
+                    unsafe { self.slots.get_unchecked_mut(sp1 - 1).v = new_v; }
+                    return;
+                }
+                if self.index64.is_dense_bits() {
+                    return;
+                }
                 let idx = dense_idx_for_cap(self.index64.cap, self.index64.small_v[0], k).unwrap();
                 unsafe { *(self.index64.heap as *mut u64).add(idx) = new_v; }
             } else {
@@ -37557,20 +37700,70 @@ mod fast_exec {
         #[cold]
         #[inline(never)]
         fn promote_small_to_dense(&mut self, dense_cap: u32, quad: u32) {
-            let tbl = tls_alloc_dense_vals();
+            let is_bits = dense_cap >= IDX_CAP_DENSE_SET_PAIR32;
+            let tbl = if is_bits {
+                tls_alloc_dense_bits128()
+            } else if dense_cap == IDX_CAP_DENSE_PAIR32 || dense_cap == IDX_CAP_DENSE_U10 {
+                tls_alloc_dense_vals1024()
+            } else {
+                tls_alloc_dense_vals()
+            };
             let n = self.index64.live as usize;
+            let mut none_slot_p1 = 0u32;
             for i in 0..n {
                 let slot_i = self.index64.small_v[i] as usize;
-                let idx = dense_idx_for_cap(dense_cap, quad, self.index64.small_k[i]).unwrap();
-                unsafe {
-                    let s = self.slots.get_unchecked_mut(slot_i);
-                    *tbl.add(idx) = s.v;
-                    s.v = idx as u64;
+                let sk = self.index64.small_k[i];
+                if sk == VAL_NONE {
+                    none_slot_p1 = (slot_i + 1) as u32;
+                } else {
+                    let idx = dense_idx_for_cap(dense_cap, quad, sk).unwrap();
+                    unsafe {
+                        let s = self.slots.get_unchecked_mut(slot_i);
+                        if is_bits {
+                            *tbl.add(idx >> 6) |= 1u64 << (idx & 63);
+                        } else {
+                            *tbl.add(idx) = s.v;
+                        }
+                        s.v = idx as u64;
+                    }
                 }
             }
             self.index64.small_v[0] = quad;
+            self.index64.small_v[1] = none_slot_p1;
             self.index64.heap = tbl as *mut u32;
             self.index64.cap = dense_cap;
+            self.index64.used = self.index64.live;
+        }
+        #[cold]
+        #[inline(never)]
+        fn upgrade_dense256_to_1024(&mut self, new_cap: u32, new_quad: u32) {
+            let old_cap = self.index64.cap;
+            let old_quad = self.index64.small_v[0] as u64;
+            let old_tbl = self.index64.heap as *mut u64;
+            let new_tbl = tls_alloc_dense_vals1024();
+            let nslots = self.slots.len();
+            unsafe {
+                for slot_i in 0..nslots {
+                    let s = self.slots.get_unchecked_mut(slot_i);
+                    if s.is_live() && s.k != VAL_NONE {
+                        let old_idx = s.v as usize;
+                        let v = *old_tbl.add(old_idx);
+                        *old_tbl.add(old_idx) = VAL_UNASSIGNED;
+                        let new_idx = if old_cap == IDX_CAP_DENSE_U8 {
+                            old_idx
+                        } else {
+                            let k64 = FKEY64_PAIR_TAG | old_quad | (((old_idx >> 4) as u64) << 16) | ((old_idx & 15) as u64);
+                            dense_pair32_idx(k64, new_quad).unwrap()
+                        };
+                        *new_tbl.add(new_idx) = v;
+                        s.v = new_idx as u64;
+                    }
+                }
+            }
+            tls_free_dense_vals(old_tbl);
+            self.index64.small_v[0] = new_quad;
+            self.index64.heap = new_tbl as *mut u32;
+            self.index64.cap = new_cap;
             self.index64.used = self.index64.live;
         }
         #[cold]
@@ -37580,6 +37773,8 @@ mod fast_exec {
                 return;
             }
             let old_cap = self.index64.cap;
+            let is_bits = self.index64.is_dense_bits();
+            let is_1024 = self.index64.is_dense_vals1024();
             let quad = self.index64.small_v[0] as u64;
             let tbl = self.index64.heap as *mut u64;
             let new_cap = ((self.index64.live as usize * 2).max(8)).next_power_of_two() as u32;
@@ -37591,14 +37786,22 @@ mod fast_exec {
                 for slot_i in 0..nslots {
                     let s = self.slots.get_unchecked_mut(slot_i);
                     if s.is_live() {
-                        let idx = s.v as usize;
-                        let v = *tbl.add(idx);
-                        *tbl.add(idx) = VAL_UNASSIGNED;
-                        s.v = v;
-                        let k64 = if old_cap == IDX_CAP_DENSE_U8 {
-                            (idx as f64).to_bits()
+                        let k64 = if s.k == VAL_NONE {
+                            VAL_NONE
                         } else {
-                            FKEY64_PAIR_TAG | quad | (((idx >> 4) as u64) << 16) | ((idx & 15) as u64)
+                            let idx = s.v as usize;
+                            if is_bits {
+                                s.v = VAL_NONE;
+                            } else {
+                                let v = *tbl.add(idx);
+                                *tbl.add(idx) = VAL_UNASSIGNED;
+                                s.v = v;
+                            }
+                            match old_cap {
+                                IDX_CAP_DENSE_U8 | IDX_CAP_DENSE_U10 | IDX_CAP_DENSE_SET_U10 => (idx as f64).to_bits(),
+                                IDX_CAP_DENSE_PAIR16 => FKEY64_PAIR_TAG | quad | (((idx >> 4) as u64) << 16) | ((idx & 15) as u64),
+                                _ => FKEY64_PAIR_TAG | quad | (((idx >> 5) as u64) << 16) | ((idx & 31) as u64),
+                            }
                         };
                         let h = FlatIdx64::hash32(k64);
                         let h2 = FlatIdx64::h2_hi(h);
@@ -37609,8 +37812,16 @@ mod fast_exec {
                         *new_heap.add(hi) = h2 | ((slot_i as u32) << 4);
                     }
                 }
+                if is_bits {
+                    ptr::write_bytes(tbl, 0, 16);
+                    tls_free_dense_bits128(tbl);
+                } else if is_1024 {
+                    tls_free_dense_vals1024(tbl);
+                } else {
+                    tls_free_dense_vals(tbl);
+                }
             }
-            tls_free_dense_vals(tbl);
+            self.index64.small_v[1] = 0;
             self.index64.heap = new_heap;
             self.index64.cap = new_cap;
             self.index64.used = self.index64.live;
@@ -37653,23 +37864,70 @@ mod fast_exec {
         fn maybe_promote_small(&mut self, key: u64) {
             if self.index64.cap == 0 && self.index64.live == 4 && self.index_slow.is_none() {
                 self.flags &= !MAP_DIR4_CANON;
-                let quad = (key as u32) & 0xfff0_fff0;
-                let (dense_cap, d_quad) = if dense_pair16_idx(key, quad).is_some()
-                    && dense_pair16_idx(self.index64.small_k[0], quad).is_some()
-                    && dense_pair16_idx(self.index64.small_k[1], quad).is_some()
-                    && dense_pair16_idx(self.index64.small_k[2], quad).is_some()
-                    && dense_pair16_idx(self.index64.small_k[3], quad).is_some()
-                {
-                    (IDX_CAP_DENSE_PAIR16, quad)
-                } else if dense_u8_idx(key).is_some()
-                    && dense_u8_idx(self.index64.small_k[0]).is_some()
-                    && dense_u8_idx(self.index64.small_k[1]).is_some()
-                    && dense_u8_idx(self.index64.small_k[2]).is_some()
-                    && dense_u8_idx(self.index64.small_k[3]).is_some()
-                {
-                    (IDX_CAP_DENSE_U8, 0)
+                let p2_sample = if (key >> 32) == (FKEY64_PAIR_TAG >> 32) {
+                    key
                 } else {
-                    (0, 0)
+                    self.index64.small_k[0]
+                };
+                let (dense_cap, d_quad) = if self.is_set() {
+                    let quad32 = (p2_sample as u32) & 0xffe0_ffe0;
+                    let fits_p32 = |k: u64| k == VAL_NONE || dense_pair32_idx(k, quad32).is_some();
+                    let fits_u10 = |k: u64| k == VAL_NONE || dense_u10_idx(k).is_some();
+                    if fits_p32(key)
+                        && fits_p32(self.index64.small_k[0])
+                        && fits_p32(self.index64.small_k[1])
+                        && fits_p32(self.index64.small_k[2])
+                        && fits_p32(self.index64.small_k[3])
+                    {
+                        (IDX_CAP_DENSE_SET_PAIR32, quad32)
+                    } else if fits_u10(key)
+                        && fits_u10(self.index64.small_k[0])
+                        && fits_u10(self.index64.small_k[1])
+                        && fits_u10(self.index64.small_k[2])
+                        && fits_u10(self.index64.small_k[3])
+                    {
+                        (IDX_CAP_DENSE_SET_U10, 0)
+                    } else {
+                        (0, 0)
+                    }
+                } else {
+                    let quad16 = (p2_sample as u32) & 0xfff0_fff0;
+                    let quad32 = (p2_sample as u32) & 0xffe0_ffe0;
+                    let fits_p16 = |k: u64| k == VAL_NONE || dense_pair16_idx(k, quad16).is_some();
+                    let fits_u8 = |k: u64| k == VAL_NONE || dense_u8_idx(k).is_some();
+                    let fits_p32 = |k: u64| k == VAL_NONE || dense_pair32_idx(k, quad32).is_some();
+                    let fits_u10 = |k: u64| k == VAL_NONE || dense_u10_idx(k).is_some();
+                    if fits_p16(key)
+                        && fits_p16(self.index64.small_k[0])
+                        && fits_p16(self.index64.small_k[1])
+                        && fits_p16(self.index64.small_k[2])
+                        && fits_p16(self.index64.small_k[3])
+                    {
+                        (IDX_CAP_DENSE_PAIR16, quad16)
+                    } else if fits_u8(key)
+                        && fits_u8(self.index64.small_k[0])
+                        && fits_u8(self.index64.small_k[1])
+                        && fits_u8(self.index64.small_k[2])
+                        && fits_u8(self.index64.small_k[3])
+                    {
+                        (IDX_CAP_DENSE_U8, 0)
+                    } else if fits_p32(key)
+                        && fits_p32(self.index64.small_k[0])
+                        && fits_p32(self.index64.small_k[1])
+                        && fits_p32(self.index64.small_k[2])
+                        && fits_p32(self.index64.small_k[3])
+                    {
+                        (IDX_CAP_DENSE_PAIR32, quad32)
+                    } else if fits_u10(key)
+                        && fits_u10(self.index64.small_k[0])
+                        && fits_u10(self.index64.small_k[1])
+                        && fits_u10(self.index64.small_k[2])
+                        && fits_u10(self.index64.small_k[3])
+                    {
+                        (IDX_CAP_DENSE_U10, 0)
+                    } else {
+                        (0, 0)
+                    }
                 };
                 if dense_cap != 0 {
                     self.promote_small_to_dense(dense_cap, d_quad);
@@ -37677,11 +37935,71 @@ mod fast_exec {
             }
         }
         #[inline(always)]
+        fn try_upgrade_dense_for_key(&mut self, key: u64) -> Option<usize> {
+            let cap = self.index64.cap;
+            if cap == IDX_CAP_DENSE_PAIR16 {
+                let q32 = self.index64.small_v[0] & 0xffe0_ffe0;
+                if let Some(idx) = dense_pair32_idx(key, q32) {
+                    self.upgrade_dense256_to_1024(IDX_CAP_DENSE_PAIR32, q32);
+                    return Some(idx);
+                }
+            } else if cap == IDX_CAP_DENSE_U8 {
+                if let Some(idx) = dense_u10_idx(key) {
+                    self.upgrade_dense256_to_1024(IDX_CAP_DENSE_U10, 0);
+                    return Some(idx);
+                }
+            }
+            None
+        }
+        #[inline(always)]
         pub fn insert_new64(&mut self, key: u64, k: u64, v: u64) {
             self.maybe_promote_small(key);
             if self.is_dense() {
-                if let Some(idx) = dense_idx_for_cap(self.index64.cap, self.index64.small_v[0], key) {
+                if key == VAL_NONE {
+                    if v >= HEAP_BASE {
+                        self.flags |= MAP_HAS_HEAP;
+                        if val_has_mut(v) { self.flags |= MAP_HAS_MUT; }
+                        val_inc(v);
+                    }
+                    let sp1 = self.index64.small_v[1] as usize;
+                    if sp1 != 0 {
+                        let s = unsafe { self.slots.get_unchecked_mut(sp1 - 1) };
+                        let old = s.v;
+                        s.v = v;
+                        val_dec(old);
+                    } else {
+                        let si = self.alloc_slot_raw(k, v);
+                        self.index64.small_v[1] = (si + 1) as u32;
+                        self.index64.live += 1;
+                        self.live_len += 1;
+                    }
+                    self.version += 1;
+                    return;
+                }
+                let dense_idx = dense_idx_for_cap(self.index64.cap, self.index64.small_v[0], key)
+                    .or_else(|| self.try_upgrade_dense_for_key(key));
+                if let Some(idx) = dense_idx {
                     if k != key { self.flags |= MAP_HAS_NORM_KEY; }
+                    if self.index64.is_dense_bits() {
+                        if k >= HEAP_BASE {
+                            self.flags |= MAP_HAS_HEAP;
+                            if val_has_mut(k) { self.flags |= MAP_HAS_MUT; }
+                            val_inc(k);
+                        }
+                        let tbl = self.index64.heap as *mut u64;
+                        let mask = 1u64 << (idx & 63);
+                        let w = unsafe { &mut *tbl.add(idx >> 6) };
+                        if (*w & mask) == 0 {
+                            *w |= mask;
+                            self.alloc_slot_raw(k, idx as u64);
+                            self.index64.live += 1;
+                            self.live_len += 1;
+                        } else {
+                            val_dec(k);
+                        }
+                        self.version += 1;
+                        return;
+                    }
                     if k >= HEAP_BASE || v >= HEAP_BASE {
                         self.flags |= MAP_HAS_HEAP;
                         if val_has_mut(k) || val_has_mut(v) { self.flags |= MAP_HAS_MUT; }
@@ -37728,8 +38046,54 @@ mod fast_exec {
         #[inline(always)]
         pub fn put64(&mut self, key: u64, k: u64, v: u64) {
             if self.is_dense() {
-                if let Some(idx) = dense_idx_for_cap(self.index64.cap, self.index64.small_v[0], key) {
+                if key == VAL_NONE {
+                    if v >= HEAP_BASE {
+                        self.flags |= MAP_HAS_HEAP;
+                        if val_has_mut(v) { self.flags |= MAP_HAS_MUT; }
+                        val_inc(v);
+                    }
+                    let sp1 = self.index64.small_v[1] as usize;
+                    if sp1 != 0 {
+                        let s = unsafe { self.slots.get_unchecked_mut(sp1 - 1) };
+                        let old = s.v;
+                        s.v = v;
+                        val_dec(old);
+                        if self.is_set() {
+                            self.version += 1;
+                        }
+                        return;
+                    }
+                    let si = self.alloc_slot_raw(k, v);
+                    self.index64.small_v[1] = (si + 1) as u32;
+                    self.index64.live += 1;
+                    self.live_len += 1;
+                    self.version += 1;
+                    return;
+                }
+                let dense_idx = dense_idx_for_cap(self.index64.cap, self.index64.small_v[0], key)
+                    .or_else(|| self.try_upgrade_dense_for_key(key));
+                if let Some(idx) = dense_idx {
                     let tbl = self.index64.heap as *mut u64;
+                    if self.index64.is_dense_bits() {
+                        let mask = 1u64 << (idx & 63);
+                        let w = unsafe { &mut *tbl.add(idx >> 6) };
+                        if (*w & mask) != 0 {
+                            self.version += 1;
+                            return;
+                        }
+                        if k != key { self.flags |= MAP_HAS_NORM_KEY; }
+                        if k >= HEAP_BASE {
+                            self.flags |= MAP_HAS_HEAP;
+                            if val_has_mut(k) { self.flags |= MAP_HAS_MUT; }
+                            val_inc(k);
+                        }
+                        *w |= mask;
+                        self.alloc_slot_raw(k, idx as u64);
+                        self.index64.live += 1;
+                        self.live_len += 1;
+                        self.version += 1;
+                        return;
+                    }
                     let old = unsafe { *tbl.add(idx) };
                     if old != VAL_UNASSIGNED {
                         if v >= HEAP_BASE {
@@ -37778,18 +38142,40 @@ mod fast_exec {
                 }
                 return;
             }
-            // Key is not present yet: promote from small[4] -> DensePair16/DenseU8 if all 5 keys fit!
+            // Key is not present yet: promote from small[4] -> Dense* if all 5 keys fit!
             self.maybe_promote_small(key);
             if self.is_dense() {
+                if key == VAL_NONE {
+                    if v >= HEAP_BASE {
+                        self.flags |= MAP_HAS_HEAP;
+                        if val_has_mut(v) { self.flags |= MAP_HAS_MUT; }
+                        val_inc(v);
+                    }
+                    let si = self.alloc_slot_raw(k, v);
+                    self.index64.small_v[1] = (si + 1) as u32;
+                    self.index64.live += 1;
+                    self.live_len += 1;
+                    self.version += 1;
+                    return;
+                }
                 let idx = dense_idx_for_cap(self.index64.cap, self.index64.small_v[0], key).unwrap();
                 if k != key { self.flags |= MAP_HAS_NORM_KEY; }
-                if k >= HEAP_BASE || v >= HEAP_BASE {
-                    self.flags |= MAP_HAS_HEAP;
-                    if val_has_mut(k) || val_has_mut(v) { self.flags |= MAP_HAS_MUT; }
-                    val_inc(k);
-                    val_inc(v);
+                if self.index64.is_dense_bits() {
+                    if k >= HEAP_BASE {
+                        self.flags |= MAP_HAS_HEAP;
+                        if val_has_mut(k) { self.flags |= MAP_HAS_MUT; }
+                        val_inc(k);
+                    }
+                    unsafe { *(self.index64.heap as *mut u64).add(idx >> 6) |= 1u64 << (idx & 63); }
+                } else {
+                    if k >= HEAP_BASE || v >= HEAP_BASE {
+                        self.flags |= MAP_HAS_HEAP;
+                        if val_has_mut(k) || val_has_mut(v) { self.flags |= MAP_HAS_MUT; }
+                        val_inc(k);
+                        val_inc(v);
+                    }
+                    unsafe { *(self.index64.heap as *mut u64).add(idx) = v; }
                 }
-                unsafe { *(self.index64.heap as *mut u64).add(idx) = v; }
                 self.alloc_slot_raw(k, idx as u64);
                 self.index64.live += 1;
                 self.live_len += 1;
@@ -37861,18 +38247,45 @@ mod fast_exec {
         pub fn remove64(&mut self, key: u64) -> Option<u64> {
             self.flags &= !MAP_DIR4_CANON;
             if self.is_dense() {
+                if key == VAL_NONE {
+                    let sp1 = self.index64.small_v[1] as usize;
+                    if sp1 == 0 {
+                        return None;
+                    }
+                    self.index64.small_v[1] = 0;
+                    let i = sp1 - 1;
+                    let s = unsafe { self.slots.get_unchecked_mut(i) };
+                    let v = s.v;
+                    *s = FMapSlot::EMPTY;
+                    self.free.push(i);
+                    self.index64.live -= 1;
+                    self.live_len -= 1;
+                    self.version += 1;
+                    return Some(v);
+                }
                 let idx = dense_idx_for_cap(self.index64.cap, self.index64.small_v[0], key)?;
                 let tbl = self.index64.heap as *mut u64;
-                let v = unsafe { *tbl.add(idx) };
-                if v == VAL_UNASSIGNED {
-                    return None;
-                }
-                unsafe { *tbl.add(idx) = VAL_UNASSIGNED; }
+                let v = if self.index64.is_dense_bits() {
+                    let mask = 1u64 << (idx & 63);
+                    let w = unsafe { &mut *tbl.add(idx >> 6) };
+                    if (*w & mask) == 0 {
+                        return None;
+                    }
+                    *w &= !mask;
+                    VAL_NONE
+                } else {
+                    let vv = unsafe { *tbl.add(idx) };
+                    if vv == VAL_UNASSIGNED {
+                        return None;
+                    }
+                    unsafe { *tbl.add(idx) = VAL_UNASSIGNED; }
+                    vv
+                };
                 let idx64 = idx as u64;
                 let n = self.slots.len();
                 for i in 0..n {
                     let s = unsafe { self.slots.get_unchecked_mut(i) };
-                    if s.is_live() && s.v == idx64 {
+                    if s.is_live() && s.k != VAL_NONE && s.v == idx64 {
                         let k = s.k;
                         *s = FMapSlot::EMPTY;
                         self.free.push(i);
@@ -37923,26 +38336,56 @@ mod fast_exec {
             }
             let tbl = self.index64.heap as *mut u64;
             let do_dec = dec_vals && (self.flags & MAP_HAS_HEAP) != 0;
-            for s in self.slots.as_slice() {
-                if s.is_live() {
-                    let idx = s.v as usize;
-                    let v = *tbl.add(idx);
-                    *tbl.add(idx) = VAL_UNASSIGNED;
-                    if do_dec {
-                        val_dec_with_pool(s.k, pl);
-                        val_dec_with_pool(v, pl);
+            if self.index64.is_dense_bits() {
+                if do_dec {
+                    for s in self.slots.as_slice() {
+                        if s.is_live() {
+                            val_dec_with_pool(s.k, pl);
+                        }
                     }
                 }
-            }
-            if (*pl).n_dense_vals < 256 {
-                *(*pl).dense_vals.get_unchecked_mut((*pl).n_dense_vals) = tbl;
-                (*pl).n_dense_vals += 1;
+                ptr::write_bytes(tbl, 0, 16);
+                if (*pl).n_dense_bits128 < 128 {
+                    *(*pl).dense_bits128.get_unchecked_mut((*pl).n_dense_bits128) = tbl;
+                    (*pl).n_dense_bits128 += 1;
+                } else {
+                    dealloc(tbl as *mut u8, Layout::from_size_align_unchecked(128, 8));
+                }
             } else {
-                dealloc(tbl as *mut u8, Layout::from_size_align_unchecked(2048, 8));
+                for s in self.slots.as_slice() {
+                    if s.is_live() {
+                        let v = if s.k == VAL_NONE {
+                            s.v
+                        } else {
+                            let idx = s.v as usize;
+                            let vv = *tbl.add(idx);
+                            *tbl.add(idx) = VAL_UNASSIGNED;
+                            vv
+                        };
+                        if do_dec {
+                            val_dec_with_pool(s.k, pl);
+                            val_dec_with_pool(v, pl);
+                        }
+                    }
+                }
+                if self.index64.is_dense_vals1024() {
+                    if (*pl).n_dense_vals1024 < 64 {
+                        *(*pl).dense_vals1024.get_unchecked_mut((*pl).n_dense_vals1024) = tbl;
+                        (*pl).n_dense_vals1024 += 1;
+                    } else {
+                        dealloc(tbl as *mut u8, Layout::from_size_align_unchecked(8192, 8));
+                    }
+                } else if (*pl).n_dense_vals < 256 {
+                    *(*pl).dense_vals.get_unchecked_mut((*pl).n_dense_vals) = tbl;
+                    (*pl).n_dense_vals += 1;
+                } else {
+                    dealloc(tbl as *mut u8, Layout::from_size_align_unchecked(2048, 8));
+                }
             }
             self.index64.heap = ptr::null_mut();
             self.index64.cap = 0;
             self.index64.small_k = [VAL_UNASSIGNED; 4];
+            self.index64.small_v[1] = 0;
             self.index64.live = 0;
             self.index64.used = 0;
         }
@@ -37952,19 +38395,42 @@ mod fast_exec {
             let slots = self.slots.clone_raw();
             if self.is_dense() {
                 let old_tbl = self.index64.heap as *const u64;
-                let new_tbl = tls_alloc_dense_vals();
                 let has_heap = (self.flags & MAP_HAS_HEAP) != 0;
-                for s in slots.as_slice() {
-                    if s.is_live() {
-                        let idx = s.v as usize;
-                        let v = unsafe { *old_tbl.add(idx) };
-                        unsafe { *new_tbl.add(idx) = v; }
-                        if has_heap {
-                            val_inc(s.k);
-                            val_inc(v);
+                let new_tbl = if self.index64.is_dense_bits() {
+                    let nt = tls_alloc_dense_bits128();
+                    unsafe { ptr::copy_nonoverlapping(old_tbl, nt, 16); }
+                    if has_heap {
+                        for s in slots.as_slice() {
+                            if s.is_live() {
+                                val_inc(s.k);
+                            }
                         }
                     }
-                }
+                    nt
+                } else {
+                    let nt = if self.index64.is_dense_vals1024() {
+                        tls_alloc_dense_vals1024()
+                    } else {
+                        tls_alloc_dense_vals()
+                    };
+                    for s in slots.as_slice() {
+                        if s.is_live() {
+                            let v = if s.k == VAL_NONE {
+                                s.v
+                            } else {
+                                let idx = s.v as usize;
+                                let vv = unsafe { *old_tbl.add(idx) };
+                                unsafe { *nt.add(idx) = vv; }
+                                vv
+                            };
+                            if has_heap {
+                                val_inc(s.k);
+                                val_inc(v);
+                            }
+                        }
+                    }
+                    nt
+                };
                 return FMapData {
                     slots,
                     index64: FlatIdx64 {
@@ -38026,8 +38492,8 @@ mod fast_exec {
         pub det_stamp: u32,
         pub owner: u32,
         pub gen: u32,
-        pub data: FMapData,
         pub cow: *mut FCowHist<FMapData>,
+        pub data: FMapData,
     }
     impl FMap {
         #[inline(always)]
@@ -40482,20 +40948,45 @@ mod fast_exec {
                 let mut entries = FSlotVec::with_capacity(src.slots.len());
                 let mut dst_flags = src.flags & (MAP_IS_SET | MAP_HAS_NORM_KEY);
                 if src.is_dense() {
-                    let new_tbl = tls_alloc_dense_vals();
                     let old_tbl = src.index64.heap as *const u64;
-                    for s in src.slots.as_slice() {
-                        if s.is_live() {
-                            let idx = s.v as usize;
-                            let sv = unsafe { *old_tbl.add(idx) };
-                            let nk = if s.k < HEAP_BASE { s.k } else { dst_flags |= MAP_HAS_HEAP; let r = deep_copy64(prog, s.k, src_ctx, dst_ctx, memo, false); if val_has_mut(r) { dst_flags |= MAP_HAS_MUT; } r };
-                            let nv = if sv < HEAP_BASE { sv } else { dst_flags |= MAP_HAS_HEAP; let r = deep_copy64(prog, sv, src_ctx, dst_ctx, memo, false); if val_has_mut(r) { dst_flags |= MAP_HAS_MUT; } r };
-                            unsafe { *new_tbl.add(idx) = nv; }
-                            entries.push(FMapSlot { k: nk, v: s.v });
-                        } else {
-                            entries.push(FMapSlot::EMPTY);
+                    let new_tbl = if src.index64.is_dense_bits() {
+                        let nt = tls_alloc_dense_bits128();
+                        unsafe { ptr::copy_nonoverlapping(old_tbl, nt, 16); }
+                        for s in src.slots.as_slice() {
+                            if s.is_live() {
+                                let nk = if s.k < HEAP_BASE { s.k } else { dst_flags |= MAP_HAS_HEAP; let r = deep_copy64(prog, s.k, src_ctx, dst_ctx, memo, false); if val_has_mut(r) { dst_flags |= MAP_HAS_MUT; } r };
+                                entries.push(FMapSlot { k: nk, v: s.v });
+                            } else {
+                                entries.push(FMapSlot::EMPTY);
+                            }
                         }
-                    }
+                        nt
+                    } else {
+                        let nt = if src.index64.is_dense_vals1024() {
+                            tls_alloc_dense_vals1024()
+                        } else {
+                            tls_alloc_dense_vals()
+                        };
+                        for s in src.slots.as_slice() {
+                            if s.is_live() {
+                                if s.k == VAL_NONE {
+                                    let sv = s.v;
+                                    let nv = if sv < HEAP_BASE { sv } else { dst_flags |= MAP_HAS_HEAP; let r = deep_copy64(prog, sv, src_ctx, dst_ctx, memo, false); if val_has_mut(r) { dst_flags |= MAP_HAS_MUT; } r };
+                                    entries.push(FMapSlot { k: VAL_NONE, v: nv });
+                                } else {
+                                    let idx = s.v as usize;
+                                    let sv = unsafe { *old_tbl.add(idx) };
+                                    let nk = if s.k < HEAP_BASE { s.k } else { dst_flags |= MAP_HAS_HEAP; let r = deep_copy64(prog, s.k, src_ctx, dst_ctx, memo, false); if val_has_mut(r) { dst_flags |= MAP_HAS_MUT; } r };
+                                    let nv = if sv < HEAP_BASE { sv } else { dst_flags |= MAP_HAS_HEAP; let r = deep_copy64(prog, sv, src_ctx, dst_ctx, memo, false); if val_has_mut(r) { dst_flags |= MAP_HAS_MUT; } r };
+                                    unsafe { *nt.add(idx) = nv; }
+                                    entries.push(FMapSlot { k: nk, v: s.v });
+                                }
+                            } else {
+                                entries.push(FMapSlot::EMPTY);
+                            }
+                        }
+                        nt
+                    };
                     let dm = as_map_mut(nm);
                     dm.check_register(dst_flags);
                     let dst = &mut dm.data;
@@ -48020,7 +48511,7 @@ mod fast_exec {
                                 if s.is_live() {
                                     mix2(&mut h1, &mut h2, s.k ^ 0x1111_0001_5a5a_0000);
                                     if !is_set {
-                                        let sv = if d.is_dense() {
+                                        let sv = if d.is_dense() && s.k != VAL_NONE {
                                             unsafe { *(d.index64.heap as *const u64).add(s.v as usize) }
                                         } else {
                                             s.v
@@ -48084,14 +48575,14 @@ mod fast_exec {
                             if slots.len() == len {
                                 for s in slots {
                                     mix2(&mut h1, &mut h2, s.k ^ 0x1111_0001_5a5a_0000);
-                                    let sv = unsafe { *tbl.add(s.v as usize) };
+                                    let sv = if s.k == VAL_NONE { s.v } else { unsafe { *tbl.add(s.v as usize) } };
                                     mix2(&mut h1, &mut h2, sv ^ 0x1111_0001_5a5a_0000);
                                 }
                             } else {
                                 for s in slots {
                                     if s.is_live() {
                                         mix2(&mut h1, &mut h2, s.k ^ 0x1111_0001_5a5a_0000);
-                                        let sv = unsafe { *tbl.add(s.v as usize) };
+                                        let sv = if s.k == VAL_NONE { s.v } else { unsafe { *tbl.add(s.v as usize) } };
                                         mix2(&mut h1, &mut h2, sv ^ 0x1111_0001_5a5a_0000);
                                     }
                                 }
@@ -63509,7 +64000,7 @@ mod fast_exec {
             use super::*;
             use std::sync::atomic::{AtomicU64, Ordering};
 
-            pub const MAGIC: &[u8; 8] = b"TFWRJT26";
+            pub const MAGIC: &[u8; 8] = b"TFWRJT27";
             pub const HEADER_LEN: usize = 56; // MAGIC(8) + key(16) + nfuncs(4) + n_stubs(4) + n_helpers(4) + reserved(4) + dir_chk(16)
             static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -72168,6 +72659,24 @@ mod fast_exec {
             let off_fmap_owner = std::mem::offset_of!(FMap, owner) as i32;
             let off_fmap_cow = std::mem::offset_of!(FMap, cow) as i32;
             let off_fmap_data = std::mem::offset_of!(FMap, data) as i32;
+            let off_cow_mask = std::mem::offset_of!(FCowHist<FMapData>, cache_mask) as i32;
+            let off_cow_uid = std::mem::offset_of!(FCowHist<FMapData>, cache_uid) as i32;
+            let off_cow_ptr = std::mem::offset_of!(FCowHist<FMapData>, cache_ptr) as i32;
+            let emit_cow_resolve_r8 = |a: &mut Asm, lbl_miss: usize, lbl_ok: usize| {
+                a.mov_rm(RAX, R8, off_fmap_cow);
+                a.mov32_rm(RCX, R15, OFF_COW_UID);
+                a.mov32_rr(R11, RCX);
+                a.and32_ri(R11, 31);
+                a.mov32_rm(R9, RAX, off_cow_mask);
+                a.bt32_rr(R9, R11);
+                a.jcc(CC_AE, lbl_miss);
+                a.mov32_rm_sib(R9, RAX, R11, 2, off_cow_uid);
+                a.cmp32_rr(RCX, R9);
+                a.jcc(CC_NE, lbl_miss);
+                a.mov_rm_sib(R8, RAX, R11, 3, off_cow_ptr);
+                a.sub_ri(R8, off_fmap_data);
+                a.jmp(lbl_ok);
+            };
             let off_fmap_flags = off_fmap_data + std::mem::offset_of!(FMapData, flags) as i32;
             let off_fmap_len = off_fmap_data + std::mem::offset_of!(FMapData, live_len) as i32;
             let off_fmap_version = off_fmap_data + std::mem::offset_of!(FMapData, version) as i32;
@@ -73119,10 +73628,20 @@ mod fast_exec {
                 a.mov32_ri(RAX, 1);
                 a.ret();
 
-                // Dispatch cap != 0 && cap != 2 (ECX = cap, cow already checked!): 1=DensePair16, >=8=hash
+                // Dispatch cap != 0 && cap != 2 (ECX = cap, cow already checked!): 1=DensePair16, 3=DensePair32, 4=DenseU10, >=8=hash
+                let lbl_dense_pair32 = a.new_label();
+                let lbl_dense_u10 = a.new_label();
                 a.bind(lbl_flat_get64_not_small);
                 a.cmp32_ri(RCX, IDX_CAP_DENSE_PAIR16 as i32);
                 a.jcc(CC_E, lbl_dense_pair16);
+                a.cmp32_ri(RCX, 8);
+                let p_fg_hash = a.jcc8_start(CC_AE);
+                a.cmp32_ri(RCX, IDX_CAP_DENSE_PAIR32 as i32);
+                a.jcc(CC_E, lbl_dense_pair32);
+                a.cmp32_ri(RCX, IDX_CAP_DENSE_U10 as i32);
+                a.jcc(CC_E, lbl_dense_u10);
+                a.jmp(lbl_cow);
+                a.jcc8_end(p_fg_hash);
                 a.bind(lbl_flat_get64_hash);
 
                 // Compact 4-byte H2-tagged open-addressed probe (cap >= 8)
@@ -73201,11 +73720,48 @@ mod fast_exec {
                 a.or32_rr(RAX, RDX);
                 a.jmp(lbl_dense_load);
 
+                a.bind(lbl_dense_pair32);
+                a.mov_rr(RAX, RSI);
+                a.shr_ri(RAX, 32);
+                a.cmp32_ri(RAX, 0xfff8_0008u32 as i32);
+                a.jcc(CC_NE, lbl_nf_oor);
+                a.mov32_rr(RAX, RSI);
+                a.xor32_rm(RAX, R8, off_idx_small_v);
+                a.test32_ri(RAX, 0xffe0_ffe0u32 as i32);
+                a.jcc(CC_NE, lbl_nf_oor);
+                a.mov32_rr(RDX, RAX);
+                a.shr_ri(RDX, 11);
+                a.and32_ri(RAX, 31);
+                a.or32_rr(RAX, RDX);
+                a.jmp(lbl_dense_load);
+
+                a.bind(lbl_dense_u10);
+                a.movq_xr(0, RSI);
+                a.cvttsd2si_r32x(RAX, 0);
+                a.cmp32_ri(RAX, 1023);
+                a.jcc(CC_A, lbl_nf_oor);
+                a.cvtsi2sd_xr32(1, RAX);
+                a.ucomisd(0, 1);
+                a.jcc(CC_NE, lbl_nf_oor);
+                a.jmp(lbl_dense_load);
+
                 a.bind(lbl_nf_dense);
                 a.mov_rr(R9, RAX);  // R9 = dense idx (0..255); R10 = &table[idx]!
                 a.xor32_rr(RAX, RAX);
                 a.ret();
                 a.bind(lbl_nf_oor);
+                let lbl_nf_oor_real = a.new_label();
+                a.cmp_rm(RSI, R15, OFF_NONE);
+                a.jcc(CC_NE, lbl_nf_oor_real);
+                a.mov32_rm(RAX, R8, off_idx_small_v + 4);
+                a.test32_rr(RAX, RAX);
+                a.jcc(CC_E, lbl_nf_oor_real);
+                a.sub32_ri(RAX, 1);
+                a.shl_ri(RAX, 4);
+                a.mov_rm(R10, R8, off_fmap_slots_ptr);
+                a.lea_r_sib(RAX, R10, RAX, 0, 8);
+                a.ret();
+                a.bind(lbl_nf_oor_real);
                 a.xor32_rr(R10, R10); // R10 = 0 signals out-of-dense-range to insert stubs
                 a.xor32_rr(RAX, RAX);
                 a.ret();
@@ -73232,6 +73788,15 @@ mod fast_exec {
                 let lbl_cow_fb = a.new_label();
                 let lbl_in_seq = a.new_label();
                 let lbl_c_in = a.new_label();
+                let lbl_in_num_cow_ok = a.new_label();
+                let lbl_in_num_cow_res = a.new_label();
+                let lbl_in_i16_cow_ok = a.new_label();
+                let lbl_in_i16_cow_res = a.new_label();
+                let lbl_in_p2_cow_ok = a.new_label();
+                let lbl_in_p2_cow_res = a.new_label();
+                let lbl_in_s1_cow_res = a.new_label();
+                let lbl_in_str_cow_ok = a.new_label();
+                let lbl_in_str_cow_res = a.new_label();
                 a.mov_rr(RAX, RDX);
                 a.shr_ri(RAX, 48);
                 a.lea32_r_disp(RCX, RAX, -0xfffb); // TAG_DICT=0, TAG_SET=1
@@ -73247,11 +73812,11 @@ mod fast_exec {
                 a.mov_rr(R8, RDX);
                 a.and_rm(R8, R15, OFF_PTR_MASK);
                 a.cmp64_m_i8(R8, off_fmap_cow, 0);
-                let p_num_dir = a.jcc8_start(CC_E);
+                a.jcc(CC_E, lbl_in_num_cow_ok);
                 a.mov32_rm(RAX, R8, off_fmap_owner);
                 a.cmp32_rm(RAX, R15, OFF_COW_UID);
-                a.jcc(CC_NE, lbl_c_in);
-                a.jcc8_end(p_num_dir);
+                a.jcc(CC_NE, lbl_in_num_cow_res);
+                a.bind(lbl_in_num_cow_ok);
                 // f64 key: DenseU8 (cap==2) is 86% of calls -> straight-line fall-through (handles negatives & -0.0 natively!)
                 a.mov32_rm(RCX, R8, off_idx_cap);
                 a.cmp32_ri(RCX, IDX_CAP_DENSE_U8 as i32);
@@ -73278,11 +73843,11 @@ mod fast_exec {
                 a.mov_rr(R8, RDX);
                 a.and_rm(R8, R15, OFF_PTR_MASK);
                 a.cmp64_m_i8(R8, off_fmap_cow, 0);
-                let p_i16_dir = a.jcc8_start(CC_E);
+                a.jcc(CC_E, lbl_in_i16_cow_ok);
                 a.mov32_rm(RAX, R8, off_fmap_owner);
                 a.cmp32_rm(RAX, R15, OFF_COW_UID);
-                a.jcc(CC_NE, lbl_c_in);
-                a.jcc8_end(p_i16_dir);
+                a.jcc(CC_NE, lbl_in_i16_cow_res);
+                a.bind(lbl_in_i16_cow_ok);
                 a.mov32_rm(RCX, R8, off_idx_cap);
                 a.cmp32_ri(RCX, IDX_CAP_DENSE_U8 as i32);
                 a.jcc(CC_NE, lbl_num_non_u8);
@@ -73330,9 +73895,17 @@ mod fast_exec {
                     a.ret();
                 }
 
+                let lbl_in_num_u10 = a.new_label();
+                let lbl_in_num_s10 = a.new_label();
                 a.bind(lbl_num_not_small);
-                a.cmp32_ri(RCX, IDX_CAP_DENSE_PAIR16 as i32);
-                a.jcc(CC_E, lbl_num_miss); // f64 key can never be in DensePair16!
+                a.cmp32_ri(RCX, 8);
+                let p_num_hash = a.jcc8_start(CC_AE);
+                a.cmp32_ri(RCX, IDX_CAP_DENSE_SET_U10 as i32);
+                a.jcc(CC_E, lbl_in_num_s10);
+                a.cmp32_ri(RCX, IDX_CAP_DENSE_U10 as i32);
+                a.jcc(CC_E, lbl_in_num_u10);
+                a.jmp(lbl_num_miss); // f64 key can never be in DensePair16/DensePair32/DenseSetPair32!
+                a.jcc8_end(p_num_hash);
                 // Inline hash probe for f64 key (steps=1 guaranteed, never TAG_STR!)
                 a.mov_rr(RDI, RDX); // save b for possible MAP_HAS_NORM_KEY fallback
                 a.mov_rr(RAX, RSI);
@@ -73395,11 +73968,11 @@ mod fast_exec {
                 a.mov_rr(R8, RDX);
                 a.and_rm(R8, R15, OFF_PTR_MASK);
                 a.cmp64_m_i8(R8, off_fmap_cow, 0);
-                let p_p2_dir = a.jcc8_start(CC_E);
+                a.jcc(CC_E, lbl_in_p2_cow_ok);
                 a.mov32_rm(RAX, R8, off_fmap_owner);
                 a.cmp32_rm(RAX, R15, OFF_COW_UID);
-                a.jcc(CC_NE, lbl_c_in);
-                a.jcc8_end(p_p2_dir);
+                a.jcc(CC_NE, lbl_in_p2_cow_res);
+                a.bind(lbl_in_p2_cow_ok);
                 // IMM_PAIR2: cap==0 (small 0..=4, 534k calls, mostly 1-entry `{t: 1}`!) falls straight through!
                 a.mov32_rm(RCX, R8, off_idx_cap);
                 a.test32_rr(RCX, RCX);
@@ -73441,10 +74014,19 @@ mod fast_exec {
                     a.mov32_ri(RAX, 5);
                     a.ret();
                 }
+                let lbl_in_p2_d32 = a.new_label();
+                let lbl_in_p2_s32 = a.new_label();
                 a.bind(lbl_p2_non_small);
-                a.cmp32_ri(RCX, IDX_CAP_DENSE_U8 as i32);
-                a.jcc(CC_A, lbl_p2_hash);
-                a.jcc(CC_E, lbl_p2_miss); // IMM_PAIR2 can never be in DenseU8!
+                a.cmp32_ri(RCX, IDX_CAP_DENSE_PAIR16 as i32);
+                let p_p2_is16 = a.jcc8_start(CC_E);
+                a.cmp32_ri(RCX, 8);
+                a.jcc(CC_AE, lbl_p2_hash);
+                a.cmp32_ri(RCX, IDX_CAP_DENSE_PAIR32 as i32);
+                a.jcc(CC_E, lbl_in_p2_d32);
+                a.cmp32_ri(RCX, IDX_CAP_DENSE_SET_PAIR32 as i32);
+                a.jcc(CC_E, lbl_in_p2_s32);
+                a.jmp(lbl_p2_miss); // IMM_PAIR2 can never be in DenseU8/DenseU10/DenseSetU10!
+                a.jcc8_end(p_p2_is16);
                 // DensePair16 (cap==1): RSI is ALREADY verified IMM_PAIR2!
                 a.mov32_rr(RAX, RSI);
                 a.xor32_rm(RAX, R8, off_idx_small_v);
@@ -73454,6 +74036,8 @@ mod fast_exec {
                 a.shr_ri(RDX, 12);
                 a.and32_ri(RAX, 15);
                 a.or32_rr(RAX, RDX);
+                let lbl_in_p2_val_probe = a.new_label();
+                a.bind(lbl_in_p2_val_probe);
                 a.mov_rm(R11, R8, off_idx_heap);
                 a.mov_rm_sib(RDX, R11, RAX, 3, 0);
                 a.xor32_rr(RCX, RCX);
@@ -73519,11 +74103,11 @@ mod fast_exec {
                 a.mov_rr(R8, RDX);
                 a.and_rm(R8, R15, OFF_PTR_MASK);
                 a.cmp64_m_i8(R8, off_fmap_cow, 0);
-                let p_in_sdir = a.jcc8_start(CC_E);
+                a.jcc(CC_E, lbl_in_str_cow_ok);
                 a.mov32_rm(RAX, R8, off_fmap_owner);
                 a.cmp32_rm(RAX, R15, OFF_COW_UID);
-                a.jcc(CC_NE, lbl_c_in);
-                a.jcc8_end(p_in_sdir);
+                a.jcc(CC_NE, lbl_in_str_cow_res);
+                a.bind(lbl_in_str_cow_ok);
                 a.mov_rr(RAX, RSI);
                 a.and_rm(RAX, R15, OFF_PTR_MASK);
                 a.mov32_rm(RAX, RAX, 4); // FStr.intern_id
@@ -73538,11 +74122,10 @@ mod fast_exec {
                 a.mov_rr(R8, RDX);
                 a.and_rm(R8, R15, OFF_PTR_MASK);
                 a.cmp64_m_i8(R8, off_fmap_cow, 0);
-                let p_s1_dir = a.jcc8_start(CC_E);
+                a.jcc(CC_E, lbl_s1_nn_cow_ok);
                 a.mov32_rm(RAX, R8, off_fmap_owner);
                 a.cmp32_rm(RAX, R15, OFF_COW_UID);
-                a.jcc(CC_NE, lbl_c_in);
-                a.jcc8_end(p_s1_dir);
+                a.jcc(CC_NE, lbl_in_s1_cow_res);
                 a.bind(lbl_s1_nn_cow_ok);
                 a.mov32_rm(RCX, R8, off_idx_cap);
                 a.test32_rr(RCX, RCX);
@@ -73577,8 +74160,16 @@ mod fast_exec {
                     a.ret();
                 }
                 a.bind(lbl_s1_nn_not_small);
-                a.cmp32_ri(RCX, IDX_CAP_DENSE_U8 as i32);
-                a.jcc(CC_BE, lbl_num_miss); // neither DenseU8 nor DensePair16 can hold DIR/CONST/NONE/STR!
+                a.cmp32_ri(RCX, 8);
+                let p_s1_hash = a.jcc8_start(CC_AE);
+                a.cmp_rm(RSI, R15, OFF_NONE);
+                a.jcc(CC_NE, lbl_num_miss); // only VAL_NONE can be in Dense*!
+                a.xor32_rr(RCX, RCX);
+                a.cmp32_m_i32(R8, off_idx_small_v + 4, 0);
+                a.setcc_r8(CC_NE, RCX);
+                a.lea32_r_disp(RAX, RCX, 2);
+                a.ret();
+                a.jcc8_end(p_s1_hash);
                 // Inline open-addressed hash probe (zero nested call/ret!)
                 a.mov_rr(RDI, RDX);
                 a.mov_rr(RAX, RSI);
@@ -73699,6 +74290,76 @@ mod fast_exec {
                     a.ret();
                 }
 
+                // Cold DenseU10 / DenseSetU10 / DensePair32 / DenseSetPair32 + CoW resolve cache blocks:
+                a.bind(lbl_in_num_u10);
+                a.movq_xr(0, RSI);
+                a.cvttsd2si_r32x(RAX, 0);
+                a.cmp32_ri(RAX, 1023);
+                a.jcc(CC_A, lbl_num_miss);
+                a.cvtsi2sd_xr32(1, RAX);
+                a.ucomisd(0, 1);
+                a.jcc(CC_NE, lbl_num_miss);
+                a.jmp(lbl_in_u8_probe);
+
+                a.bind(lbl_in_num_s10);
+                a.movq_xr(0, RSI);
+                a.cvttsd2si_r32x(RAX, 0);
+                a.cmp32_ri(RAX, 1023);
+                a.jcc(CC_A, lbl_num_miss);
+                a.cvtsi2sd_xr32(1, RAX);
+                a.ucomisd(0, 1);
+                a.jcc(CC_NE, lbl_num_miss);
+                a.mov_rm(R11, R8, off_idx_heap);
+                a.xor32_rr(RCX, RCX);
+                a.mov32_rr(RDX, RAX);
+                a.shr_ri(RDX, 6);
+                a.mov_rm_sib(RDX, R11, RDX, 3, 0);
+                a.bt_rr(RDX, RAX);
+                a.setcc_r8(CC_B, RCX);
+                a.lea32_r_disp(RAX, RCX, 2);
+                a.ret();
+
+                a.bind(lbl_in_p2_d32);
+                a.mov32_rr(RAX, RSI);
+                a.xor32_rm(RAX, R8, off_idx_small_v);
+                a.test32_ri(RAX, 0xffe0_ffe0u32 as i32);
+                a.jcc(CC_NE, lbl_p2_miss);
+                a.mov32_rr(RDX, RAX);
+                a.shr_ri(RDX, 11);
+                a.and32_ri(RAX, 31);
+                a.or32_rr(RAX, RDX);
+                a.jmp(lbl_in_p2_val_probe);
+
+                a.bind(lbl_in_p2_s32);
+                a.mov32_rr(RAX, RSI);
+                a.xor32_rm(RAX, R8, off_idx_small_v);
+                a.test32_ri(RAX, 0xffe0_ffe0u32 as i32);
+                a.jcc(CC_NE, lbl_p2_miss);
+                a.mov32_rr(RDX, RAX);
+                a.shr_ri(RDX, 11);
+                a.and32_ri(RAX, 31);
+                a.or32_rr(RAX, RDX);
+                a.mov_rm(R11, R8, off_idx_heap);
+                a.xor32_rr(RCX, RCX);
+                a.mov32_rr(RDX, RAX);
+                a.shr_ri(RDX, 6);
+                a.mov_rm_sib(RDX, R11, RDX, 3, 0);
+                a.bt_rr(RDX, RAX);
+                a.setcc_r8(CC_B, RCX);
+                a.lea32_r_disp(RAX, RCX, 4);
+                a.ret();
+
+                a.bind(lbl_in_num_cow_res);
+                emit_cow_resolve_r8(&mut a, lbl_c_in, lbl_in_num_cow_ok);
+                a.bind(lbl_in_i16_cow_res);
+                emit_cow_resolve_r8(&mut a, lbl_c_in, lbl_in_i16_cow_ok);
+                a.bind(lbl_in_p2_cow_res);
+                emit_cow_resolve_r8(&mut a, lbl_c_in, lbl_in_p2_cow_ok);
+                a.bind(lbl_in_s1_cow_res);
+                emit_cow_resolve_r8(&mut a, lbl_c_in, lbl_s1_nn_cow_ok);
+                a.bind(lbl_in_str_cow_res);
+                emit_cow_resolve_r8(&mut a, lbl_c_in, lbl_in_str_cow_ok);
+
                 a.bind(lbl_cow_fb);
                 a.mov_rr(RDX, RDI); // restore b
                 a.bind(lbl_c_in);
@@ -73731,6 +74392,17 @@ mod fast_exec {
                 let lbl_dg_miss = a.new_label();
                 let lbl_dg_cow = a.new_label();
                 let lbl_c_dget = a.new_label();
+                let lbl_dg_num_cow_ok = a.new_label();
+                let lbl_dg_num_cow_res = a.new_label();
+                let lbl_dg_i16_cow_ok = a.new_label();
+                let lbl_dg_i16_cow_res = a.new_label();
+                let lbl_dg_s1_cow_res = a.new_label();
+                let lbl_dg_str_cow_ok = a.new_label();
+                let lbl_dg_str_cow_res = a.new_label();
+                let lbl_dg_p2_cow_ok = a.new_label();
+                let lbl_dg_p2_cow_res = a.new_label();
+                let lbl_dg_u10 = a.new_label();
+                let lbl_dg_p32 = a.new_label();
                 // Fall-through on non-negative f64 key (hottest case on reset_16: zero taken branches!)
                 a.cmp_rm(RDX, R15, OFF_QNAN);
                 a.jcc(CC_AE, lbl_dk_not_num);
@@ -73741,11 +74413,11 @@ mod fast_exec {
                 a.and_rm(R8, R15, OFF_PTR_MASK);
                 a.mov_rr(RSI, RDX); // k64
                 a.cmp64_m_i8(R8, off_fmap_cow, 0);
-                let p_dg_nd = a.jcc8_start(CC_E);
+                a.jcc(CC_E, lbl_dg_num_cow_ok);
                 a.mov32_rm(RAX, R8, off_fmap_owner);
                 a.cmp32_rm(RAX, R15, OFF_COW_UID);
-                a.jcc(CC_NE, lbl_dg_cow);
-                a.jcc8_end(p_dg_nd);
+                a.jcc(CC_NE, lbl_dg_num_cow_res);
+                a.bind(lbl_dg_num_cow_ok);
                 // f64 key: DenseU8 (cap==2) is 83% of dict_get_num calls -> straight-line fall-through (handles negatives & -0.0 natively!)
                 a.mov32_rm(RCX, R8, off_idx_cap);
                 a.cmp32_ri(RCX, IDX_CAP_DENSE_U8 as i32);
@@ -73780,11 +74452,11 @@ mod fast_exec {
                 a.and_rm(R8, R15, OFF_PTR_MASK);
                 a.mov_rr(RSI, RDX);
                 a.cmp64_m_i8(R8, off_fmap_cow, 0);
-                let p_dg_i16 = a.jcc8_start(CC_E);
+                a.jcc(CC_E, lbl_dg_i16_cow_ok);
                 a.mov32_rm(RAX, R8, off_fmap_owner);
                 a.cmp32_rm(RAX, R15, OFF_COW_UID);
-                a.jcc(CC_NE, lbl_dg_cow);
-                a.jcc8_end(p_dg_i16);
+                a.jcc(CC_NE, lbl_dg_i16_cow_res);
+                a.bind(lbl_dg_i16_cow_ok);
                 a.mov32_rm(RCX, R8, off_idx_cap);
                 a.cmp32_ri(RCX, IDX_CAP_DENSE_U8 as i32);
                 a.jcc(CC_NE, lbl_dg_num_non_u8);
@@ -73831,8 +74503,12 @@ mod fast_exec {
                 }
 
                 a.bind(lbl_dg_num_hash);
-                a.cmp32_ri(RCX, IDX_CAP_DENSE_PAIR16 as i32);
-                a.jcc(CC_E, lbl_dg_miss);
+                a.cmp32_ri(RCX, 8);
+                let p_dg_nh = a.jcc8_start(CC_AE);
+                a.cmp32_ri(RCX, IDX_CAP_DENSE_U10 as i32);
+                a.jcc(CC_E, lbl_dg_u10);
+                a.jmp(lbl_dg_miss);
+                a.jcc8_end(p_dg_nh);
                 // Inline hash probe for f64 key (zero nested call/ret, direct val load!)
                 a.mov_rr(RAX, RSI);
                 a.shr_ri(RAX, 32);
@@ -73898,11 +74574,11 @@ mod fast_exec {
                 a.mov_rr(R8, RSI);
                 a.and_rm(R8, R15, OFF_PTR_MASK);
                 a.cmp64_m_i8(R8, off_fmap_cow, 0);
-                let p_dg_sdir = a.jcc8_start(CC_E);
+                a.jcc(CC_E, lbl_dg_str_cow_ok);
                 a.mov32_rm(RAX, R8, off_fmap_owner);
                 a.cmp32_rm(RAX, R15, OFF_COW_UID);
-                a.jcc(CC_NE, lbl_c_dget);
-                a.jcc8_end(p_dg_sdir);
+                a.jcc(CC_NE, lbl_dg_str_cow_res);
+                a.bind(lbl_dg_str_cow_ok);
                 a.mov_rr(RAX, RDX);
                 a.and_rm(RAX, R15, OFF_PTR_MASK);
                 a.mov32_rm(RAX, RAX, 4); // FStr.intern_id
@@ -73921,11 +74597,10 @@ mod fast_exec {
                 a.and_rm(R8, R15, OFF_PTR_MASK);
                 a.mov_rr(RSI, RDX);
                 a.cmp64_m_i8(R8, off_fmap_cow, 0);
-                let p_dg_s1d = a.jcc8_start(CC_E);
+                a.jcc(CC_E, lbl_dg_s1_cow_ok);
                 a.mov32_rm(RAX, R8, off_fmap_owner);
                 a.cmp32_rm(RAX, R15, OFF_COW_UID);
-                a.jcc(CC_NE, lbl_dg_cow);
-                a.jcc8_end(p_dg_s1d);
+                a.jcc(CC_NE, lbl_dg_s1_cow_res);
                 a.bind(lbl_dg_s1_cow_ok);
                 a.mov32_rm(RCX, R8, off_idx_cap);
                 a.test32_rr(RCX, RCX);
@@ -73961,8 +74636,19 @@ mod fast_exec {
                     a.jmp(lbl_dg_s1_small);
                 }
                 a.bind(lbl_dg_s1_nn_non_small);
-                a.cmp32_ri(RCX, IDX_CAP_DENSE_U8 as i32);
-                a.jcc(CC_BE, lbl_dg_miss);
+                a.cmp32_ri(RCX, 8);
+                let p_dg_s1_hash = a.jcc8_start(CC_AE);
+                a.cmp_rm(RSI, R15, OFF_NONE);
+                a.jcc(CC_NE, lbl_dg_miss);
+                a.mov32_rm(RAX, R8, off_idx_small_v + 4);
+                a.test32_rr(RAX, RAX);
+                a.jcc(CC_E, lbl_dg_miss);
+                a.sub32_ri(RAX, 1);
+                a.shl_ri(RAX, 4);
+                a.mov_rm(R10, R8, off_fmap_slots_ptr);
+                a.mov_rm_sib(RAX, R10, RAX, 0, 8);
+                a.jmp(lbl_dg_inc_s1);
+                a.jcc8_end(p_dg_s1_hash);
                 // Inline open-addressed hash probe for non-num s1 keys (zero nested call/ret!)
                 a.mov_rr(RAX, RSI);
                 a.shr_ri(RAX, 32);
@@ -74031,11 +74717,11 @@ mod fast_exec {
                 a.and_rm(R8, R15, OFF_PTR_MASK);
                 a.mov_rr(RSI, RDX);
                 a.cmp64_m_i8(R8, off_fmap_cow, 0);
-                let p_dg_p2d = a.jcc8_start(CC_E);
+                a.jcc(CC_E, lbl_dg_p2_cow_ok);
                 a.mov32_rm(RAX, R8, off_fmap_owner);
                 a.cmp32_rm(RAX, R15, OFF_COW_UID);
-                a.jcc(CC_NE, lbl_dg_cow);
-                a.jcc8_end(p_dg_p2d);
+                a.jcc(CC_NE, lbl_dg_p2_cow_res);
+                a.bind(lbl_dg_p2_cow_ok);
                 a.mov32_rm(RCX, R8, off_idx_cap);
                 a.test32_rr(RCX, RCX);
                 a.jcc(CC_NE, lbl_dg_p2_non_small);
@@ -74066,9 +74752,14 @@ mod fast_exec {
                     a.jmp(lbl_dg_inc_s2);
                 }
                 a.bind(lbl_dg_p2_non_small);
-                a.cmp32_ri(RCX, IDX_CAP_DENSE_U8 as i32);
-                a.jcc(CC_A, lbl_dg_p2_hash);
-                a.jcc(CC_E, lbl_dg_miss);
+                a.cmp32_ri(RCX, IDX_CAP_DENSE_PAIR16 as i32);
+                let p_dg_p16 = a.jcc8_start(CC_E);
+                a.cmp32_ri(RCX, 8);
+                a.jcc(CC_AE, lbl_dg_p2_hash);
+                a.cmp32_ri(RCX, IDX_CAP_DENSE_PAIR32 as i32);
+                a.jcc(CC_E, lbl_dg_p32);
+                a.jmp(lbl_dg_miss);
+                a.jcc8_end(p_dg_p16);
                 // DensePair16: RSI is ALREADY verified IMM_PAIR2!
                 a.mov32_rr(RAX, RSI);
                 a.xor32_rm(RAX, R8, off_idx_small_v);
@@ -74078,6 +74769,8 @@ mod fast_exec {
                 a.shr_ri(RDX, 12);
                 a.and32_ri(RAX, 15);
                 a.or32_rr(RAX, RDX);
+                let lbl_dg_p2_val_probe = a.new_label();
+                a.bind(lbl_dg_p2_val_probe);
                 a.mov_rm(R11, R8, off_idx_heap);
                 a.mov_rm_sib(RAX, R11, RAX, 3, 0);
                 a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
@@ -74138,6 +74831,38 @@ mod fast_exec {
                 a.mov_rm(RAX, R15, OFF_UNASSIGNED);
                 a.xor32_rr(RDX, RDX);
                 a.ret();
+
+                a.bind(lbl_dg_u10);
+                a.movq_xr(0, RSI);
+                a.cvttsd2si_r32x(RAX, 0);
+                a.cmp32_ri(RAX, 1023);
+                a.jcc(CC_A, lbl_dg_miss);
+                a.cvtsi2sd_xr32(1, RAX);
+                a.ucomisd(0, 1);
+                a.jcc(CC_NE, lbl_dg_miss);
+                a.jmp(lbl_dg_u8_probe);
+
+                a.bind(lbl_dg_p32);
+                a.mov32_rr(RAX, RSI);
+                a.xor32_rm(RAX, R8, off_idx_small_v);
+                a.test32_ri(RAX, 0xffe0_ffe0u32 as i32);
+                a.jcc(CC_NE, lbl_dg_miss);
+                a.mov32_rr(RDX, RAX);
+                a.shr_ri(RDX, 11);
+                a.and32_ri(RAX, 31);
+                a.or32_rr(RAX, RDX);
+                a.jmp(lbl_dg_p2_val_probe);
+
+                a.bind(lbl_dg_num_cow_res);
+                emit_cow_resolve_r8(&mut a, lbl_dg_cow, lbl_dg_num_cow_ok);
+                a.bind(lbl_dg_i16_cow_res);
+                emit_cow_resolve_r8(&mut a, lbl_dg_cow, lbl_dg_i16_cow_ok);
+                a.bind(lbl_dg_s1_cow_res);
+                emit_cow_resolve_r8(&mut a, lbl_dg_cow, lbl_dg_s1_cow_ok);
+                a.bind(lbl_dg_str_cow_res);
+                emit_cow_resolve_r8(&mut a, lbl_c_dget, lbl_dg_str_cow_ok);
+                a.bind(lbl_dg_p2_cow_res);
+                emit_cow_resolve_r8(&mut a, lbl_dg_cow, lbl_dg_p2_cow_ok);
 
                 a.bind(lbl_dg_cow);
                 a.mov_rr(RDX, RSI);
@@ -79430,8 +80155,46 @@ mod fast_exec {
                 a.cmp_rm(RDX, R15, OFF_IMM_PAIR2);
                 a.jcc(CC_B, lbl_k_imm);
                 a.cmp_rm(RDX, R15, OFF_HEAP);
-                a.jcc(CC_B, lbl_k_have);
-                a.jmp(lbl_c);
+                a.jcc(CC_AE, lbl_c);
+                // Inline DensePair16 fast path for IMM_PAIR2 keys (zero push/pop/nested call on hit!)
+                a.mov32_rm(RAX, R8, off_idx_cap);
+                a.cmp32_ri(RAX, IDX_CAP_DENSE_PAIR16 as i32);
+                a.jcc(CC_NE, lbl_k_have);
+                a.mov32_rr(RAX, RDX);
+                a.xor32_rm(RAX, R8, off_idx_small_v);
+                a.test32_ri(RAX, 0xfff0_fff0u32 as i32);
+                a.jcc(CC_NE, lbl_c);
+                a.mov32_rr(R9, RAX);
+                a.shr_ri(R9, 12);
+                a.and32_ri(RAX, 15);
+                a.or32_rr(RAX, R9);
+                a.mov_rm(R11, R8, off_idx_heap);
+                a.lea_r_sib(R10, R11, RAX, 3, 0);
+                a.mov_rm(R9, R10, 0);
+                a.cmp_rm(R9, R15, OFF_UNASSIGNED);
+                let sk_p16_hit = a.jcc8_start(CC_NE);
+                a.push(RCX);
+                a.mov_rr(RDI, RSI);
+                a.mov_rr(RSI, RDX);
+                a.mov_rr(R9, RAX);
+                a.jmp(lbl_ins_dense);
+                a.jcc8_end(sk_p16_hit);
+                a.cmp_rm(RCX, R15, OFF_HEAP);
+                let sk_p16_inc = a.jcc8_start(CC_B);
+                a.sub_ri(RSP, 8);
+                a.call_lbl(lbl_mark_map_val);
+                a.add_ri(RSP, 8);
+                a.jcc8_end(sk_p16_inc);
+                a.mov_mr(R10, 0, RCX);
+                a.cmp_rm(R9, R15, OFF_HEAP);
+                let sk_p16_dec = a.jcc8_start(CC_B);
+                a.mov_rr(RDX, R9);
+                a.sub_ri(RSP, 8);
+                a.dec_rdx_inline(lbl_drop_rs);
+                a.add_ri(RSP, 8);
+                a.jcc8_end(sk_p16_dec);
+                a.mov32_ri(RAX, 2);
+                a.ret();
                 a.bind(lbl_k_imm);
                 a.cmp_rm(RDX, R15, OFF_NONE);
                 a.jcc(CC_E, lbl_k_have);
@@ -79474,8 +80237,8 @@ mod fast_exec {
                 a.mov32_rm(RAX, R8, off_idx_cap);
                 a.test32_rr(RAX, RAX);
                 a.jcc(CC_E, lbl_ins_small);
-                a.cmp32_ri(RAX, IDX_CAP_DENSE_U8 as i32);
-                a.jcc(CC_BE, lbl_ins_dense);
+                a.cmp32_ri(RAX, 8);
+                a.jcc(CC_B, lbl_ins_dense);
                 // Hash table insert: require used == live (0 tombstones -> R10 is exact dst), (used+1)*8 < cap*5,
                 // slots.len == live_len (free.is_empty()), slots.len < slots.cap, slots.len < 0x00ff_fffe
                 a.mov32_rm(RDX, R8, off_idx_live);
@@ -80036,6 +80799,17 @@ mod fast_exec {
                 let lbl_idg_hit_s2 = a.new_label();
                 let lbl_idg_miss_s2 = a.new_label();
                 let lbl_fb = a.new_label();
+                let lbl_idg_num_cow_ok = a.new_label();
+                let lbl_idg_num_cow_res = a.new_label();
+                let lbl_idg_i16_cow_ok = a.new_label();
+                let lbl_idg_i16_cow_res = a.new_label();
+                let lbl_idg_s1_cow_res = a.new_label();
+                let lbl_idg_str_cow_ok = a.new_label();
+                let lbl_idg_str_cow_res = a.new_label();
+                let lbl_idg_p2_cow_ok = a.new_label();
+                let lbl_idg_p2_cow_res = a.new_label();
+                let lbl_idg_u10 = a.new_label();
+                let lbl_idg_p32 = a.new_label();
                 a.mov_rr(RAX, RDX);
                 a.shr_ri(RAX, 48);
                 a.cmp32_ri(RAX, 0xfffb); // TAG_DICT only
@@ -80048,11 +80822,11 @@ mod fast_exec {
                 a.mov_rr(R8, RDX);
                 a.and_rm(R8, R15, OFF_PTR_MASK);
                 a.cmp64_m_i8(R8, off_fmap_cow, 0);
-                let p_idg_nd = a.jcc8_start(CC_E);
+                a.jcc(CC_E, lbl_idg_num_cow_ok);
                 a.mov32_rm(RAX, R8, off_fmap_owner);
                 a.cmp32_rm(RAX, R15, OFF_COW_UID);
-                a.jcc(CC_NE, lbl_fb);
-                a.jcc8_end(p_idg_nd);
+                a.jcc(CC_NE, lbl_idg_num_cow_res);
+                a.bind(lbl_idg_num_cow_ok);
                 // f64 key: DenseU8 (cap==2) is 87% of calls -> straight-line fall-through (handles negatives & -0.0 natively!)
                 a.mov32_rm(RCX, R8, off_idx_cap);
                 a.cmp32_ri(RCX, IDX_CAP_DENSE_U8 as i32);
@@ -80086,11 +80860,11 @@ mod fast_exec {
                 a.mov_rr(R8, RDX);
                 a.and_rm(R8, R15, OFF_PTR_MASK);
                 a.cmp64_m_i8(R8, off_fmap_cow, 0);
-                let p_idg_i16 = a.jcc8_start(CC_E);
+                a.jcc(CC_E, lbl_idg_i16_cow_ok);
                 a.mov32_rm(RAX, R8, off_fmap_owner);
                 a.cmp32_rm(RAX, R15, OFF_COW_UID);
-                a.jcc(CC_NE, lbl_fb);
-                a.jcc8_end(p_idg_i16);
+                a.jcc(CC_NE, lbl_idg_i16_cow_res);
+                a.bind(lbl_idg_i16_cow_ok);
                 a.mov32_rm(RCX, R8, off_idx_cap);
                 a.cmp32_ri(RCX, IDX_CAP_DENSE_U8 as i32);
                 a.jcc(CC_NE, lbl_idg_num_non_u8);
@@ -80139,8 +80913,12 @@ mod fast_exec {
                     a.jmp(lbl_idg_inc_s1);
                 }
                 a.bind(lbl_idg_num_hash);
-                a.cmp32_ri(RCX, IDX_CAP_DENSE_PAIR16 as i32);
-                a.jcc(CC_E, lbl_idg_miss_s1);
+                a.cmp32_ri(RCX, 8);
+                let p_idg_nh = a.jcc8_start(CC_AE);
+                a.cmp32_ri(RCX, IDX_CAP_DENSE_U10 as i32);
+                a.jcc(CC_E, lbl_idg_u10);
+                a.jmp(lbl_idg_miss_s1);
+                a.jcc8_end(p_idg_nh);
                 // Inline hash probe for f64 key (zero nested call/ret!)
                 a.mov_rr(RAX, RSI);
                 a.shr_ri(RAX, 32);
@@ -80205,11 +80983,11 @@ mod fast_exec {
                 a.mov_rr(R8, RDX);
                 a.and_rm(R8, R15, OFF_PTR_MASK);
                 a.cmp64_m_i8(R8, off_fmap_cow, 0);
-                let p_idg_sdir = a.jcc8_start(CC_E);
+                a.jcc(CC_E, lbl_idg_str_cow_ok);
                 a.mov32_rm(RAX, R8, off_fmap_owner);
                 a.cmp32_rm(RAX, R15, OFF_COW_UID);
-                a.jcc(CC_NE, lbl_fb);
-                a.jcc8_end(p_idg_sdir);
+                a.jcc(CC_NE, lbl_idg_str_cow_res);
+                a.bind(lbl_idg_str_cow_ok);
                 a.mov_rr(RAX, RSI);
                 a.and_rm(RAX, R15, OFF_PTR_MASK);
                 a.mov32_rm(RAX, RAX, 4); // FStr.intern_id
@@ -80223,17 +81001,27 @@ mod fast_exec {
                 a.mov_rr(R8, RDX);
                 a.and_rm(R8, R15, OFF_PTR_MASK);
                 a.cmp64_m_i8(R8, off_fmap_cow, 0);
-                let p_idg_s1d = a.jcc8_start(CC_E);
+                a.jcc(CC_E, lbl_idg_s1_cow_ok);
                 a.mov32_rm(RAX, R8, off_fmap_owner);
                 a.cmp32_rm(RAX, R15, OFF_COW_UID);
-                a.jcc(CC_NE, lbl_fb);
-                a.jcc8_end(p_idg_s1d);
+                a.jcc(CC_NE, lbl_idg_s1_cow_res);
                 a.bind(lbl_idg_s1_cow_ok);
                 a.mov32_rm(RCX, R8, off_idx_cap);
                 a.test32_rr(RCX, RCX);
                 a.jcc(CC_E, lbl_idg_s1_small);
-                a.cmp32_ri(RCX, IDX_CAP_DENSE_U8 as i32);
-                a.jcc(CC_BE, lbl_idg_miss_s1);
+                a.cmp32_ri(RCX, 8);
+                let p_idg_s1_hash = a.jcc8_start(CC_AE);
+                a.cmp_rm(RSI, R15, OFF_NONE);
+                a.jcc(CC_NE, lbl_idg_miss_s1);
+                a.mov32_rm(RAX, R8, off_idx_small_v + 4);
+                a.test32_rr(RAX, RAX);
+                a.jcc(CC_E, lbl_idg_miss_s1);
+                a.sub32_ri(RAX, 1);
+                a.shl_ri(RAX, 4);
+                a.mov_rm(R10, R8, off_fmap_slots_ptr);
+                a.mov_rm_sib(RAX, R10, RAX, 0, 8);
+                a.jmp(lbl_idg_inc_s1);
+                a.jcc8_end(p_idg_s1_hash);
                 // Inline open-addressed hash probe for non-num s1 keys (zero nested call/ret!)
                 a.mov_rr(RAX, RSI);
                 a.shr_ri(RAX, 32);
@@ -80300,11 +81088,11 @@ mod fast_exec {
                 a.mov_rr(R8, RDX);
                 a.and_rm(R8, R15, OFF_PTR_MASK);
                 a.cmp64_m_i8(R8, off_fmap_cow, 0);
-                let p_idg_p2d = a.jcc8_start(CC_E);
+                a.jcc(CC_E, lbl_idg_p2_cow_ok);
                 a.mov32_rm(RAX, R8, off_fmap_owner);
                 a.cmp32_rm(RAX, R15, OFF_COW_UID);
-                a.jcc(CC_NE, lbl_fb);
-                a.jcc8_end(p_idg_p2d);
+                a.jcc(CC_NE, lbl_idg_p2_cow_res);
+                a.bind(lbl_idg_p2_cow_ok);
                 a.mov32_rm(RCX, R8, off_idx_cap);
                 a.test32_rr(RCX, RCX);
                 a.jcc(CC_NE, lbl_idg_p2_non_small);
@@ -80335,9 +81123,14 @@ mod fast_exec {
                     a.jmp(lbl_idg_inc_s2);
                 }
                 a.bind(lbl_idg_p2_non_small);
-                a.cmp32_ri(RCX, IDX_CAP_DENSE_U8 as i32);
-                a.jcc(CC_A, lbl_idg_p2_hash);
-                a.jcc(CC_E, lbl_idg_miss_s2);
+                a.cmp32_ri(RCX, IDX_CAP_DENSE_PAIR16 as i32);
+                let p_idg_p16 = a.jcc8_start(CC_E);
+                a.cmp32_ri(RCX, 8);
+                a.jcc(CC_AE, lbl_idg_p2_hash);
+                a.cmp32_ri(RCX, IDX_CAP_DENSE_PAIR32 as i32);
+                a.jcc(CC_E, lbl_idg_p32);
+                a.jmp(lbl_idg_miss_s2);
+                a.jcc8_end(p_idg_p16);
                 // DensePair16 (RSI already verified IMM_PAIR2!)
                 a.mov32_rr(RAX, RSI);
                 a.xor32_rm(RAX, R8, off_idx_small_v);
@@ -80347,6 +81140,8 @@ mod fast_exec {
                 a.shr_ri(RDX, 12);
                 a.and32_ri(RAX, 15);
                 a.or32_rr(RAX, RDX);
+                let lbl_idg_p2_val_probe = a.new_label();
+                a.bind(lbl_idg_p2_val_probe);
                 a.mov_rm(R11, R8, off_idx_heap);
                 a.mov_rm_sib(RAX, R11, RAX, 3, 0);
                 a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
@@ -80404,6 +81199,38 @@ mod fast_exec {
                     a.and32_rr(RAX, RCX);
                     a.jmp(lp);
                 }
+
+                a.bind(lbl_idg_u10);
+                a.movq_xr(0, RSI);
+                a.cvttsd2si_r32x(RAX, 0);
+                a.cmp32_ri(RAX, 1023);
+                a.jcc(CC_A, lbl_idg_miss_s1);
+                a.cvtsi2sd_xr32(1, RAX);
+                a.ucomisd(0, 1);
+                a.jcc(CC_NE, lbl_idg_miss_s1);
+                a.jmp(lbl_idg_u8_probe);
+
+                a.bind(lbl_idg_p32);
+                a.mov32_rr(RAX, RSI);
+                a.xor32_rm(RAX, R8, off_idx_small_v);
+                a.test32_ri(RAX, 0xffe0_ffe0u32 as i32);
+                a.jcc(CC_NE, lbl_idg_miss_s2);
+                a.mov32_rr(RDX, RAX);
+                a.shr_ri(RDX, 11);
+                a.and32_ri(RAX, 31);
+                a.or32_rr(RAX, RDX);
+                a.jmp(lbl_idg_p2_val_probe);
+
+                a.bind(lbl_idg_num_cow_res);
+                emit_cow_resolve_r8(&mut a, lbl_fb, lbl_idg_num_cow_ok);
+                a.bind(lbl_idg_i16_cow_res);
+                emit_cow_resolve_r8(&mut a, lbl_fb, lbl_idg_i16_cow_ok);
+                a.bind(lbl_idg_s1_cow_res);
+                emit_cow_resolve_r8(&mut a, lbl_fb, lbl_idg_s1_cow_ok);
+                a.bind(lbl_idg_str_cow_res);
+                emit_cow_resolve_r8(&mut a, lbl_fb, lbl_idg_str_cow_ok);
+                a.bind(lbl_idg_p2_cow_res);
+                emit_cow_resolve_r8(&mut a, lbl_fb, lbl_idg_p2_cow_ok);
 
                 a.bind(lbl_fb);
                 a.mov32_ri(RDX, 2);
@@ -80550,8 +81377,8 @@ mod fast_exec {
                 a.mov32_rm(RAX, R8, off_idx_cap);
                 a.test32_rr(RAX, RAX);
                 a.jcc(CC_E, lbl_ins_small);
-                a.cmp32_ri(RAX, IDX_CAP_DENSE_U8 as i32);
-                a.jcc(CC_BE, lbl_ins_dense);
+                a.cmp32_ri(RAX, 8);
+                a.jcc(CC_B, lbl_ins_dense);
                 a.mov32_rm(RDX, R8, off_idx_live);
                 a.mov32_rm(RCX, R8, off_idx_used);
                 a.cmp32_rr(RDX, RCX);
