@@ -6895,7 +6895,8 @@ def mz_explore_edges(me, si, n, cost, goal, ret_state):
 		ea = edges.append
 	else:
 		c = get_pos_x() + get_pos_y() * n
-		till()
+		if not si:
+			till()
 		if get_entity_type() == ENTITY_TREASURE:
 			if num_items(ITEM_GOLD) < goal:
 				use_item(ITEM_WEIRD_SUBSTANCE, cost)
@@ -8786,12 +8787,41 @@ def mz_try_harv(harvest_gold_threshold, gold_goal):
 			return 0
 		return 1
 	return 2
+def mz16_su(m, c, t, fp):
+	own, ps = MAZE_TILE_OWNER, MAZE_SHORTEST_PATHS
+	sec, ot, os = _MZ16_EC
+	if m < 0:
+		if c != MAZE_WAITING_TILE and len(own) > 1 and (c not in sec or (c in ps and ps[c][2] >= 6)):
+			if t in fp:
+				fp.pop(t)
+			if c in own:
+				own.pop(c)
+				ot.pop(t)
+				os.pop(t)
+				return 1
+		return 0
+	xy = MIXED_GRID_ROUTE_CACHE[16]
+	for _u in (sec, (c,))[m > 9]:
+		if _u not in own and _u in sec:
+			_in_p = _u in ps
+			if m > 9 or (_in_p and ps[_u][2] <= m):
+				_kt = xy[_u]
+				own[_u] = True
+				ot[_kt] = _u
+				os[_kt] = _u
+				if fp and _in_p and ps[_u][2] <= 7:
+					_p = ps[_u]
+					fp[_kt] = _u, _p[0], _p[1]
+				if m > 9:
+					return 1
+	return 0
 def mz_wait_md(goal, per, cost, g0):
 	global MAZE_CURRENT_TILE
 	global MAZE_PATHS_NEED_REBUILD
 	global MAZE_SHORTEST_PATHS
 	global MAZE_HAS_SHORTCUT_WALL
 	global MAZE_WAITING_TILE
+	global _MZ16_EC
 	dirs = ALL_DIRECTIONS
 	rdirs = OPPOSITE_DIRECTIONS
 	up_e = MAZE_START_TIME + 4
@@ -8809,6 +8839,7 @@ def mz_wait_md(goal, per, cost, g0):
 	hy_hi = hy + 6
 	prb = MAZE_WALLS_TO_CHECK
 	dmv, d2mv, tm, lim, gmin, own_t, own_s, cur, pref_t, goal_h, goal_h4, goal_h8, g_now, can_med, g20 = _free_slot_13(16, goal, per, g0, own, home, MAZE_CURRENT_TILE, None, None)
+	can_med = True
 	last = -1
 	seen = 0
 	adopt = -1
@@ -8818,12 +8849,12 @@ def mz_wait_md(goal, per, cost, g0):
 	lp_p = None
 	lp_fp = None
 	lp_rp = None
-	sx0, sx1, sy0, sy1 = 99, -1, 99, -1
+	sec = {}
 	if MAZE_GRID_COLS == 4:
-		sx0 = MAZE_MY_DRONE_ID % 4 * 4
-		sy0 = MAZE_MY_DRONE_ID // 4 * 4
-		sx1 = sx0 + 3
-		sy1 = sy0 + 3
+		_sb = MAZE_MY_DRONE_ID // 4 * 64 + MAZE_MY_DRONE_ID % 4 * 4
+		for _i in range(16):
+			sec[_sb + _i // 4 * 16 + _i % 4] = 1
+	_MZ16_EC = sec, own_t, own_s
 	fast_p = ({}, {(hx, hy): (home, [], None)})[g_now < goal_h4]
 	race_p = {}
 	lim_h4 = min(goal_h4, lim - 4 * per)
@@ -8859,6 +8890,8 @@ def mz_wait_md(goal, per, cost, g0):
 						else:
 							oab, oat = _free_slot_17(pk, t)
 							if oab:
+								if mz16_su(-1, c, t, fast_p):
+									med_st = 1
 								cur, ow0, med_st = e_4_d3_w(get_pos_x() + get_pos_y() * 16, home, oat, own_t, own_s, prb, tm, paths, pend_wk, med_st, can_med, 16, 15, 240)
 								if ow0:
 									pref_t = ow0
@@ -8922,6 +8955,8 @@ def mz_wait_md(goal, per, cost, g0):
 					if mz_endh(lim, cost):
 						MAZE_CURRENT_TILE = cur
 						return 2
+					if measure() and mz16_su(-1, c, t, fast_p):
+						med_st = 1
 				if not has_crp:
 					if c in paths:
 						p0, crp, l0, _f = paths[c]
@@ -9071,6 +9106,8 @@ def mz_wait_md(goal, per, cost, g0):
 								if _gs_got:
 									g_now += per * _gs_got
 									last = -1
+									if mz16_su(99, c, t, fast_p):
+										med_st = 1
 								if _gs_pt:
 									pref_t = _gs_pt
 									continue
@@ -9096,16 +9133,17 @@ def mz_wait_md(goal, per, cost, g0):
 								pref_t = pr
 								continue
 						if med_st:
-							if med_st < 2:
-								if g_now >= g20:
-									med_st = 0
 							if med_st == 1:
-								m1_r = e_3_c1g(own, paths, home, 10, t, None)
-								if m1_r:
-									if m1_r[0] == False:
-										pref_t = m1_r[1]
-										continue
-									med_cands, med_best_s, med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_par, med_best_v, med_st = m1_r
+								mz16_su(5, 0, None, fast_p)
+								if g_now < g20 and len(own) >= 4 and med_cnt < 12:
+									m1_r = e_3_c1g(own, paths, home, 10, t, None)
+									if m1_r:
+										if m1_r[0] == False:
+											pref_t = m1_r[1]
+											continue
+										med_cands, med_best_s, med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_par, med_best_v, med_st = m1_r
+									else:
+										med_st = 0
 								else:
 									med_st = 0
 							if med_st == 2:
@@ -9209,12 +9247,8 @@ def mz_wait_md(goal, per, cost, g0):
 									if c in MAZE_OPEN_NEIGHBORS:
 										adopt = c
 			else:
-				do_lost = False
-				in_sec = False
-				if sx0 <= tx <= sx1:
-					if sy0 <= ty <= sy1:
-						in_sec = True
-						do_lost = True
+				in_sec = c in sec
+				do_lost = in_sec
 				if not do_lost:
 					if seen >= up_35:
 						if c + 16 in known:
@@ -9305,6 +9339,8 @@ def mz_wait_md(goal, per, cost, g0):
 					if mz_endh(lim, cost):
 						MAZE_CURRENT_TILE = cur
 						return 2
+					if measure() and mz16_su(-1, c, t, fast_p):
+						med_st = 1
 				x, wk, brk, ow2 = mz_wh_prb(c, frp, nt, own_s, prb, tm, 16, 15, 240)
 				if ow2:
 					pref_t = ow2
@@ -9322,6 +9358,8 @@ def mz_wait_md(goal, per, cost, g0):
 						if rok:
 							g_now += per
 							last = -1
+							if mz16_su(99, cur, t, fast_p):
+								med_st = 1
 							rnt = measure()
 							if rnt in own_t:
 								pref_t = rnt
