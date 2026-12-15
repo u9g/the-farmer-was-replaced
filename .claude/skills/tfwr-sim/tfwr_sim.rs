@@ -33085,12 +33085,12 @@ mod fast_exec {
             return FUNCTION_LIST[(v & 0xff) as usize].0.to_string();
         }
         if im == IMM_FUNC {
-            return prog.funcs[(v & 0xffff_ffff) as usize].name.to_string();
+            return prog.func_name((v & 0xffff_ffff) as usize).to_string();
         }
         if (v & TAG_MASK) == TAG_OTHER {
             match &as_other(v).kind {
                 FOtherKind::BoundMethod { bidx, .. } => return FUNCTION_LIST[*bidx as usize].0.to_string(),
-                FOtherKind::Closure { fid, .. } => return prog.funcs[*fid as usize].name.to_string(),
+                FOtherKind::Closure { fid, .. } => return prog.func_name(*fid as usize).to_string(),
                 _ => {}
             }
         }
@@ -36015,8 +36015,74 @@ mod fast_exec {
         fn index(&self, i: usize) -> &str { self.get(i) }
     }
 
+    #[cfg(target_os = "linux")]
+    pub struct MmapBuf {
+        pub ptr: *const u8,
+        pub len: usize,
+    }
+    #[cfg(target_os = "linux")]
+    unsafe impl Send for MmapBuf {}
+    #[cfg(target_os = "linux")]
+    unsafe impl Sync for MmapBuf {}
+    #[cfg(target_os = "linux")]
+    impl Drop for MmapBuf {
+        fn drop(&mut self) {
+            extern "C" {
+                fn munmap(addr: *mut u8, len: usize) -> i32;
+            }
+            if !self.ptr.is_null() && self.len > 0 {
+                unsafe { munmap(self.ptr as *mut u8, self.len); }
+            }
+        }
+    }
+
+    enum ArenaBacking<T> {
+        Owned(Box<[T]>),
+        #[cfg(target_os = "linux")]
+        Mmap(std::sync::Arc<MmapBuf>),
+    }
+
+    /// Zero-overhead slice container backed either by an owned `Box<[T]>` (cold compile / non-Linux)
+    /// or directly by a demand-paged `mmap` `.fprog` cache file (zero copy, zero heap alloc).
+    pub struct ArenaSlice<T> {
+        ptr: *const T,
+        len: usize,
+        _backing: ArenaBacking<T>,
+    }
+    unsafe impl<T: Send + Sync> Send for ArenaSlice<T> {}
+    unsafe impl<T: Send + Sync> Sync for ArenaSlice<T> {}
+    impl<T> ArenaSlice<T> {
+        #[inline]
+        pub fn from_vec(v: Vec<T>) -> Self {
+            let b = v.into_boxed_slice();
+            let ptr = if b.is_empty() { std::ptr::NonNull::<T>::dangling().as_ptr() } else { b.as_ptr() };
+            let len = b.len();
+            ArenaSlice { ptr, len, _backing: ArenaBacking::Owned(b) }
+        }
+        #[cfg(target_os = "linux")]
+        #[inline]
+        pub unsafe fn from_mmap(buf: std::sync::Arc<MmapBuf>, byte_off: usize, len: usize) -> Self {
+            let ptr = if len == 0 {
+                std::ptr::NonNull::<T>::dangling().as_ptr()
+            } else {
+                buf.ptr.add(byte_off) as *const T
+            };
+            ArenaSlice { ptr, len, _backing: ArenaBacking::Mmap(buf) }
+        }
+        #[inline(always)]
+        pub fn as_slice(&self) -> &[T] {
+            unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+        }
+    }
+    impl<T> std::ops::Deref for ArenaSlice<T> {
+        type Target = [T];
+        #[inline(always)]
+        fn deref(&self) -> &[T] {
+            self.as_slice()
+        }
+    }
+
     pub struct FFunc {
-        pub name: Box<str>,
         pub def_line: u32,
         pub inst_base: u32,
         pub inst_len: u32,
@@ -36055,8 +36121,9 @@ mod fast_exec {
         /// scheduler keeps the clock where the reference has it between passes (see execute_one_chunk_impl0)
         pub uses_quick_print: bool,
         pub funcs: Vec<FFunc>,
-        pub insts_arena: Vec<FInst>,
-        pub line_arena: Vec<(u32, u32)>,
+        pub func_names: StrList,
+        pub insts_arena: ArenaSlice<FInst>,
+        pub line_arena: ArenaSlice<(u32, u32)>,
         pub global_names: StrList,
         pub n_ro_globals: usize,          // 0..n_ro_globals = RO (shared across all drones), n_ro_globals..ng = RW
         pub name_gid: u32,                // remapped gid of __name__
@@ -36079,6 +36146,10 @@ mod fast_exec {
         pub jit: std::sync::OnceLock<Option<jit::JitModule>>,
     }
     impl FProgram {
+        #[inline(always)]
+        pub fn func_name(&self, fid: usize) -> &str {
+            self.func_names.get(fid)
+        }
         #[inline(always)]
         pub fn func_insts(&self, f: &FFunc) -> &[FInst] {
             let b = f.inst_base as usize;
@@ -38573,8 +38644,9 @@ mod fast_exec {
         use super::*;
         use std::sync::atomic::{AtomicU64, Ordering};
 
-        const MAGIC: &[u8; 8] = b"TFWRFP10";
-        const HEADER_LEN: usize = 48; // MAGIC(8) + key(16) + sizeof_finst(4) + alignof_finst(4) + payload_chk(16)
+        const MAGIC: &[u8; 8] = b"TFWRFP11";
+        // MAGIC(8) + key(16) + sizeof_finst(4) + alignof_finst(4) + meta_end(4) + insts_off(4) + insts_len(4) + lines_off(4) + lines_len(4) + reserved(4) + meta_chk(16)
+        const HEADER_LEN: usize = 72;
         const _: () = assert!(std::mem::size_of::<(u32, u32)>() == 8);
         static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -38681,26 +38753,33 @@ mod fast_exec {
                 self.u32(v.len() as u32);
                 self.0.extend_from_slice(v);
             }
-            fn line_table(&mut self, v: &[(u32, u32)]) {
-                self.u32(v.len() as u32);
-                #[cfg(target_endian = "little")]
-                unsafe {
-                    let bytes = std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 8);
-                    self.0.extend_from_slice(bytes);
+            fn pad_to(&mut self, align: usize) {
+                let rem = self.0.len() % align;
+                if rem != 0 {
+                    self.0.resize(self.0.len() + (align - rem), 0);
                 }
-                #[cfg(not(target_endian = "little"))]
-                for &(a, b) in v { self.u32(a); self.u32(b); }
             }
-            fn inst_vec(&mut self, v: &[FInst]) {
-                self.u32(v.len() as u32);
-                let sz = std::mem::size_of::<FInst>();
-                let nbytes = v.len() * sz;
+            fn raw_insts(&mut self, v: &[FInst]) {
+                let nbytes = v.len() * std::mem::size_of::<FInst>();
+                if nbytes == 0 {
+                    return;
+                }
                 let base = self.0.len();
                 self.0.resize(base + nbytes, 0);
-                // Write each FInst into zeroed backing bytes (same binary + SOURCE_KEY + 128-bit checksum).
                 unsafe {
                     std::ptr::copy_nonoverlapping(v.as_ptr() as *const u8, self.0.as_mut_ptr().add(base), nbytes);
                 }
+            }
+            fn raw_lines(&mut self, v: &[(u32, u32)]) {
+                #[cfg(target_endian = "little")]
+                unsafe {
+                    if !v.is_empty() {
+                        let bytes = std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 8);
+                        self.0.extend_from_slice(bytes);
+                    }
+                }
+                #[cfg(not(target_endian = "little"))]
+                for &(a, b) in v { self.u32(a); self.u32(b); }
             }
         }
 
@@ -38802,33 +38881,6 @@ mod fast_exec {
             fn u8_vec(&mut self) -> Option<Vec<u8>> {
                 let n = self.u32()? as usize;
                 Some(self.take(n)?.to_vec())
-            }
-            fn line_table(&mut self) -> Option<Vec<(u32, u32)>> {
-                let n = self.u32()? as usize;
-                let bytes = self.take(n.checked_mul(8)?)?;
-                let mut v = Vec::with_capacity(n);
-                #[cfg(target_endian = "little")]
-                unsafe {
-                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), v.as_mut_ptr() as *mut u8, n * 8);
-                    v.set_len(n);
-                }
-                #[cfg(not(target_endian = "little"))]
-                for c in bytes.chunks_exact(8) {
-                    v.push((u32::from_le_bytes([c[0], c[1], c[2], c[3]]), u32::from_le_bytes([c[4], c[5], c[6], c[7]])));
-                }
-                Some(v)
-            }
-            fn inst_vec(&mut self) -> Option<Vec<FInst>> {
-                let n = self.u32()? as usize;
-                let sz = std::mem::size_of::<FInst>();
-                let nbytes = n.checked_mul(sz)?;
-                let bytes = self.take(nbytes)?;
-                let mut v = Vec::with_capacity(n);
-                unsafe {
-                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), v.as_mut_ptr() as *mut u8, nbytes);
-                    v.set_len(n);
-                }
-                Some(v)
             }
         }
 
@@ -38951,14 +39003,25 @@ mod fast_exec {
             })
         }
 
+        #[inline]
+        fn meta_checksum(header_meta: &[u8], meta_body: &[u8]) -> run_cache::Key {
+            let mut h = run_cache::H::new();
+            h.bytes(header_meta);
+            h.bytes(meta_body);
+            h.done()
+        }
+
         fn serialize(key: run_cache::Key, p: &FProgram) -> Vec<u8> {
-            let mut w = W(Vec::with_capacity(262144));
+            let mut w = W(Vec::with_capacity(
+                HEADER_LEN + 65536 + p.insts_arena.len() * std::mem::size_of::<FInst>() + p.line_arena.len() * 8,
+            ));
             w.0.extend_from_slice(MAGIC);
             w.u64(key.0);
             w.u64(key.1);
             w.u32(std::mem::size_of::<FInst>() as u32);
             w.u32(std::mem::align_of::<FInst>() as u32);
-            // Placeholder for 128-bit payload checksum (filled at end)
+            // Placeholders for meta_end, insts_off, insts_len, lines_off, lines_len, reserved (24B) + meta_chk (16B)
+            for _ in 0..6 { w.u32(0); }
             w.u64(0);
             w.u64(0);
             debug_assert_eq!(w.0.len(), HEADER_LEN);
@@ -38977,11 +39040,9 @@ mod fast_exec {
             w.str_list(&p.const_strs);
             w.str_list(&p.attr_strs);
             w.str_list(&p.local_names_arena);
-            w.inst_vec(&p.insts_arena);
-            w.line_table(&p.line_arena);
+            w.str_list(&p.func_names);
             w.u32(p.funcs.len() as u32);
             for f in &p.funcs {
-                w.str(&f.name);
                 w.u32(f.def_line);
                 w.u16(f.num_params);
                 w.u16(f.num_defaults);
@@ -39048,24 +39109,62 @@ mod fast_exec {
                 w.u32(f.line_base);
                 w.u32(f.line_len);
             }
-            let chk = run_cache::hash_bytes(&w.0[HEADER_LEN..]);
-            w.0[32..40].copy_from_slice(&chk.0.to_le_bytes());
-            w.0[40..48].copy_from_slice(&chk.1.to_le_bytes());
+            let meta_end = w.0.len();
+            let inst_align = std::mem::align_of::<FInst>().max(8);
+            w.pad_to(inst_align);
+            let insts_off = w.0.len();
+            w.raw_insts(&p.insts_arena);
+            w.pad_to(8);
+            let lines_off = w.0.len();
+            w.raw_lines(&p.line_arena);
+            w.0[32..36].copy_from_slice(&(meta_end as u32).to_le_bytes());
+            w.0[36..40].copy_from_slice(&(insts_off as u32).to_le_bytes());
+            w.0[40..44].copy_from_slice(&(p.insts_arena.len() as u32).to_le_bytes());
+            w.0[44..48].copy_from_slice(&(lines_off as u32).to_le_bytes());
+            w.0[48..52].copy_from_slice(&(p.line_arena.len() as u32).to_le_bytes());
+            w.0[52..56].copy_from_slice(&0u32.to_le_bytes());
+            let chk = meta_checksum(&w.0[32..56], &w.0[HEADER_LEN..meta_end]);
+            w.0[56..64].copy_from_slice(&chk.0.to_le_bytes());
+            w.0[64..72].copy_from_slice(&chk.1.to_le_bytes());
             w.0
         }
 
-        fn deserialize(key: run_cache::Key, data: &[u8]) -> Option<FProgram> {
+        fn deserialize(
+            key: run_cache::Key,
+            data: &[u8],
+            #[cfg(target_os = "linux")]
+            mmap_buf: Option<std::sync::Arc<MmapBuf>>,
+        ) -> Option<FProgram> {
             if data.len() < HEADER_LEN { return None; }
-            let mut r = R { b: data, p: 0 };
-            if r.take(8)? != MAGIC { return None; }
-            if r.u64()? != key.0 || r.u64()? != key.1 { return None; }
-            if r.u32()? != std::mem::size_of::<FInst>() as u32 { return None; }
-            if r.u32()? != std::mem::align_of::<FInst>() as u32 { return None; }
-            let chk0 = r.u64()?;
-            let chk1 = r.u64()?;
-            if run_cache::hash_bytes(&data[HEADER_LEN..]) != run_cache::Key(chk0, chk1) {
+            let mut rh = R { b: data, p: 0 };
+            if rh.take(8)? != MAGIC { return None; }
+            if rh.u64()? != key.0 || rh.u64()? != key.1 { return None; }
+            let sz_finst = std::mem::size_of::<FInst>();
+            let al_finst = std::mem::align_of::<FInst>();
+            if rh.u32()? as usize != sz_finst { return None; }
+            if rh.u32()? as usize != al_finst { return None; }
+            let meta_end = rh.u32()? as usize;
+            let insts_off = rh.u32()? as usize;
+            let insts_len = rh.u32()? as usize;
+            let lines_off = rh.u32()? as usize;
+            let lines_len = rh.u32()? as usize;
+            if rh.u32()? != 0 { return None; }
+            let chk0 = rh.u64()?;
+            let chk1 = rh.u64()?;
+            if meta_end < HEADER_LEN || meta_end > data.len() { return None; }
+            if insts_off < meta_end || (insts_off % al_finst) != 0 { return None; }
+            let insts_bytes = insts_len.checked_mul(sz_finst)?;
+            let insts_end = insts_off.checked_add(insts_bytes)?;
+            if insts_end > data.len() { return None; }
+            if lines_off < insts_end || (lines_off % 8) != 0 { return None; }
+            let lines_bytes = lines_len.checked_mul(8)?;
+            let lines_end = lines_off.checked_add(lines_bytes)?;
+            if lines_end != data.len() { return None; }
+            // Checksum ONLY the compact metadata (~40KB): leaves ~1MB of insts_arena + line_arena demand-paged!
+            if meta_checksum(&data[32..56], &data[HEADER_LEN..meta_end]) != run_cache::Key(chk0, chk1) {
                 return None;
             }
+            let mut r = R { b: &data[..meta_end], p: HEADER_LEN };
             let file_name = r.str_trusted()?;
             let tree_node_count = r.u64()? as usize;
             let uses_quick_print = r.bool()?;
@@ -39081,12 +39180,11 @@ mod fast_exec {
             let const_strs = r.str_list()?;
             let attr_strs = r.str_list()?;
             let local_names_arena = r.str_list()?;
-            let insts_arena = r.inst_vec()?;
-            let line_arena = r.line_table()?;
+            let func_names = r.str_list()?;
             let nfuncs = r.u32()? as usize;
+            if func_names.len() != nfuncs { return None; }
             let mut funcs = Vec::with_capacity(nfuncs);
             for _ in 0..nfuncs {
-                let name = r.str_trusted()?;
                 let def_line = r.u32()?;
                 let num_params = r.u16()?;
                 let num_defaults = r.u16()?;
@@ -39167,13 +39265,12 @@ mod fast_exec {
                 let inst_len = r.u32()?;
                 let line_base = r.u32()?;
                 let line_len = r.u32()?;
-                if (inst_base as usize).checked_add(inst_len as usize).map_or(true, |e| e > insts_arena.len())
-                    || (line_base as usize).checked_add(line_len as usize).map_or(true, |e| e > line_arena.len())
+                if (inst_base as usize).checked_add(inst_len as usize).map_or(true, |e| e > insts_len)
+                    || (line_base as usize).checked_add(line_len as usize).map_or(true, |e| e > lines_len)
                 {
                     return None;
                 }
                 funcs.push(FFunc {
-                    name,
                     def_line,
                     inst_base,
                     inst_len,
@@ -39201,14 +39298,63 @@ mod fast_exec {
                     pure_sync_kind,
                 });
             }
-            if r.p != data.len() {
+            if r.p != meta_end {
                 return None;
             }
+            #[cfg(target_os = "linux")]
+            let (insts_arena, line_arena) = if let Some(mb) = mmap_buf {
+                unsafe {
+                    (
+                        ArenaSlice::from_mmap(std::sync::Arc::clone(&mb), insts_off, insts_len),
+                        ArenaSlice::from_mmap(mb, lines_off, lines_len),
+                    )
+                }
+            } else {
+                let mut iv = Vec::with_capacity(insts_len);
+                unsafe {
+                    if insts_bytes > 0 {
+                        std::ptr::copy_nonoverlapping(data.as_ptr().add(insts_off), iv.as_mut_ptr() as *mut u8, insts_bytes);
+                        iv.set_len(insts_len);
+                    }
+                }
+                let mut lv = Vec::with_capacity(lines_len);
+                unsafe {
+                    if lines_bytes > 0 {
+                        std::ptr::copy_nonoverlapping(data.as_ptr().add(lines_off), lv.as_mut_ptr() as *mut u8, lines_bytes);
+                        lv.set_len(lines_len);
+                    }
+                }
+                (ArenaSlice::from_vec(iv), ArenaSlice::from_vec(lv))
+            };
+            #[cfg(not(target_os = "linux"))]
+            let (insts_arena, line_arena) = {
+                let mut iv = Vec::with_capacity(insts_len);
+                unsafe {
+                    if insts_bytes > 0 {
+                        std::ptr::copy_nonoverlapping(data.as_ptr().add(insts_off), iv.as_mut_ptr() as *mut u8, insts_bytes);
+                        iv.set_len(insts_len);
+                    }
+                }
+                let mut lv = Vec::with_capacity(lines_len);
+                #[cfg(target_endian = "little")]
+                unsafe {
+                    if lines_bytes > 0 {
+                        std::ptr::copy_nonoverlapping(data.as_ptr().add(lines_off), lv.as_mut_ptr() as *mut u8, lines_bytes);
+                        lv.set_len(lines_len);
+                    }
+                }
+                #[cfg(not(target_endian = "little"))]
+                for c in data[lines_off..lines_end].chunks_exact(8) {
+                    lv.push((u32::from_le_bytes([c[0], c[1], c[2], c[3]]), u32::from_le_bytes([c[4], c[5], c[6], c[7]])));
+                }
+                (ArenaSlice::from_vec(iv), ArenaSlice::from_vec(lv))
+            };
             Some(FProgram {
                 file_name,
                 tree_node_count,
                 uses_quick_print,
                 funcs,
+                func_names,
                 insts_arena,
                 line_arena,
                 global_names,
@@ -39239,7 +39385,6 @@ mod fast_exec {
             use std::os::unix::io::AsRawFd;
             extern "C" {
                 fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
-                fn munmap(addr: *mut u8, len: usize) -> i32;
             }
             let dir = cache_dir()?;
             let key = make_key(name, code_hash);
@@ -39251,13 +39396,12 @@ mod fast_exec {
             unsafe {
                 // PROT_READ (1), MAP_PRIVATE (2)
                 let ptr = mmap(std::ptr::null_mut(), len, 1, 2, f.as_raw_fd(), 0);
-                if ptr as isize == -1 {
+                if ptr as isize == -1 || ptr.is_null() {
                     return None;
                 }
-                let slice = std::slice::from_raw_parts(ptr, len);
-                let res = deserialize(key, slice).map(std::sync::Arc::new);
-                munmap(ptr, len);
-                res
+                let mb = std::sync::Arc::new(MmapBuf { ptr: ptr as *const u8, len });
+                let slice = std::slice::from_raw_parts(mb.ptr, mb.len);
+                deserialize(key, slice, Some(std::sync::Arc::clone(&mb))).map(std::sync::Arc::new)
             }
         }
         #[cfg(not(target_os = "linux"))]
@@ -39451,15 +39595,21 @@ mod fast_exec {
         let mut line_arena: Vec<(u32, u32)> = Vec::with_capacity(nfuncs * 16);
         let mut local_names_buf = String::new();
         let mut local_names_ends: Vec<u32> = Vec::new();
+        let mut func_names_buf = String::with_capacity(nfuncs * 16);
+        let mut func_names_ends: Vec<u32> = Vec::with_capacity(nfuncs);
         for fid in 0..nfuncs as u32 {
             let fnode = pb.metas[fid as usize].node;
             let def_line = file.line_of(fnode.word_start()) as u32;
-            let (name, num_params, num_defaults) = if fid == 0 {
-                (Box::from("<main>"), 0u16, 0u16)
+            let (num_params, num_defaults) = if fid == 0 {
+                func_names_buf.push_str("<main>");
+                func_names_ends.push(func_names_buf.len() as u32);
+                (0u16, 0u16)
             } else {
                 match fnode.kind() {
                     NK::Function { params, name, .. } => {
-                        (Box::from(name.as_ref()), params.len() as u16, (fnode.num_slots() - 1) as u16)
+                        func_names_buf.push_str(name.as_ref());
+                        func_names_ends.push(func_names_buf.len() as u32);
+                        (params.len() as u16, (fnode.num_slots() - 1) as u16)
                     }
                     _ => return None,
                 }
@@ -39507,7 +39657,6 @@ mod fast_exec {
             let line_len = fc.line_table.len() as u32;
             line_arena.extend_from_slice(&fc.line_table);
             funcs.push(FFunc {
-                name,
                 def_line,
                 inst_base,
                 inst_len,
@@ -39920,13 +40069,15 @@ mod fast_exec {
         let const_strs_list = StrList::from_iter(pb.const_strs.iter().map(|s| s.as_ref()));
         let attr_strs_list = StrList::from_iter(pb.attr_strs.iter().map(|s| s.as_ref()));
         let local_names_arena = StrList { buf: local_names_buf.into_boxed_str(), ends: local_names_ends };
+        let func_names = StrList { buf: func_names_buf.into_boxed_str(), ends: func_names_ends };
         Some(std::sync::Arc::new(FProgram {
             file_name: Box::from(file.name.as_str()),
             tree_node_count: pb.node_count,
             uses_quick_print: pb.uses_quick_print,
             funcs,
-            insts_arena,
-            line_arena,
+            func_names,
+            insts_arena: ArenaSlice::from_vec(insts_arena),
+            line_arena: ArenaSlice::from_vec(line_arena),
             global_names: global_names_list,
             n_ro_globals,
             name_gid,
@@ -42699,21 +42850,21 @@ mod fast_exec {
         std::sync::OnceLock::new();
     fn pure_stat_hit(prog: &FProgram, fid: u32, ops: u64) {
         if let Ok(mut g) = GLOBAL_PURE_STATS.get_or_init(|| std::sync::Mutex::new(FxMap::default())).lock() {
-            let e = g.entry(fid).or_insert_with(|| (prog.funcs[fid as usize].name.clone(), 0, 0, 0, 0, 0));
+            let e = g.entry(fid).or_insert_with(|| (Box::from(prog.func_name(fid as usize)), 0, 0, 0, 0, 0));
             e.1 += 1;
             e.2 += ops;
         }
     }
     fn pure_stat_rec(prog: &FProgram, fid: u32, ops: u64) {
         if let Ok(mut g) = GLOBAL_PURE_STATS.get_or_init(|| std::sync::Mutex::new(FxMap::default())).lock() {
-            let e = g.entry(fid).or_insert_with(|| (prog.funcs[fid as usize].name.clone(), 0, 0, 0, 0, 0));
+            let e = g.entry(fid).or_insert_with(|| (Box::from(prog.func_name(fid as usize)), 0, 0, 0, 0, 0));
             e.3 += 1;
             e.4 += ops;
         }
     }
     fn pure_stat_abort(prog: &FProgram, fid: u32) {
         if let Ok(mut g) = GLOBAL_PURE_STATS.get_or_init(|| std::sync::Mutex::new(FxMap::default())).lock() {
-            let e = g.entry(fid).or_insert_with(|| (prog.funcs[fid as usize].name.clone(), 0, 0, 0, 0, 0));
+            let e = g.entry(fid).or_insert_with(|| (Box::from(prog.func_name(fid as usize)), 0, 0, 0, 0, 0));
             e.5 += 1;
         }
     }
@@ -48218,7 +48369,7 @@ mod fast_exec {
             let tup = new_tuple_inc(args);
             let s = val_nice_el(prog, tup, &drone.cow_ctx);
             val_dec(tup);
-            return Err(err("error_wrong_number_args", &[f.name.to_string(), nparams.to_string(), s]));
+            return Err(err("error_wrong_number_args", &[prog.func_name(fid as usize).to_string(), nparams.to_string(), s]));
         }
         if drone.pass_rec {
             drone.cell_cur.bad = true;
@@ -60483,6 +60634,7 @@ mod fast_exec {
                     }
                 }
                 let func = &prog.funcs[fid as usize];
+                let func_name = prog.func_name(fid as usize);
                 let finsts = prog.func_insts(func);
                 let n = finsts.len();
                 let mut sg = ScratchGuard(COMPILE_SCRATCH.with(|c| std::mem::take(&mut *c.borrow_mut())));
@@ -60490,7 +60642,7 @@ mod fast_exec {
                 let mut a = std::mem::replace(&mut sc.a, Asm::new_empty());
                 a.reset_with_stubs(LABEL_HOT_TAG, &self.stub_labels, (n * 48).max(256));
                 let pm2 = perf_map_mode() == 2;
-                a.pmark(|| if pm2 { format!("F{}:prologue", func.name) } else { format!("F{}", func.name) });
+                a.pmark(|| if pm2 { format!("F{}:prologue", func_name) } else { format!("F{}", func_name) });
                 let has_sse41 = self.has_sse41;
                 let off_cur = self.off_cur;
                 let off_stop = self.off_stop;
@@ -60997,7 +61149,7 @@ mod fast_exec {
                         a.bind(pc_labels[ipc]);
                         pc_offs[ipc] = a.pos() as u32;
                     }
-                    if pm2 { a.pmark(|| format!("F{}:{}:{}:L{}", func.name, ipc, finst_kind_name(&inst), prog.line_at(fid, ipc as u32))); }
+                    if pm2 { a.pmark(|| format!("F{}:{}:{}:L{}", func_name, ipc, finst_kind_name(&inst), prog.line_at(fid, ipc as u32))); }
                     let next_pc = ipc + 1;
                     let cur_num = if use64 { Bits320([in_num64[entry_pc].0, 0, 0, 0, 0]) } else { in_num320[entry_pc] };
                     cur_nh = if use64 { Bits320([in_nh64[entry_pc].0, 0, 0, 0, 0]) } else { in_nh320[entry_pc] };
@@ -63309,9 +63461,9 @@ mod fast_exec {
                     &a.labels,
                     (all_cold_charge.len() * 32 + all_cold_slow.len() * 16 + all_cold_pc_slow.len() * 16 + all_cold_ret.len() * 16 + all_cold_lc_exit.len() * 32).max(64),
                 );
-                cold.pmark(|| format!("F{}:cold", func.name));
+                cold.pmark(|| format!("F{}:cold", func_name));
                 for &(c_lbl, r_lbl, dest_lbl, dest_pc) in all_cold_charge.iter() {
-                    if pm2 { cold.pmark(|| format!("F{}:cold_charge:{}", func.name, dest_pc)); }
+                    if pm2 { cold.pmark(|| format!("F{}:cold_charge:{}", func_name, dest_pc)); }
                     cold.bind(c_lbl);
                     a.labels[c_lbl] = cold.labels[c_lbl];
                     if r_lbl == usize::MAX {
@@ -63328,7 +63480,7 @@ mod fast_exec {
                     }
                 }
                 for &(s_lbl, ipc) in all_cold_slow.iter() {
-                    if pm2 { cold.pmark(|| format!("F{}:cold_slow:{}", func.name, ipc)); }
+                    if pm2 { cold.pmark(|| format!("F{}:cold_slow:{}", func_name, ipc)); }
                     cold.bind(s_lbl);
                     a.labels[s_lbl] = cold.labels[s_lbl];
                     if fused_cold_slow[ipc as usize] && s_lbl == pc_labels[ipc as usize] {
@@ -63338,7 +63490,7 @@ mod fast_exec {
                     cold.jmp(lbl_slow_dispatch);
                 }
                 for &(p_lbl, pc_u32) in all_cold_pc_slow.iter() {
-                    if pm2 { cold.pmark(|| format!("F{}:cold_pc_slow:{}", func.name, pc_u32)); }
+                    if pm2 { cold.pmark(|| format!("F{}:cold_pc_slow:{}", func_name, pc_u32)); }
                     cold.bind(p_lbl);
                     a.labels[p_lbl] = cold.labels[p_lbl];
                     pc_offs[pc_u32 as usize] = (cold.pos() as u32) | 0x8000_0000;
@@ -63346,7 +63498,7 @@ mod fast_exec {
                     cold.jmp(lbl_slow_dispatch);
                 }
                 for &(lbl_false, else_pc) in all_cold_lc_exit.iter() {
-                    if pm2 { cold.pmark(|| format!("F{}:cold_lc_exit:{}", func.name, else_pc)); }
+                    if pm2 { cold.pmark(|| format!("F{}:cold_lc_exit:{}", func_name, else_pc)); }
                     cold.bind(lbl_false);
                     a.labels[lbl_false] = cold.labels[lbl_false];
                     cold.add_ri(RBX, 1);
@@ -63360,7 +63512,7 @@ mod fast_exec {
                     cold.jmp(lbl_yield_direct);
                 }
                 for &(r_lbl, src_or_neg1, next_pc) in all_cold_ret.iter() {
-                    if pm2 { cold.pmark(|| format!("F{}:cold_ret:{}", func.name, next_pc)); }
+                    if pm2 { cold.pmark(|| format!("F{}:cold_ret:{}", func_name, next_pc)); }
                     cold.bind(r_lbl);
                     a.labels[r_lbl] = cold.labels[r_lbl];
                     cold.mov32_ri(RSI, src_or_neg1);
@@ -63368,7 +63520,7 @@ mod fast_exec {
                     cold.jmp(lbl_return_stub);
                 }
                 for &(lbl_nn, lbl_chg, slow, dst, ra, rb) in all_cold_add_nn.iter() {
-                    if pm2 { cold.pmark(|| format!("F{}:cold_add_nn", func.name)); }
+                    if pm2 { cold.pmark(|| format!("F{}:cold_add_nn", func_name)); }
                     cold.bind(lbl_nn);
                     a.labels[lbl_nn] = cold.labels[lbl_nn];
                     cold.mov_rr(RDI, R15);
@@ -63382,7 +63534,7 @@ mod fast_exec {
                     cold.jmp(lbl_chg);
                 }
                 for &(lbl, ipc, r, else_pc, items_spin, slow_c) in all_cold_cond_jump.iter() {
-                    if pm2 { cold.pmark(|| format!("F{}:cold_cond_jump:{}", func.name, ipc)); }
+                    if pm2 { cold.pmark(|| format!("F{}:cold_cond_jump:{}", func_name, ipc)); }
                     cold.bind(lbl);
                     a.labels[lbl] = cold.labels[lbl];
                     pc_offs[ipc] = (cold.pos() as u32) | 0x8000_0000;
@@ -63414,7 +63566,7 @@ mod fast_exec {
                     }
                 }
                 for &(lbl_ge, slow, ipc, ra, rb, dst_tmp, cop, a_num, b_num, dst_nh) in all_cold_ge_tgt.iter() {
-                    if pm2 { cold.pmark(|| format!("F{}:cold_ge_tgt:{}", func.name, ipc)); }
+                    if pm2 { cold.pmark(|| format!("F{}:cold_ge_tgt:{}", func_name, ipc)); }
                     cold.bind(lbl_ge);
                     a.labels[lbl_ge] = cold.labels[lbl_ge];
                     if a_num && b_num {
@@ -63462,7 +63614,7 @@ mod fast_exec {
                     cold.jmp(lbl_yield_direct);
                 }
                 for &(lbl_ge, next_pc_i, dst_tmp, dst_nh) in all_cold_ge_tgt_in.iter() {
-                    if pm2 { cold.pmark(|| format!("F{}:cold_ge_tgt_in", func.name)); }
+                    if pm2 { cold.pmark(|| format!("F{}:cold_ge_tgt_in", func_name)); }
                     cold.bind(lbl_ge);
                     a.labels[lbl_ge] = cold.labels[lbl_ge];
                     cold.mov_rr(RBX, RDX); // op += steps
@@ -63480,7 +63632,7 @@ mod fast_exec {
                     cold.jmp(pc_labels[next_pc_i]);
                 }
                 for &(lbl_unfused, slow, lbl_ge, ipc, ra, rb, cop, else_pc) in all_cold_fused_in.iter() {
-                    if pm2 { cold.pmark(|| format!("F{}:cold_fused_in:{}", func.name, ipc)); }
+                    if pm2 { cold.pmark(|| format!("F{}:cold_fused_in:{}", func_name, ipc)); }
                     cold.bind(lbl_unfused);
                     a.labels[lbl_unfused] = cold.labels[lbl_unfused];
                     cold.mov_rm(RSI, R13, (ra as i32) * 8);
@@ -63526,7 +63678,7 @@ mod fast_exec {
                     cold.jmp(lbl_yield_direct);
                 }
                 for &(lbl, slow, ipc, dst, rt, ri, ri_num, dst_nh) in all_cold_fused_getidx.iter() {
-                    if pm2 { cold.pmark(|| format!("F{}:cold_fused_getidx:{}", func.name, ipc)); }
+                    if pm2 { cold.pmark(|| format!("F{}:cold_fused_getidx:{}", func_name, ipc)); }
                     cold.bind(lbl);
                     a.labels[lbl] = cold.labels[lbl];
                     pc_offs[ipc] = (cold.pos() as u32) | 0x8000_0000;
@@ -63554,7 +63706,7 @@ mod fast_exec {
                     cold.jmp(lbl_yield_direct);
                 }
                 for &(lbl, slow, ipc, rt) in all_cold_fused_chk.iter() {
-                    if pm2 { cold.pmark(|| format!("F{}:cold_fused_chk:{}", func.name, ipc)); }
+                    if pm2 { cold.pmark(|| format!("F{}:cold_fused_chk:{}", func_name, ipc)); }
                     cold.bind(lbl);
                     a.labels[lbl] = cold.labels[lbl];
                     pc_offs[ipc] = (cold.pos() as u32) | 0x8000_0000;
@@ -63575,7 +63727,7 @@ mod fast_exec {
                     cold.jmp(pc_labels[ipc + 1]);
                 }
                 for &(lbl, slow, ipc, rt, ri, rr) in all_cold_fused_setidx.iter() {
-                    if pm2 { cold.pmark(|| format!("F{}:cold_fused_setidx:{}", func.name, ipc)); }
+                    if pm2 { cold.pmark(|| format!("F{}:cold_fused_setidx:{}", func_name, ipc)); }
                     cold.bind(lbl);
                     a.labels[lbl] = cold.labels[lbl];
                     pc_offs[ipc] = (cold.pos() as u32) | 0x8000_0000;
@@ -63596,7 +63748,7 @@ mod fast_exec {
                     cold.jmp(lbl_yield_direct);
                 }
                 for &(lbl_ge, slow, ipc, ra, dst_tmp, cop, imm, a_num, dst_nh) in all_cold_ge_tgt_imm.iter() {
-                    if pm2 { cold.pmark(|| format!("F{}:cold_ge_tgt_imm:{}", func.name, ipc)); }
+                    if pm2 { cold.pmark(|| format!("F{}:cold_ge_tgt_imm:{}", func_name, ipc)); }
                     cold.bind(lbl_ge);
                     a.labels[lbl_ge] = cold.labels[lbl_ge];
                     if imm >= QNAN_BASE {
@@ -63642,7 +63794,7 @@ mod fast_exec {
                     cold.jmp(lbl_yield_direct);
                 }
                 for &(lbl_nn, slow, cop, items_spin, imm, dst_t, dst_f) in all_cold_cj_cmp_nn_imm.iter() {
-                    if pm2 { cold.pmark(|| format!("F{}:cold_cj_cmp_nn_imm", func.name)); }
+                    if pm2 { cold.pmark(|| format!("F{}:cold_cj_cmp_nn_imm", func_name)); }
                     cold.bind(lbl_nn);
                     a.labels[lbl_nn] = cold.labels[lbl_nn];
                     if imm == 0 { cold.xor32_rr(RCX, RCX); } else { cold.mov64_ri(RCX, imm); }
@@ -63682,7 +63834,7 @@ mod fast_exec {
                     }
                 }
                 for &(lbl_nn, slow, cop, items_spin, imm, lbl_true, lbl_false) in all_cold_lc_cmp_nn_imm.iter() {
-                    if pm2 { cold.pmark(|| format!("F{}:cold_lc_cmp_nn_imm", func.name)); }
+                    if pm2 { cold.pmark(|| format!("F{}:cold_lc_cmp_nn_imm", func_name)); }
                     cold.bind(lbl_nn);
                     a.labels[lbl_nn] = cold.labels[lbl_nn];
                     if imm == 0 { cold.xor32_rr(RCX, RCX); } else { cold.mov64_ri(RCX, imm); }
@@ -63719,7 +63871,7 @@ mod fast_exec {
                     }
                 }
                 for &(lbl_nn, slow, cop, items_spin, dst_t, dst_f) in all_cold_cj_cmp_nn.iter() {
-                    if pm2 { cold.pmark(|| format!("F{}:cold_cj_cmp_nn", func.name)); }
+                    if pm2 { cold.pmark(|| format!("F{}:cold_cj_cmp_nn", func_name)); }
                     cold.bind(lbl_nn);
                     a.labels[lbl_nn] = cold.labels[lbl_nn];
                     cold.call_lbl(lbl_cmp_non_num_stub);
@@ -63758,7 +63910,7 @@ mod fast_exec {
                     }
                 }
                 for &(lbl_nn, slow, cop, items_spin, lbl_true, lbl_false) in all_cold_lc_cmp_nn.iter() {
-                    if pm2 { cold.pmark(|| format!("F{}:cold_lc_cmp_nn", func.name)); }
+                    if pm2 { cold.pmark(|| format!("F{}:cold_lc_cmp_nn", func_name)); }
                     cold.bind(lbl_nn);
                     a.labels[lbl_nn] = cold.labels[lbl_nn];
                     cold.call_lbl(lbl_cmp_non_num_stub);
@@ -63794,7 +63946,7 @@ mod fast_exec {
                     }
                 }
                 for &(lbl_nn, slow, cop, lbl_store) in all_cold_cmp2_nn.iter() {
-                    if pm2 { cold.pmark(|| format!("F{}:cold_cmp2_nn", func.name)); }
+                    if pm2 { cold.pmark(|| format!("F{}:cold_cmp2_nn", func_name)); }
                     cold.bind(lbl_nn);
                     a.labels[lbl_nn] = cold.labels[lbl_nn];
                     cold.call_lbl(lbl_cmp_non_num_stub);
@@ -63816,7 +63968,7 @@ mod fast_exec {
                     cold.jmp(lbl_store);
                 }
                 for &(lbl_tup, lbl_stub, lbl_exh, lbl_got, lbl_next, lbl_end, slow, dst) in all_cold_for_next.iter() {
-                    if pm2 { cold.pmark(|| format!("F{}:cold_for_next", func.name)); }
+                    if pm2 { cold.pmark(|| format!("F{}:cold_for_next", func_name)); }
                     let lbl_lslice = cold.new_label();
                     let lbl_tslice = cold.new_label();
                     cold.bind(lbl_tup);
@@ -63871,7 +64023,7 @@ mod fast_exec {
                     cold.jmp(lbl_next);
                 }
                 for &(lbl_u2_fail, t_reg, next_u2_lbl) in all_cold_for_next_u2.iter() {
-                    if pm2 { cold.pmark(|| format!("F{}:cold_for_next_u2", func.name)); }
+                    if pm2 { cold.pmark(|| format!("F{}:cold_for_next_u2", func_name)); }
                     cold.bind(lbl_u2_fail);
                     a.labels[lbl_u2_fail] = cold.labels[lbl_u2_fail];
                     cold.mov_rr(RAX, R11);
@@ -63880,7 +64032,7 @@ mod fast_exec {
                     cold.jmp(next_u2_lbl);
                 }
                 for &(lbl_stub, lbl_other, lbl_join, slow, add_cost) in all_cold_getidx.iter() {
-                    if pm2 { cold.pmark(|| format!("F{}:cold_getidx", func.name)); }
+                    if pm2 { cold.pmark(|| format!("F{}:cold_getidx", func_name)); }
                     let lbl_call_done = cold.new_label();
                     cold.bind(lbl_other);
                     a.labels[lbl_other] = cold.labels[lbl_other];
@@ -63898,7 +64050,7 @@ mod fast_exec {
                     cold.jmp(lbl_join);
                 }
                 if !hregs.is_empty() && finsts.iter().any(|i| matches!(i, FInst::Return(_) | FInst::ReturnNone)) {
-                    cold.pmark(|| format!("F{}:ret_dec", func.name));
+                    cold.pmark(|| format!("F{}:ret_dec", func_name));
                     cold.bind(lbl_ret_dec);
                     a.labels[lbl_ret_dec] = cold.labels[lbl_ret_dec];
                     cold.sub_ri(RSP, 8); // RSP = 0 mod 16 for drop_rs
@@ -63913,7 +64065,7 @@ mod fast_exec {
                     cold.ret();
                 }
                 for &(lbl_stub, slow, src, dst_start, count, next_pc) in all_cold_unpack_n.iter() {
-                    if pm2 { cold.pmark(|| format!("F{}:cold_unpack_n", func.name)); }
+                    if pm2 { cold.pmark(|| format!("F{}:cold_unpack_n", func_name)); }
                     cold.bind(lbl_stub);
                     a.labels[lbl_stub] = cold.labels[lbl_stub];
                     cold.mov_rm(RSI, R13, (src as i32) * 8);
@@ -63935,7 +64087,7 @@ mod fast_exec {
                     cold.jmp(lbl_yield_direct);
                 }
                 for &(lbl_neg, lbl_exh, lbl_keep, lbl_end) in all_cold_for_range.iter() {
-                    if pm2 { cold.pmark(|| format!("F{}:cold_for_range", func.name)); }
+                    if pm2 { cold.pmark(|| format!("F{}:cold_for_range", func_name)); }
                     cold.bind(lbl_neg);
                     a.labels[lbl_neg] = cold.labels[lbl_neg];
                     cold.ucomisd(0, 2);
@@ -63946,7 +64098,7 @@ mod fast_exec {
                     cold.jmp(lbl_end);
                 }
                 for &(lbl_list, slow, dst_start, count, next_pc) in all_cold_unpack_list.iter() {
-                    if pm2 { cold.pmark(|| format!("F{}:cold_unpack_list:{}", func.name, next_pc)); }
+                    if pm2 { cold.pmark(|| format!("F{}:cold_unpack_list:{}", func_name, next_pc)); }
                     cold.bind(lbl_list);
                     a.labels[lbl_list] = cold.labels[lbl_list];
                     let lbl_ldir = cold.new_label();
@@ -71026,7 +71178,7 @@ mod fast_exec {
             let mut fns: Vec<String> = Vec::new();
             for f in &d.frames {
                 if f.fid != 0 {
-                    fns.push(fe.prog.funcs[f.fid as usize].name.to_string());
+                    fns.push(fe.prog.func_name(f.fid as usize).to_string());
                 }
             }
             let wait = if d.awaited_drone_id >= 0 { format!(", in wait_for(drone {})", d.awaited_drone_id) } else { String::new() };
