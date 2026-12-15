@@ -259,7 +259,6 @@ EARLY_3X3_COL0_CARROT_COUNT = 0
 EARLY_3X3_COL0_ALL_CARROTS = False
 EARLY_3X3_COL0_WATER_SKIP = False
 EARLY_3X3_CAR5_NEW = True
-EARLY_3X3_REP19 = 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 EARLY_3X3_REP7 = 0, 0, 0, 0, 0, 0, 0
 def e_3_go(target_x, target_y):
 	delta_x = (target_x - get_pos_x()) % 3
@@ -537,6 +536,7 @@ def e_3_c2_c0(lp_q, lp_i, lp_p, lp_fp, lp_rp, home, hx, hy, n, n1, nn_n, own, ow
 	if lp_i > 0:
 		lp_q = lp_q[lp_i:]
 		lp_i = 0
+	fp_lim = (7, 12)[n == 12]
 	lmi = True
 	lqa = lp_q.append
 	for x in lp_q:
@@ -583,7 +583,7 @@ def e_3_c2_c0(lp_q, lp_i, lp_p, lp_fp, lp_rp, home, hx, hy, n, n1, nn_n, own, ow
 				lp_p[y] = py, ry, lpx1, fpx or u_d
 				if do_fr:
 					if y in own:
-						if lpx < (7, 12)[n == 12]:
+						if lpx < fp_lim:
 							lp_fp[(y % n, y // n)] = y, py, ry
 					elif lpx < race:
 						lp_rp[(y % n, y // n)] = py
@@ -703,7 +703,11 @@ def e_3_c1g(own, paths, home, gdiv, cur_t, wk_set):
 	mc2 = []
 	if not paths:
 		return None
-	comp = MAZE_MAP_IS_COMPLETE
+	if not MAZE_MAP_IS_COMPLETE:
+		for v in own:
+			if v not in paths:
+				return None
+	no_d3 = True
 	chk = 3
 	for v in own:
 		chk -= 1
@@ -715,22 +719,20 @@ def e_3_c1g(own, paths, home, gdiv, cur_t, wk_set):
 					return False, loc_t
 			elif loc_t != cur_t:
 				return False, loc_t
-		if not comp:
-			if v not in paths:
-				return None
 		p0, r0, lv, _f = paths[v]
 		med_home_s += lv
-		if lv:
-			dv = len(ad[v])
-			if dv >= 3:
+		dv = len(ad[v])
+		if dv >= 3:
+			if lv:
+				no_d3 = False
 				if lv <= 2:
 					mc_hi.append(v)
 				else:
 					med_cands.append(v)
-			elif not mc_hi:
-				if not med_cands:
-					if dv == 2:
-						mc2.append(v)
+		elif no_d3:
+			if dv == 2:
+				if lv:
+					mc2.append(v)
 	if mc_hi:
 		med_cands = mc_hi + med_cands
 	elif not med_cands:
@@ -739,7 +741,7 @@ def e_3_c1g(own, paths, home, gdiv, cur_t, wk_set):
 		min_g = len(own) // gdiv
 		if min_g < 1:
 			min_g = 1
-		return med_cands, med_home_s - min_g + 1
+		return med_cands, med_home_s - min_g + 1, 0, None, None, 0, 0, 0, None, home, 2
 	return None
 def e_3_c1b20(med_best_v, paths, own_t, t, n, chk_md):
 	wp, wr0, wl0, _f = paths[med_best_v]
@@ -1024,8 +1026,7 @@ def e_3_c0g_w(goal, per, cost, g0):
 									if m1_r[0] == False:
 										pref_t = m1_r[1]
 										continue
-									med_cands, med_best_s = m1_r
-									med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_par, med_best_v, med_st = 0, None, None, 0, 0, 0, None, home, 2
+									med_cands, med_best_s, med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_par, med_best_v, med_st = m1_r
 								else:
 									med_st = 0
 							if med_st == 2:
@@ -1197,25 +1198,6 @@ def e_3_c0g_w(goal, per, cost, g0):
 			cur, med_st, _pt, _rd = _free_slot_20(cur, c, home, prev_cur, adj_k, rdirs, paths, nt, own_t, own_s, prb, tm, 8, 7, 56, 7, d2mv, None, None, pend_wk, med_st, can_med)
 			if _pt:
 				pref_t = _pt
-def e_3_pcw(uda, ea, udb, eb, c, pt, pm):
-	for iter_idx in range(uda):
-		ea, rm, fm, a, x, pa, pb, dd, u8 = ea
-		move(rm)
-		for d0 in pa:
-			if can_move(d0):
-				return mz_ph1d(a, c, pa, pt, pm)
-	down = None
-	for iter_idx in range(udb):
-		down = eb, down
-		eb, rm, fm, b, x, pa, pb, dd, u8 = eb
-	while down:
-		e, down = down
-		e0, rm, mv, p0, nc, pa, pc, dd, u8 = e
-		move(mv)
-		for d0 in pc:
-			if can_move(d0):
-				return mz_ph1d(nc, c, pc, pt, pm)
-	return None, None
 def mz1d_fch(pnd, c, pd, n, dc, do_f):
 	if num_items(ITEM_GOLD) >= MAZE_GOLD_GOAL or not use_item(ITEM_WEIRD_SUBSTANCE, MAZE_SUBSTANCE_COST):
 		return -1, -1, -1
@@ -2627,27 +2609,21 @@ def mz_greedy_sprint(cur, cx, cy, c, tx, ty, t, cost, n, n1, nn_n, tm, prb, own_
 		else:
 			wk += wk2
 	return cur, got, wk, ow0, True
-def mz_gs_post(cur, cx, cy, nt, cost, n, n1, nn_n, tm, prb, own_t, own_s, pend_wk, med_st, can_med, lim_h4):
+def mz_gs_post(cur, cx, cy, nt, cost, per, g_now, last, tm, prb, own_t, own_s, pend_wk, med_st, can_med, lim_h4):
 	global MAZE_HAS_SHORTCUT_WALL
 	_ntx, _nty = nt
-	_dx = _ntx - cx
-	if _dx < 0:
-		_dx = -_dx
-	if _dx > 3:
-		return cur, 0, None, med_st
-	_dy = _nty - cy
-	if _dy < 0:
-		_dy = -_dy
-	if _dx + _dy > 3:
-		return cur, 0, None, med_st
-	cur, got, wk, pt, mv = mz_greedy_sprint(cur, cx, cy, _ntx + _nty * n, _ntx, _nty, nt, cost, n, n1, nn_n, tm, prb, own_t, own_s, lim_h4)
+	if abs(_ntx - cx) + abs(_nty - cy) > 3:
+		return cur, g_now, last, None, med_st
+	cur, got, wk, pt, mv = mz_greedy_sprint(cur, cx, cy, _ntx + _nty * 16, _ntx, _nty, nt, cost, 16, 15, 240, tm, prb, own_t, own_s, lim_h4)
+	if got:
+		g_now += per * got
+		last = -1
 	if wk:
-		if not med_st:
-			if can_med:
-				med_st = 1
+		if not med_st and can_med:
+			med_st = 1
 		pend_wk += wk
 		MAZE_HAS_SHORTCUT_WALL = True
-	return cur, got, pt, med_st
+	return cur, g_now, last, pt, med_st
 def e_4_pc(da):
 	if not da:
 		if get_ground_type() != GROUND_SOIL:
@@ -5936,13 +5912,40 @@ def mz_serve_1d(goal, per, cost, g0):
 	tot = ws_lim
 	np = max(0, tot - 5)
 	np_done = 0
-	for iter_idx in range(np):
-		np_done += 1
+	for np_done in range(1, np + 1):
 		tx, ty = measure()
 		c = tx + ty * n
 		eb0 = pt[c]
 		u0, u1, u2, u3, u4, u5, u6, db, u8 = eb0
-		lm0, ea1 = _free_slot_9(cur, c, da, db, ea0, eb0, pt, pm)
+		lm0 = None
+		_dif = da - db
+		_a = cur
+		_b = c
+		_ea = ea0
+		_eb = eb0
+		_dn = None
+		if _dif > 0:
+			for iter_idx in range(_dif):
+				_ea, rm, fm, _a, x, pa, pb, dd, u8 = _ea
+				move(rm)
+		elif _dif:
+			for iter_idx in range(-_dif):
+				_dn = _eb, _dn
+				_eb, rm, fm, _b, x, pa, pb, dd, u8 = _eb
+		while _a != _b:
+			_ea, rm, fm, _a, x, pa, pb, dd, u8 = _ea
+			move(rm)
+			_dn = _eb, _dn
+			_eb, rm, fm, _b, x, pa, pb, dd, u8 = _eb
+		while _dn:
+			_e, _dn = _dn
+			e0, rm, mv, p0, nc, pa, pc, dd, u8 = _e
+			move(mv)
+			for d0 in pc:
+				if can_move(d0):
+					lm0, ea1 = mz_ph1d(nc, c, pc, pt, pm)
+					_dn = None
+					break
 		cur = c
 		da = db
 		ea0 = eb0
@@ -5997,9 +6000,23 @@ def mz_serve_1d(goal, per, cost, g0):
 			eb = eb0
 			uda = da - ld
 			udb = db - ld
-		dp_new, ec_new = e_3_pcw(uda, ea, udb, eb, c, pt, pm)
-		if dp_new:
-			lms2.append(dp_new)
+		for iter_idx in range(uda):
+			ea, rm, fm, _a, x, pa, pb, dd, u8 = ea
+			move(rm)
+		_dn = None
+		for iter_idx in range(udb):
+			_dn = eb, _dn
+			eb, rm, fm, _b, x, pa, pb, dd, u8 = eb
+		while _dn:
+			_e, _dn = _dn
+			e0, rm, mv, p0, nc, pa, pc, dd, u8 = _e
+			move(mv)
+			for d0 in pc:
+				if can_move(d0):
+					dp_new, ec_new = mz_ph1d(nc, c, pc, pt, pm)
+					lms2.append(dp_new)
+					_dn = None
+					break
 		cur = c
 		da = db
 		ea0 = eb0
@@ -6102,25 +6119,11 @@ def mz_try_cell(x, prb, tm, n, n1, nn_n):
 					opened = [West]
 			else:
 				keep.append(West)
-	prb[x] = keep
 	if opened:
-		for d in opened:
-			k, df, bd = tm[d]
-			y = x + df
-			ax.append(y)
-			if y in adj:
-				adj[y].append(x)
-				if y in prb:
-					py = prb[y]
-					if py:
-						if bd in py:
-							py.remove(bd)
-			else:
-				adj[y] = [x]
-				if y not in MAZE_TILE_DEPTH:
-					MAZE_TILE_DEPTH[y] = MAZE_TILE_DEPTH[x] + 1
-					MAZE_PARENT_DIR[y] = bd, d, x
+		mz_open_dirs(x, opened, prb, tm, adj, ax)
+		prb[x] = keep
 		return True
+	prb[x] = keep
 	return False
 def mz_relax_bfs(wk, paths, race, own_t, d2mv, fast_p=None, race_p=None):
 	global MAZE_SHORTEST_PATHS
@@ -6314,6 +6317,10 @@ def mz_wait_md(goal, per, cost, g0):
 	home = MAZE_WAITING_TILE
 	hx = home % 16
 	hy = home // 16
+	hx_lo = hx - 6
+	hx_hi = hx + 6
+	hy_lo = hy - 6
+	hy_hi = hy + 6
 	prb = MAZE_WALLS_TO_CHECK
 	dmv, d2mv, tm, lim, gmin, own_t, own_s, cur, pref_t, goal_h, goal_h4, goal_h8, g_now, can_med, g20 = _free_slot_13(16, goal, per, g0, own, home, MAZE_CURRENT_TILE, None, None)
 	last = -1
@@ -6416,22 +6423,17 @@ def mz_wait_md(goal, per, cost, g0):
 						t = nt
 						c = own_t[nt]
 						continue
-					if nt:
+					if nt and g_now < lim_h4:
 						_cx, _cy = t
 						_nx, _ny = nt
-						if _cx - 3 <= _nx <= _cx + 3:
-							if _cy - 3 <= _ny <= _cy + 3:
-								if g_now < lim_h4:
-									cur, _gs_got, _gs_pt, med_st = mz_gs_post(cur, _cx, _cy, nt, cost, 16, 15, 240, tm, prb, own_t, own_s, pend_wk, med_st, can_med, lim_h4)
-									if _gs_got:
-										g_now += per * _gs_got
-										last = -1
-									if _gs_pt:
-										t = _gs_pt
-										c = own_t[_gs_pt]
-										continue
-									if cur != c:
-										break
+						if -3 <= _nx - _cx <= 3 and -3 <= _ny - _cy <= 3:
+							cur, g_now, last, _gs_pt, med_st = mz_gs_post(cur, _cx, _cy, nt, cost, per, g_now, last, tm, prb, own_t, own_s, pend_wk, med_st, can_med, lim_h4)
+							if _gs_pt:
+								t = _gs_pt
+								c = own_t[_gs_pt]
+								continue
+							if cur != c:
+								break
 				else:
 					nt = -1
 					if mz_endh(lim, cost):
@@ -6460,8 +6462,6 @@ def mz_wait_md(goal, per, cost, g0):
 			continue
 		go_for = False
 		adj_k = -1
-		did_f = False
-		did_r = False
 		cfr = False
 		if c != last:
 			last = c
@@ -6515,19 +6515,19 @@ def mz_wait_md(goal, per, cost, g0):
 						if loc_lp <= 7:
 							go_for = True
 					if not go_for:
-						_dx = tx - hx
-						if _dx < 0:
-							_dx = -_dx
-						if _dx <= 6:
-							_dy = ty - hy
-							if _dy < 0:
-								_dy = -_dy
-							_dm = _dx + _dy
-							if _dm <= 6 and _dm > 1 and g_now < lim_h4:
+						if hx_lo <= tx <= hx_hi and hy_lo <= ty <= hy_hi:
+							_dm = abs(tx - hx) + abs(ty - hy)
+							if 1 < _dm <= 6 and g_now < lim_h4:
 								_bn = -1
 								_bl = 6
-								for _nb in (c + 16, c - 16, c + 1, c - 1):
-									if _nb in paths and _nb not in prb and (_nb != c + 1 or tx < 15) and (_nb != c - 1 or tx) and paths[_nb][2] < _bl:
+								if 0 < tx < 15:
+									_nbs = c + 16, c - 16, c + 1, c - 1
+								elif tx:
+									_nbs = c + 16, c - 16, c - 1
+								else:
+									_nbs = c + 16, c - 16, c + 1
+								for _nb in _nbs:
+									if _nb in paths and _nb not in prb and paths[_nb][2] < _bl:
 										_bl, _bn = paths[_nb][2], _nb
 								if _bn >= 0:
 									_g0 = num_items(ITEM_GOLD)
@@ -6622,8 +6622,7 @@ def mz_wait_md(goal, per, cost, g0):
 									if m1_r[0] == False:
 										pref_t = m1_r[1]
 										continue
-									med_cands, med_best_s = m1_r
-									med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_par, med_best_v, med_st = 0, None, None, 0, 0, 0, None, home, 2
+									med_cands, med_best_s, med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_par, med_best_v, med_st = m1_r
 								else:
 									med_st = 0
 							if med_st == 2:
@@ -6656,6 +6655,10 @@ def mz_wait_md(goal, per, cost, g0):
 										home = med_best_v
 										hx = home % 16
 										hy = home // 16
+										hx_lo = hx - 6
+										hx_hi = hx + 6
+										hy_lo = hy - 6
+										hy_hi = hy + 6
 										MAZE_WAITING_TILE = home
 										paths = med_np
 										MAZE_SHORTEST_PATHS = paths
@@ -6735,13 +6738,10 @@ def mz_wait_md(goal, per, cost, g0):
 							do_lost = True
 						elif c - 16 in known:
 							do_lost = True
-						elif tx < 15:
-							if c + 1 in known:
-								do_lost = True
-						if not do_lost:
-							if tx:
-								if c - 1 in known:
-									do_lost = True
+						elif tx < 15 and c + 1 in known:
+							do_lost = True
+						elif tx and c - 1 in known:
+							do_lost = True
 				if do_lost:
 					lw = 3.0
 					if seen >= up_35:
@@ -6804,77 +6804,67 @@ def mz_wait_md(goal, per, cost, g0):
 							return 0
 						continue
 				fok = use_item(ITEM_WEIRD_SUBSTANCE, cost)
-				did_f = True
-			elif t in race_p:
-				if g_now < lim_h4:
-					rab, rat, rok = mz_do_race(race_p[t], t, cost)
-					did_r = True
-				else:
-					pref_t = t
-					continue
-			else:
-				pref_t = t
-				continue
-		if did_f:
-			cur = c
-			if fok:
-				g_now += per
-				last = -1
-				nt = measure()
-				if nt in own_t:
-					pref_t = nt
-					continue
-				if nt:
-					_cx, _cy = t
-					_nx, _ny = nt
-					if _cx - 3 <= _nx <= _cx + 3:
-						if _cy - 3 <= _ny <= _cy + 3:
-							if g_now < lim_h4:
-								cur, _gs_got, _gs_pt, med_st = mz_gs_post(cur, _cx, _cy, nt, cost, 16, 15, 240, tm, prb, own_t, own_s, pend_wk, med_st, can_med, lim_h4)
-								if _gs_got:
-									g_now += per * _gs_got
-									last = -1
-								if _gs_pt:
-									pref_t = _gs_pt
-									continue
-								if cur != c:
-									continue
-			else:
-				nt = -1
-				if mz_endh(lim, cost):
-					MAZE_CURRENT_TILE = cur
-					return 2
-			x, wk, brk, ow2 = mz_wh_prb(c, frp, nt, own_s, prb, tm, 16, 15, 240)
-			if ow2:
-				pref_t = ow2
-			if wk:
-				med_st, pr, _u = _free_slot_14(wk, brk, paths, 7, own_t, d2mv, fast_p, race_p, pend_wk, med_st, can_med)
-				if pr:
-					pref_t = pr
-			cur = x
-			continue
-		if did_r:
-			cur = get_pos_x() + get_pos_y() * 16
-			if not rab:
-				if rok:
+				cur = c
+				if fok:
 					g_now += per
 					last = -1
-					rnt = measure()
-					if rnt in own_t:
-						pref_t = rnt
+					nt = measure()
+					if nt in own_t:
+						pref_t = nt
 						continue
-					if rnt != None:
-						if g_now < lim_h4:
-							_cx, _cy = t
-							cur, _gs_got, _gs_pt, med_st = mz_gs_post(cur, _cx, _cy, rnt, cost, 16, 15, 240, tm, prb, own_t, own_s, pend_wk, med_st, can_med, lim_h4)
-							if _gs_got:
-								g_now += per * _gs_got
-								last = -1
+					if nt and g_now < lim_h4:
+						_cx, _cy = t
+						_nx, _ny = nt
+						if -3 <= _nx - _cx <= 3 and -3 <= _ny - _cy <= 3:
+							cur, g_now, last, _gs_pt, med_st = mz_gs_post(cur, _cx, _cy, nt, cost, per, g_now, last, tm, prb, own_t, own_s, pend_wk, med_st, can_med, lim_h4)
 							if _gs_pt:
 								pref_t = _gs_pt
 								continue
+							if cur != c:
+								continue
+				else:
+					nt = -1
+					if mz_endh(lim, cost):
+						MAZE_CURRENT_TILE = cur
+						return 2
+				x, wk, brk, ow2 = mz_wh_prb(c, frp, nt, own_s, prb, tm, 16, 15, 240)
+				if ow2:
+					pref_t = ow2
+				if wk:
+					med_st, pr, _u = _free_slot_14(wk, brk, paths, 7, own_t, d2mv, fast_p, race_p, pend_wk, med_st, can_med)
+					if pr:
+						pref_t = pr
+				cur = x
+				continue
+			elif t in race_p:
+				if g_now < lim_h4:
+					rab, rat, rok = mz_do_race(race_p[t], t, cost)
+					cur = get_pos_x() + get_pos_y() * 16
+					if not rab:
+						if rok:
+							g_now += per
+							last = -1
 							rnt = measure()
-					rat = rnt
+							if rnt in own_t:
+								pref_t = rnt
+								continue
+							if rnt != None:
+								if g_now < lim_h4:
+									_cx, _cy = t
+									cur, g_now, last, _gs_pt, med_st = mz_gs_post(cur, _cx, _cy, rnt, cost, per, g_now, last, tm, prb, own_t, own_s, pend_wk, med_st, can_med, lim_h4)
+									if _gs_pt:
+										pref_t = _gs_pt
+										continue
+									rnt = measure()
+							rat = rnt
+					cur, ow0, med_st = e_4_d3_w(cur, home, rat, own_t, own_s, prb, tm, paths, pend_wk, med_st, can_med, 16, 15, 240)
+					if ow0:
+						pref_t = ow0
+					continue
+				pref_t = t
+				continue
+			pref_t = t
+			continue
 			cur, ow0, med_st = e_4_d3_w(cur, home, rat, own_t, own_s, prb, tm, paths, pend_wk, med_st, can_med, 16, 15, 240)
 			if ow0:
 				pref_t = ow0
@@ -6925,21 +6915,16 @@ def mz_wait_md(goal, per, cost, g0):
 				if nt in own_t:
 					pref_t = nt
 					continue
-				if nt:
+				if nt and g_now < lim_h4:
 					_cx, _cy = t
 					_nx, _ny = nt
-					if _cx - 3 <= _nx <= _cx + 3:
-						if _cy - 3 <= _ny <= _cy + 3:
-							if g_now < lim_h4:
-								cur, _gs_got, _gs_pt, med_st = mz_gs_post(cur, _cx, _cy, nt, cost, 16, 15, 240, tm, prb, own_t, own_s, pend_wk, med_st, can_med, lim_h4)
-								if _gs_got:
-									g_now += per * _gs_got
-									last = -1
-								if _gs_pt:
-									pref_t = _gs_pt
-									continue
-								if cur != c:
-									continue
+					if -3 <= _nx - _cx <= 3 and -3 <= _ny - _cy <= 3:
+						cur, g_now, last, _gs_pt, med_st = mz_gs_post(cur, _cx, _cy, nt, cost, per, g_now, last, tm, prb, own_t, own_s, pend_wk, med_st, can_med, lim_h4)
+						if _gs_pt:
+							pref_t = _gs_pt
+							continue
+						if cur != c:
+							continue
 			cur, med_st, _pt, _rd = _free_slot_20(cur, c, home, prev_cur, adj_k, rdirs, paths, nt, own_t, own_s, prb, tm, 16, 15, 240, 7, d2mv, fast_p, race_p, pend_wk, med_st, can_med)
 			if _pt:
 				pref_t = _pt
@@ -7175,13 +7160,17 @@ def mz_serve3(goal, per, cost, g0, park):
 						t = nt
 						c = own_t[nt]
 						continue
-					cur, g_now, last, _st_pt = _free_slot_22(c, t, nt, g_now, per, cost, gs_lim, last, n, n1, dmv, tm, own_t, pend_wk)
-					if _st_pt:
-						t = _st_pt
-						c = own_t[_st_pt]
-						continue
-					if cur != c:
-						break
+					if nt and g_now < gs_lim:
+						_tx, _ty = t
+						_nx, _ny = nt
+						if -1 <= _nx - _tx <= 1 and -1 <= _ny - _ty <= 1:
+							cur, g_now, last, _st_pt = _free_slot_22(c, t, nt, g_now, per, cost, gs_lim, last, n, n1, dmv, tm, own_t, pend_wk)
+							if _st_pt:
+								t = _st_pt
+								c = own_t[_st_pt]
+								continue
+							if cur != c:
+								break
 				else:
 					nt = -1
 					if mz_endh(lim, cost):
@@ -7318,8 +7307,7 @@ def mz_serve3(goal, per, cost, g0, park):
 									if m1_r[0] == False:
 										pref_t = m1_r[1]
 										continue
-									med_cands, med_best_s = m1_r
-									med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_par, med_best_v, med_st = 0, None, None, 0, 0, 0, None, home, 2
+									med_cands, med_best_s, med_ci, med_q, med_nq2, med_v0, med_lb, med_rem, med_par, med_best_v, med_st = m1_r
 								else:
 									med_st = 0
 							if med_st == 2:
@@ -7538,12 +7526,16 @@ def mz_serve3(goal, per, cost, g0, park):
 				if nt in own_t:
 					pref_t = nt
 					continue
-				cur, g_now, last, _st_pt = _free_slot_22(c, t, nt, g_now, per, cost, gs_lim, last, n, n1, dmv, tm, own_t, pend_wk)
-				if _st_pt:
-					pref_t = _st_pt
-					continue
-				if cur != c:
-					continue
+				if nt and g_now < gs_lim:
+					_tx, _ty = t
+					_nx, _ny = nt
+					if -1 <= _nx - _tx <= 1 and -1 <= _ny - _ty <= 1:
+						cur, g_now, last, _st_pt = _free_slot_22(c, t, nt, g_now, per, cost, gs_lim, last, n, n1, dmv, tm, own_t, pend_wk)
+						if _st_pt:
+							pref_t = _st_pt
+							continue
+						if cur != c:
+							continue
 			else:
 				nt = -1
 				if mz_endh(lim, cost):
@@ -9812,38 +9804,6 @@ def b3_d12(i, cl0):
 	if _f0:
 		f0 = b3_mk_fj(_f0[0], _f0[1], 12)
 	return f0, wf
-def _free_slot_9(cur, c, da, db, ea, eb, pt, pm):
-	dif = da - db
-	a = cur
-	b = c
-	down = None
-	if dif > 0:
-		for iter_idx in range(dif):
-			ea, rm, fm, a, x, pa, pb, dd, u8 = ea
-			move(rm)
-			for d0 in pa:
-				if can_move(d0):
-					return mz_ph1d(a, c, pa, pt, pm)
-	elif dif:
-		for iter_idx in range(-dif):
-			down = eb, down
-			eb, rm, fm, b, x, pa, pb, dd, u8 = eb
-	while a != b:
-		ea, rm, fm, a, x, pa, pb, dd, u8 = ea
-		move(rm)
-		down = eb, down
-		eb, rm2, fm2, b, x2, pa2, pb2, dd, u8 = eb
-		for d0 in pa:
-			if can_move(d0):
-				return mz_ph1d(a, c, pa, pt, pm)
-	while down:
-		e, down = down
-		e0, rm, mv, p0, nc, pa, pc, dd, u8 = e
-		move(mv)
-		for d0 in pc:
-			if can_move(d0):
-				return mz_ph1d(nc, c, pc, pt, pm)
-	return None, None
 def b3_r0_16(i, d, a):
 	n, g, bw = ((16, 4, 4), (12, 2, 6))[a == 12]
 	bx, by = i % g * bw, i // g * bw
@@ -13359,11 +13319,11 @@ def mz_explore_edges(me, si, n, cost, goal, ret_state):
 		for f2, dk2, r2, dt in on:
 			if can_move(f2):
 				nc0 = c + dk2
-				_reg = False
-				if nc0 not in dp:
-					if get_ground_type(f2) == GROUND_SOIL:
-						_reg = True
-					elif k1:
+				if nc0 in dp:
+					if dp[nc0] >= 0:
+						continue
+				elif get_ground_type(f2) != GROUND_SOIL:
+					if k1:
 						if k2:
 							k3 = dt
 						else:
@@ -13371,19 +13331,17 @@ def mz_explore_edges(me, si, n, cost, goal, ret_state):
 					else:
 						k1 = dt
 						nc1 = nc0
-				elif dp[nc0] < 0:
-					_reg = True
-				if _reg:
-					if ret_state:
-						dp[nc0] = nd + 1
-						pd[nc0] = r2, f2, c
-						oa((nc0, c))
-						ac.append(nc0)
-						adj[nc0] = [c]
-						cnt[nc0] = 1
-					else:
-						dp[nc0] = 1
-						ea((c, nc0, r2, f2))
+					continue
+				if ret_state:
+					dp[nc0] = nd + 1
+					pd[nc0] = r2, f2, c
+					oa((nc0, c))
+					ac.append(nc0)
+					adj[nc0] = [c]
+					cnt[nc0] = 1
+				else:
+					dp[nc0] = 1
+					ea((c, nc0, r2, f2))
 		if k2:
 			till()
 			while k2:
