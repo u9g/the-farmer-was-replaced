@@ -54378,6 +54378,7 @@ mod fast_exec {
             // Fast zero-C-call recycle for FTuple (len 2..=8 non-heap AND len 2..=4 heap!) and non-heap FList!
             let lbl_dec_drop_loop = a.new_label();
             let lbl_drop_tup_hh = a.new_label();
+            let lbl_drop_list_hh = a.new_label();
             let lbl_drop_tail_rdx = a.new_label();
             let lbl_drop_done = a.new_label();
             a.push(RAX);
@@ -54462,7 +54463,7 @@ mod fast_exec {
             a.jcc(CC_NE, lbl_drop_c);
             a.mov32_rm(RAX, RCX, 4); // flags
             a.test32_ri(RAX, LIST_HAS_HEAP as i32);
-            a.jcc(CC_NE, lbl_drop_c);
+            a.jcc(CC_NE, lbl_drop_list_hh);
             a.mov_rm(RAX, RCX, 32); // data.cap
             a.cmp_ri(RAX, 512);
             a.jcc(CC_A, lbl_drop_c);
@@ -54630,6 +54631,116 @@ mod fast_exec {
                 a.mov_mr_sib(R8, RAX, 3, off_pools_tup4, RCX);
                 a.add_ri(RAX, 1);
                 a.mov_mr(R8, off_pools_n_tup4, RAX);
+                a.cmp_rm(R9, R15, OFF_HEAP);
+                let sk40 = a.jcc8_start(CC_B);
+                a.mov_rr(RDX, R9);
+                a.dec_rdx_inline(lbl_drop_rs);
+                a.jcc8_end(sk40);
+                a.cmp_rm(R10, R15, OFF_HEAP);
+                let sk41 = a.jcc8_start(CC_B);
+                a.mov_rr(RDX, R10);
+                a.dec_rdx_inline(lbl_drop_rs);
+                a.jcc8_end(sk41);
+                a.cmp_rm(R11, R15, OFF_HEAP);
+                let sk42 = a.jcc8_start(CC_B);
+                a.mov_rr(RDX, R11);
+                a.dec_rdx_inline(lbl_drop_rs);
+                a.jcc8_end(sk42);
+                a.mov_rr(RDX, RDI);
+                a.pop(RDI);
+                a.pop(R11);
+                a.pop(R10);
+                a.pop(R9);
+                a.jmp(lbl_drop_tail_rdx);
+            }
+            // Native recycle + tail-loop for small LIST_HAS_HEAP lists (len <= 4, cap <= 512, cow == null)
+            a.bind(lbl_drop_list_hh);
+            a.pmark(|| "drop_list_hh".to_string());
+            {
+                let lbl_lh2 = a.new_label();
+                let lbl_lh3 = a.new_label();
+                let lbl_lh4 = a.new_label();
+                a.mov_rm(RAX, RCX, 32); // data.cap
+                a.cmp_ri(RAX, 512);
+                a.jcc(CC_A, lbl_drop_c);
+                a.mov_rm(RAX, RCX, 24); // data.len
+                a.cmp_ri(RAX, 4);
+                a.jcc(CC_A, lbl_drop_c);
+                a.mov_rm(R8, R15, OFF_SHARED);
+                a.mov_rm(R8, R8, OFF_SH_POOLS);
+                a.mov_rm(RAX, R8, off_pools_n_lists);
+                a.cmp_ri(RAX, 1024);
+                a.jcc(CC_AE, lbl_drop_c);
+                // Committed: recycle FList shell into pools.lists after loading len & ptr
+                a.mov_mr_sib(R8, RAX, 3, off_pools_lists, RCX);
+                a.add_ri(RAX, 1);
+                a.mov_mr(R8, off_pools_n_lists, RAX);
+                a.mov_rm(RAX, RCX, 24); // len in 0..=4
+                a.mov_rm(R8, RCX, 16);  // data.ptr
+                a.and_m32_i8(RCX, 4, LIST_IN_SHELLS as i8);
+                a.mov_m32_i32(RCX, 8, 0); // owner = 0
+                a.xor32_rr(RDX, RDX);
+                a.mov_mr(RCX, 24, RDX); // data.len = 0
+                a.test32_rr(RAX, RAX);
+                a.jcc(CC_E, lbl_drop_done);
+                a.cmp32_ri(RAX, 1);
+                a.jcc(CC_NE, lbl_lh2);
+                a.mov_rm(RDX, R8, 0);
+                a.jmp(lbl_drop_tail_rdx);
+
+                a.bind(lbl_lh2);
+                a.cmp32_ri(RAX, 2);
+                a.jcc(CC_NE, lbl_lh3);
+                a.push(R9);
+                a.push(R10); // 0 mod 16
+                a.mov_rm(R9, R8, 0);
+                a.mov_rm(R10, R8, 8);
+                a.cmp_rm(R9, R15, OFF_HEAP);
+                let sk20 = a.jcc8_start(CC_B);
+                a.mov_rr(RDX, R9);
+                a.dec_rdx_inline(lbl_drop_rs);
+                a.jcc8_end(sk20);
+                a.mov_rr(RDX, R10);
+                a.pop(R10);
+                a.pop(R9);
+                a.jmp(lbl_drop_tail_rdx);
+
+                a.bind(lbl_lh3);
+                a.cmp32_ri(RAX, 3);
+                a.jcc(CC_NE, lbl_lh4);
+                a.push(R9);
+                a.push(R10);
+                a.push(R11);
+                a.sub_ri(RSP, 8); // 0 mod 16
+                a.mov_rm(R9, R8, 0);
+                a.mov_rm(R10, R8, 8);
+                a.mov_rm(R11, R8, 16);
+                a.cmp_rm(R9, R15, OFF_HEAP);
+                let sk30 = a.jcc8_start(CC_B);
+                a.mov_rr(RDX, R9);
+                a.dec_rdx_inline(lbl_drop_rs);
+                a.jcc8_end(sk30);
+                a.cmp_rm(R10, R15, OFF_HEAP);
+                let sk31 = a.jcc8_start(CC_B);
+                a.mov_rr(RDX, R10);
+                a.dec_rdx_inline(lbl_drop_rs);
+                a.jcc8_end(sk31);
+                a.mov_rr(RDX, R11);
+                a.add_ri(RSP, 8);
+                a.pop(R11);
+                a.pop(R10);
+                a.pop(R9);
+                a.jmp(lbl_drop_tail_rdx);
+
+                a.bind(lbl_lh4);
+                a.push(R9);
+                a.push(R10);
+                a.push(R11);
+                a.push(RDI); // 0 mod 16
+                a.mov_rm(R9, R8, 0);
+                a.mov_rm(R10, R8, 8);
+                a.mov_rm(R11, R8, 16);
+                a.mov_rm(RDI, R8, 24);
                 a.cmp_rm(R9, R15, OFF_HEAP);
                 let sk40 = a.jcc8_start(CC_B);
                 a.mov_rr(RDX, R9);
@@ -57985,6 +58096,9 @@ mod fast_exec {
                 let lbl_reset = a.new_label();
                 let lbl_slow_check = a.new_label();
                 let lbl_inline_init = a.new_label();
+                let lbl_inline_init_dec = a.new_label();
+                let lbl_inline_init_finish = a.new_label();
+                let lbl_init_dec_loop = a.new_label();
                 let lbl_pure_fast = a.new_label();
                 let lbl_pure_empty = a.new_label();
                 let lbl_empty_pure = a.new_label();
@@ -57992,6 +58106,9 @@ mod fast_exec {
                 let lbl_cmp_loop = a.new_label();
                 let lbl_p2_mismatch = a.new_label();
                 let lbl_snap_update = a.new_label();
+                let lbl_snap_dec_old = a.new_label();
+                let lbl_snap_dec_loop = a.new_label();
+                let lbl_snap_write_new = a.new_label();
                 let lbl_snap_commit = a.new_label();
                 let lbl_wr_snap = a.new_label();
                 let lbl_copy_cur_to_prev = a.new_label();
@@ -58046,11 +58163,12 @@ mod fast_exec {
                 a.jcc(CC_NE, lbl_pure_empty);
 
                 a.bind(lbl_inline_init);
-                a.cmp8_m_i8(R10, off_drone_pass_snap_has_heap, 0);
-                a.jcc(CC_NE, lbl_c);
                 a.movzx32_m16(R9, R10, off_drone_pass_snap_len);
                 a.cmp32_ri(R9, 16);
                 a.jcc(CC_A, lbl_c);
+                a.cmp8_m_i8(R10, off_drone_pass_snap_has_heap, 0);
+                a.jcc(CC_NE, lbl_inline_init_dec);
+                a.bind(lbl_inline_init_finish);
                 // Zero-C-call inline reset of pass state + sync_pass_rec!
                 a.xor32_rr(R9, R9);
                 a.mov_m16_r16(R10, off_drone_pass_snap_len, R9);
@@ -58067,6 +58185,29 @@ mod fast_exec {
                 a.mov_mr(R15, OFF_CELL_BAD_PTR, R11);
                 a.mov_m32_r32(R15, OFF_PASS_FAST_LOOP, RAX);
                 a.ret();
+
+                // Native dec-loop when switching/tainting a loop with inline heap pass_snap (avoids jit_helper_pass_mark!)
+                a.bind(lbl_inline_init_dec);
+                a.mov_m8_i8(R10, off_drone_pass_snap_has_heap, 0);
+                a.test32_rr(R9, R9);
+                a.jcc(CC_E, lbl_inline_init_finish);
+                a.push(RAX);
+                a.push(RCX);
+                a.push(RDX); // RSP = 8 + 24 = 0 mod 16
+                a.lea_r_disp(R8, R10, off_drone_pass_snap_inline);
+                a.bind(lbl_init_dec_loop);
+                a.sub32_ri(R9, 1);
+                a.mov_rm_sib(RDX, R8, R9, 3, 0);
+                a.cmp_rm(RDX, R15, OFF_HEAP);
+                let sk_idec = a.jcc8_start(CC_B);
+                a.dec_rdx_inline(lbl_drop_rs); // RSP == 0 mod 16; preserves R8, R9, R10, RSI, R15
+                a.jcc8_end(sk_idec);
+                a.test32_rr(R9, R9);
+                a.jcc(CC_NE, lbl_init_dec_loop);
+                a.pop(RDX);
+                a.pop(RCX);
+                a.pop(RAX);
+                a.jmp(lbl_inline_init_finish);
 
                 // Zero-C-call pure Pass 1 & Pass 2+ for written.len() in 0..=7 (incl. heap locals on Pass 1 & bit-equal Pass 2+!)
                 a.bind(lbl_pure_fast);
@@ -58107,16 +58248,21 @@ mod fast_exec {
                 a.jcc(CC_B, lbl_cmp_loop);
                 a.jmp(lbl_copy_cur_to_prev);
 
-                // Mismatch on Pass 2+: bail to C if clock loop (n13 != 0) or old snap has heap (needs val_same_state/val_dec)
+                // Mismatch on Pass 2+: bail to C if clock loop (n13 != 0) or both old & new are heap (needs val_same_state)
                 a.bind(lbl_p2_mismatch);
                 a.cmp8_m_i8(R10, off_drone_cell_cur_n13, 0);
                 a.jcc(CC_NE, lbl_c);
+                a.cmp_rm(RAX, R15, OFF_HEAP);
+                a.jcc(CC_B, lbl_snap_update);
+                a.mov_rm_sib(R9, R11, RCX, 3, 0);
+                a.cmp_rm(R9, R15, OFF_HEAP);
+                a.jcc(CC_AE, lbl_c);
 
-                // Shared Pass 1 & non-steady Pass 2+ snapshot update (old snap has_heap == 0 -> no val_dec needed;
-                // handles BOTH non-heap and heap new values in a single pass!)
+                // Shared Pass 1 & non-steady Pass 2+ snapshot update (natively decs old inline heap snap if present!)
                 a.bind(lbl_snap_update);
                 a.cmp8_m_i8(R10, off_drone_pass_snap_has_heap, 0);
-                a.jcc(CC_NE, lbl_c);
+                a.jcc(CC_NE, lbl_snap_dec_old);
+                a.bind(lbl_snap_write_new);
                 a.mov_rr(R8, RDI);
                 a.shr_ri(R8, 4);
                 a.xor32_rr(RCX, RCX);
@@ -58148,6 +58294,25 @@ mod fast_exec {
                 a.mov_mr(R10, off_drone_cell_cur_op_shift, R9);
                 a.mov_m32_i32(R15, OFF_PASS_FAST_LOOP, u32::MAX);
                 a.ret();
+
+                // Native dec-loop for old inline heap pass_snap before overwriting with new snapshot
+                a.bind(lbl_snap_dec_old);
+                a.mov_m8_i8(R10, off_drone_pass_snap_has_heap, 0);
+                a.movzx32_m16(R9, R10, off_drone_pass_snap_len);
+                a.test32_rr(R9, R9);
+                a.jcc(CC_E, lbl_snap_write_new);
+                a.push(RDX); // RSP = 8 + 8 = 0 mod 16
+                a.bind(lbl_snap_dec_loop);
+                a.sub32_ri(R9, 1);
+                a.mov_rm_sib(RDX, R11, R9, 3, 0);
+                a.cmp_rm(RDX, R15, OFF_HEAP);
+                let sk_sdec = a.jcc8_start(CC_B);
+                a.dec_rdx_inline(lbl_drop_rs); // RSP == 0 mod 16; preserves R9, R10, R11, RDI, RSI, R15
+                a.jcc8_end(sk_sdec);
+                a.test32_rr(R9, R9);
+                a.jcc(CC_NE, lbl_snap_dec_loop);
+                a.pop(RDX);
+                a.jmp(lbl_snap_write_new);
 
                 // written.is_empty() pure Pass 1 & Pass 2+
                 a.bind(lbl_empty_pure);
@@ -60658,10 +60823,12 @@ mod fast_exec {
                 let rem_prev = dc.remaining_cached.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
                 if rem_prev == 1 {
                     unsafe { madvise(dc.ptr as *mut u8, dc.len, MADV_DONTNEED); }
-                } else if (rem_prev & 31) == 1 {
-                    let body_off = (jit_cache::HEADER_LEN + dc.nfuncs * 8 + 4095) & !4095;
-                    if body_off < dc.len {
-                        unsafe { madvise(dc.ptr.add(body_off) as *mut u8, dc.len - body_off, MADV_DONTNEED); }
+                } else {
+                    let rec_off = rec.as_ptr() as usize - dc.ptr as usize;
+                    let pg_s = (rec_off + 4095) & !4095;
+                    let pg_e = (rec_off + rec.len()) & !4095;
+                    if pg_e > pg_s {
+                        unsafe { madvise(dc.ptr.add(pg_s) as *mut u8, pg_e - pg_s, MADV_DONTNEED); }
                     }
                 }
                 true
