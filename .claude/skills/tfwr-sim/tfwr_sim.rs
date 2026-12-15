@@ -19853,6 +19853,18 @@ impl Sim {
             new_g - old_g
         };
         self.growing_cells += grow_delta;
+        if matches!(class, EC::Dinosaur | EC::Apple | EC::Hedge | EC::Treasure) {
+            self.set_entity_special_cold(ci, x, y, class);
+        } else if class == EC::Tree {
+            self.tree_cells += 1;
+        }
+        self.on_restart_at(e, ci, x, y, so_idx, class);
+        e
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn set_entity_special_cold(&mut self, ci: usize, x: i32, y: i32, class: EC) {
         if matches!(class, EC::Dinosaur | EC::Apple) {
             self.dino_or_apple += 1;
             self.da_bits[ci >> 6] |= 1u64 << (ci & 63);
@@ -19868,11 +19880,7 @@ impl Sim {
                     self.treasures.push((x, y));
                 }
             }
-        } else if class == EC::Tree {
-            self.tree_cells += 1;
         }
-        self.on_restart_at(e, ci, x, y, so_idx, class);
-        e
     }
 
     /// Specialized single-shot grass regrow on GROUND_GRASSLAND when replacing a simple entity `old`
@@ -24624,6 +24632,136 @@ impl Sim {
     }
 
     #[inline(never)]
+    fn drone_harvest_cactus_partial_fast(
+        &mut self,
+        dx: i32,
+        dy: i32,
+        wx: usize,
+        wy: usize,
+        n_cactus: usize,
+        cact_row: &[u32; 32],
+    ) -> (usize, i32) {
+        #[inline(always)]
+        fn expand_row_runs(r: u32, m: u32) -> u32 {
+            if r == 0 || r == m {
+                return r;
+            }
+            let not_m = !m;
+            let mut t = r;
+            let mut out = r;
+            while t != 0 {
+                let bit = t & t.wrapping_neg();
+                let above = not_m & !bit.wrapping_sub(1);
+                let hi_mask = if above == 0 { u32::MAX } else { (above & above.wrapping_neg()).wrapping_sub(1) };
+                let below = not_m & bit.wrapping_sub(1);
+                let lo_mask = if below == 0 { 0 } else { u32::MAX >> below.leading_zeros() };
+                let run = hi_mask & !lo_mask;
+                out |= run;
+                t &= !run;
+            }
+            out
+        }
+        let mut reach = [0u32; 32];
+        let sy = dy as usize;
+        reach[sy] = expand_row_runs(1u32 << (dx as u32), cact_row[sy]);
+        loop {
+            let mut changed = false;
+            for y in 1..wy {
+                let seed = (reach[y] | reach[y - 1]) & cact_row[y];
+                if seed != reach[y] {
+                    reach[y] = expand_row_runs(seed, cact_row[y]);
+                    changed = true;
+                }
+            }
+            for y in (0..wy.saturating_sub(1)).rev() {
+                let seed = (reach[y] | reach[y + 1]) & cact_row[y];
+                if seed != reach[y] {
+                    reach[y] = expand_row_runs(seed, cact_row[y]);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let mut np = 0usize;
+        let mut nw = 0i32;
+        self.free_ents.reserve(n_cactus);
+        let cells_ptr = self.cells.as_mut_ptr();
+        let ents_ptr = self.ents.as_mut_ptr();
+        let grow_tid_ptr = self.grow_tid.as_mut_ptr();
+        let free_ents = &mut self.free_ents;
+        let free_extras = &mut self.free_extras;
+        unsafe {
+            for y in 0..wy {
+                let mut m = *reach.get_unchecked(y);
+                if m == 0 { continue; }
+                let row = y * wx;
+                while m != 0 {
+                    let x = m.trailing_zeros() as usize;
+                    m &= m - 1;
+                    let c = cells_ptr.add(row + x);
+                    let item = (*c).entity.unwrap_unchecked();
+                    (*c).entity = None;
+                    (*c).wall_bits &= 0xf0;
+                    (*c).ent_so_idx = 0;
+                    (*c).ent_flags = 0;
+                    let eidx = item.0 as usize;
+                    *grow_tid_ptr.add(eidx) = 0;
+                    let ob = ents_ptr.add(eidx);
+                    nw += (*ob).weird as i32;
+                    (*ob).grow_timer_id = 0;
+                    let ei = (*ob).extra_idx;
+                    if ei != u32::MAX {
+                        (*ob).extra_idx = u32::MAX;
+                        free_extras.push(ei);
+                    }
+                    free_ents.push(item.0);
+                    np += 1;
+                }
+            }
+        }
+        (np, nw)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn drone_harvest_cactus_big_cold(&mut self, entity: E) -> (usize, i32) {
+        let mut list = Vec::new();
+        let mut num_weird = 0;
+        self.cactus_pop(entity, &mut list, &mut num_weird);
+        let wxi = self.wx;
+        for &item in list.iter() {
+            let (ix, iy) = {
+                let b = self.ent(item);
+                (b.x as i32, b.y as i32)
+            };
+            let ici = (ix + wxi * iy) as usize;
+            if unsafe { self.cells.get_unchecked(ici).ground } == GROUND_GRASSLAND {
+                self.regrow_grass_at_reuse(ici, ix, iy, item);
+            } else {
+                unsafe {
+                    let c = self.cells.get_unchecked_mut(ici);
+                    c.entity = None;
+                    c.wall_bits = 0;
+                    c.ent_so_idx = 0;
+                    c.ent_flags = 0;
+                    *self.grow_tid.get_unchecked_mut(item.0 as usize) = 0;
+                    let ob = self.ents.get_unchecked_mut(item.0 as usize);
+                    ob.grow_timer_id = 0;
+                    let ei = ob.extra_idx;
+                    if ei != u32::MAX {
+                        ob.extra_idx = u32::MAX;
+                        self.free_extras.push(ei);
+                    }
+                }
+                self.free_ents.push(item.0);
+            }
+        }
+        (list.len(), num_weird)
+    }
+
+    #[inline(never)]
     fn drone_harvest_cactus_fast(&mut self, dx: i32, dy: i32, ci: usize, entity: E, is_grown: bool) -> bool {
         if !is_grown {
             self.remove_entity(dx, dy, true);
@@ -24712,125 +24850,13 @@ impl Sim {
                     }
                     (n_cells, nw)
                 } else {
-                    // Partial/sub-grid sorted cacti: O(1)-per-run bitmask flood-fill of start's 4-connected component!
-                    #[inline(always)]
-                    fn expand_row_runs(r: u32, m: u32) -> u32 {
-                        if r == 0 || r == m {
-                            return r;
-                        }
-                        let not_m = !m;
-                        let mut t = r;
-                        let mut out = r;
-                        while t != 0 {
-                            let bit = t & t.wrapping_neg();
-                            let above = not_m & !bit.wrapping_sub(1);
-                            let hi_mask = if above == 0 { u32::MAX } else { (above & above.wrapping_neg()).wrapping_sub(1) };
-                            let below = not_m & bit.wrapping_sub(1);
-                            let lo_mask = if below == 0 { 0 } else { u32::MAX >> below.leading_zeros() };
-                            let run = hi_mask & !lo_mask;
-                            out |= run;
-                            t &= !run;
-                        }
-                        out
-                    }
-                    let mut reach = [0u32; 32];
-                    let sy = dy as usize;
-                    reach[sy] = expand_row_runs(1u32 << (dx as u32), cact_row[sy]);
-                    loop {
-                        let mut changed = false;
-                        for y in 1..wy {
-                            let seed = (reach[y] | reach[y - 1]) & cact_row[y];
-                            if seed != reach[y] {
-                                reach[y] = expand_row_runs(seed, cact_row[y]);
-                                changed = true;
-                            }
-                        }
-                        for y in (0..wy.saturating_sub(1)).rev() {
-                            let seed = (reach[y] | reach[y + 1]) & cact_row[y];
-                            if seed != reach[y] {
-                                reach[y] = expand_row_runs(seed, cact_row[y]);
-                                changed = true;
-                            }
-                        }
-                        if !changed {
-                            break;
-                        }
-                    }
-                    let mut np = 0usize;
-                    let mut nw = 0i32;
-                    self.free_ents.reserve(n_cactus);
-                    let cells_ptr = self.cells.as_mut_ptr();
-                    let ents_ptr = self.ents.as_mut_ptr();
-                    let grow_tid_ptr = self.grow_tid.as_mut_ptr();
-                    let free_ents = &mut self.free_ents;
-                    let free_extras = &mut self.free_extras;
-                    unsafe {
-                        for y in 0..wy {
-                            let mut m = *reach.get_unchecked(y);
-                            if m == 0 { continue; }
-                            let row = y * wx;
-                            while m != 0 {
-                                let x = m.trailing_zeros() as usize;
-                                m &= m - 1;
-                                let c = cells_ptr.add(row + x);
-                                let item = (*c).entity.unwrap_unchecked();
-                                (*c).entity = None;
-                                (*c).wall_bits &= 0xf0;
-                                (*c).ent_so_idx = 0;
-                                (*c).ent_flags = 0;
-                                let eidx = item.0 as usize;
-                                *grow_tid_ptr.add(eidx) = 0;
-                                let ob = ents_ptr.add(eidx);
-                                nw += (*ob).weird as i32;
-                                (*ob).grow_timer_id = 0;
-                                let ei = (*ob).extra_idx;
-                                if ei != u32::MAX {
-                                    (*ob).extra_idx = u32::MAX;
-                                    free_extras.push(ei);
-                                }
-                                free_ents.push(item.0);
-                                np += 1;
-                            }
-                        }
-                    }
-                    (np, nw)
+                    self.drone_harvest_cactus_partial_fast(dx, dy, wx, wy, n_cactus, &cact_row)
                 }
             } else {
                 self.drone_harvest_cactus_dfs_fast(dx, dy, ci, entity)
             }
         } else {
-            let mut list = Vec::new();
-            let mut num_weird = 0;
-            self.cactus_pop(entity, &mut list, &mut num_weird);
-            let wxi = self.wx;
-            for &item in list.iter() {
-                let (ix, iy) = {
-                    let b = self.ent(item);
-                    (b.x as i32, b.y as i32)
-                };
-                let ici = (ix + wxi * iy) as usize;
-                if unsafe { self.cells.get_unchecked(ici).ground } == GROUND_GRASSLAND {
-                    self.regrow_grass_at_reuse(ici, ix, iy, item);
-                } else {
-                    unsafe {
-                        let c = self.cells.get_unchecked_mut(ici);
-                        c.entity = None;
-                        c.wall_bits = 0;
-                        c.ent_so_idx = 0;
-                        c.ent_flags = 0;
-                        *self.grow_tid.get_unchecked_mut(item.0 as usize) = 0;
-                        let ob = self.ents.get_unchecked_mut(item.0 as usize);
-                        ob.grow_timer_id = 0;
-                        let ei = ob.extra_idx;
-                        if ei != u32::MAX {
-                            ob.extra_idx = u32::MAX;
-                            self.free_extras.push(ei);
-                        }
-                    }
-                    self.free_ents.push(item.0);
-                }
-            }
-            (list.len(), num_weird)
+            self.drone_harvest_cactus_big_cold(entity)
         };
         let count = n_pop as f64;
         let num = yf * count;
@@ -36325,6 +36351,7 @@ mod fast_exec {
     pub const MAP_HAS_HEAP: u8 = 2;
     pub const MAP_HAS_MUT: u8 = 4;
     pub const MAP_HAS_NORM_KEY: u8 = 8;
+    pub const MAP_DIR4_CANON: u8 = 16;
 
     #[repr(C)]
     pub struct FMapData {
@@ -36525,6 +36552,7 @@ mod fast_exec {
         #[inline(always)]
         fn maybe_promote_small(&mut self, key: u64) {
             if self.index64.cap == 0 && self.index64.live == 4 && self.index_slow.is_none() {
+                self.flags &= !MAP_DIR4_CANON;
                 let quad = (key as u32) & 0xfff0_fff0;
                 let (dense_cap, d_quad) = if dense_pair16_idx(key, quad).is_some()
                     && dense_pair16_idx(self.index64.small_k[0], quad).is_some()
@@ -36587,6 +36615,7 @@ mod fast_exec {
             self.version += 1;
         }
         pub fn insert_new_slow(&mut self, key: FKey, k: u64, v: u64) {
+            self.flags &= !MAP_DIR4_CANON;
             if self.is_dense() {
                 self.demote_dense_to_hash();
             }
@@ -36685,6 +36714,7 @@ mod fast_exec {
             self.version += 1;
         }
         pub fn put_slow(&mut self, key: FKey, k: u64, v: u64) {
+            self.flags &= !MAP_DIR4_CANON;
             if self.is_dense() {
                 self.demote_dense_to_hash();
             }
@@ -36729,6 +36759,7 @@ mod fast_exec {
         }
         #[inline(always)]
         pub fn remove64(&mut self, key: u64) -> Option<u64> {
+            self.flags &= !MAP_DIR4_CANON;
             if self.is_dense() {
                 let idx = dense_idx_for_cap(self.index64.cap, self.index64.small_v[0], key)?;
                 let tbl = self.index64.heap as *mut u64;
@@ -36766,6 +36797,7 @@ mod fast_exec {
             Some(v)
         }
         pub fn remove_slow(&mut self, key: &FKey) -> Option<u64> {
+            self.flags &= !MAP_DIR4_CANON;
             let i = self.index_slow.as_mut()?.remove(key)?;
             self.live_len -= 1;
             self.free.push(i);
@@ -37521,7 +37553,7 @@ mod fast_exec {
                 let mp = p as *mut FMap;
                 (*mp).owner = 0;
                 let m = &mut *mp;
-                if m.cow.is_null() && m.data.index_slow.is_none() && m.data.slots.capacity() <= 64 {
+                if m.cow.is_null() && m.data.index_slow.is_none() && m.data.slots.capacity() <= 256 {
                     if m.data.is_dense() {
                         m.data.release_dense_slab_with_pool(true, pl);
                     } else {
@@ -39340,7 +39372,7 @@ mod fast_exec {
                         || src.slots.as_slice().iter().all(|s| !s.is_live() || (s.k < HEAP_BASE && src.slot_val(*s) < HEAP_BASE)))
                 {
                     let mut d = src.clone();
-                    d.flags = src.flags & (MAP_IS_SET | MAP_HAS_NORM_KEY);
+                    d.flags = src.flags & (MAP_IS_SET | MAP_HAS_NORM_KEY | MAP_DIR4_CANON);
                     let nm = FMap::new_val(dst_ctx, d);
                     memo_put!(ptr, nm);
                     return nm;
@@ -45920,8 +45952,8 @@ mod fast_exec {
         }
         t
     };
-    const SMALL_TAG_VAL: [u64; 24] = {
-        let mut t = [0u64; 24];
+    const CONST_TAG_VAL: [u64; 31] = {
+        let mut t = [0u64; 31];
         let mut i = 0usize;
         while i < 16 {
             t[i] = (i as f64).to_bits();
@@ -45931,6 +45963,13 @@ mod fast_exec {
             t[i] = (-((i - 15) as f64)).to_bits();
             i += 1;
         }
+        t[24] = VAL_NONE;
+        t[25] = VAL_FALSE;
+        t[26] = VAL_TRUE;
+        t[27] = IMM_DIR;
+        t[28] = IMM_DIR | 1;
+        t[29] = IMM_DIR | 2;
+        t[30] = IMM_DIR | 3;
         t
     };
     const DIR4_LUT: [[u64; 4]; 256] = {
@@ -46035,6 +46074,13 @@ mod fast_exec {
                 }
             }
             Some(ImmChunk { data: data.into_boxed_slice(), rel_slices: rel_slices.into_boxed_slice() })
+        }
+        #[inline(always)]
+        pub fn get_chunk(&self, ci: usize) -> Option<&ImmChunk> {
+            self.chunks
+                .get(ci)?
+                .get_or_init(|| self.decode_chunk(ci))
+                .as_ref()
         }
         #[inline(always)]
         pub fn get_slice(&self, imm_idx: usize) -> Option<&[u64]> {
@@ -46216,7 +46262,7 @@ mod fast_exec {
         use super::*;
         use std::sync::atomic::{AtomicU64, Ordering};
 
-        const MAGIC: &[u8; 8] = b"TFWRPM8\n";
+        const MAGIC: &[u8; 8] = b"TFWRPM9\n";
         const HEADER_LEN: usize = 40; // MAGIC(8) + key(16) + toc_chk(16)
         static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -46286,24 +46332,34 @@ mod fast_exec {
             #[inline(always)] pub fn vi32(&mut self, v: i32) {
                 self.vu32(((v << 1) ^ (v >> 31)) as u32);
             }
+            // v9 compact value tags:
+            //   0..16:  int 0..15 (0 payload)
+            //   16..24: int -1..-8 (0 payload)
+            //   24: VAL_NONE, 25: VAL_FALSE, 26: VAL_TRUE, 27..31: IMM_DIR|0..3 (0 payload)
+            //   31: i16 num (2B)        32: u8 list idx (1B)   33: u16 list idx (2B)
+            //   34: u8 tup idx (1B)     35: u16 tup idx (2B)   36: u8 num (1B)
+            //   37: -u8 num (1B)        38: pair2 u8,u8 (2B)   39: pair2 i16,i16 (4B)
+            //   40: raw u64 (8B)        41: str (vu32+bytes)   42: range (24B)
+            //   43: u32 tup idx (4B)    44: u32 list idx (4B)  45: dict idx (vu32)
+            //   46: set idx (vu32)
             #[inline(always)] pub fn write_imm(&mut self, v: u64) {
                 if v == VAL_NONE {
-                    self.u8(7);
+                    self.u8(24);
                 } else if v == VAL_FALSE {
-                    self.u8(17);
+                    self.u8(25);
                 } else if v == VAL_TRUE {
-                    self.u8(18);
+                    self.u8(26);
                 } else if (v & !3u64) == IMM_DIR {
-                    self.u8(9 + (v & 3) as u8);
+                    self.u8(27 + (v & 3) as u8);
                 } else if is_pair2(v) {
                     let a = ((v >> 16) as u16) as i16;
                     let b = (v as u16) as i16;
                     if (0..=255).contains(&a) && (0..=255).contains(&b) {
-                        self.u8(21);
+                        self.u8(38);
                         self.u8(a as u8);
                         self.u8(b as u8);
                     } else {
-                        self.u8(22);
+                        self.u8(39);
                         self.i16(a);
                         self.i16(b);
                     }
@@ -46313,9 +46369,9 @@ mod fast_exec {
                         let b = f as u8;
                         if v == val_num(b as f64) {
                             if b < 16 {
-                                self.u8(24 + b);
+                                self.u8(b);
                             } else {
-                                self.u8(8);
+                                self.u8(36);
                                 self.u8(b);
                             }
                             return;
@@ -46324,9 +46380,9 @@ mod fast_exec {
                         let b = (-f) as u8;
                         if v == val_num(-(b as f64)) {
                             if b <= 8 {
-                                self.u8(39 + b);
+                                self.u8(15 + b);
                             } else {
-                                self.u8(19);
+                                self.u8(37);
                                 self.u8(b);
                             }
                             return;
@@ -46334,36 +46390,36 @@ mod fast_exec {
                     } else if f >= -32768.0 && f <= 32767.0 {
                         let i = f as i16;
                         if v == val_num(i as f64) {
-                            self.u8(20);
+                            self.u8(31);
                             self.i16(i);
                             return;
                         }
                     }
-                    self.u8(0);
+                    self.u8(40);
                     self.u64(v);
                 }
             }
             #[inline(always)] pub fn write_tup_ref(&mut self, idx: usize) {
                 if idx < 256 {
-                    self.u8(13);
+                    self.u8(34);
                     self.u8(idx as u8);
                 } else if idx < 65536 {
-                    self.u8(14);
+                    self.u8(35);
                     self.u16(idx as u16);
                 } else {
-                    self.u8(3);
+                    self.u8(43);
                     self.u32(idx as u32);
                 }
             }
             #[inline(always)] pub fn write_list_ref(&mut self, idx: usize) {
                 if idx < 256 {
-                    self.u8(15);
+                    self.u8(32);
                     self.u8(idx as u8);
                 } else if idx < 65536 {
-                    self.u8(16);
+                    self.u8(33);
                     self.u16(idx as u16);
                 } else {
-                    self.u8(4);
+                    self.u8(44);
                     self.u32(idx as u32);
                 }
             }
@@ -46442,137 +46498,212 @@ mod fast_exec {
                 let u = self.vu32()?;
                 Some(((u >> 1) as i32) ^ -((u & 1) as i32))
             }
+            /// Advance past one encoded value and return `(is_heap, is_mut)` flags.
             #[inline(always)]
-            pub fn skip_val(&mut self) -> Option<()> {
+            pub fn scan_val_flags(&mut self, tup_is_pair2: &[bool], tup_has_mut: &[bool]) -> Option<(bool, bool)> {
                 let tag = self.u8()?;
+                if tag < 31 { return Some((false, false)); }
                 match tag {
-                    7 | 9..=12 | 17 | 18 | 24..=47 => Some(()),
-                    8 | 13 | 15 | 19 => { self.take(1)?; Some(()) }
-                    14 | 16 | 20 | 21 => { self.take(2)?; Some(()) }
-                    3 | 4 | 22 => { self.take(4)?; Some(()) }
-                    5 | 6 => { self.vu32()?; Some(()) }
-                    0 => { self.take(8)?; Some(()) }
-                    1 => { let n = self.vu32()? as usize; self.take(n)?; Some(()) }
-                    2 => { self.take(24)?; Some(()) }
+                    31 | 38 => { self.take(2)?; Some((false, false)) }
+                    36 | 37 => { self.take(1)?; Some((false, false)) }
+                    39 => { self.take(4)?; Some((false, false)) }
+                    40 => { self.take(8)?; Some((false, false)) }
+                    32 => { self.take(1)?; Some((true, true)) }
+                    33 => { self.take(2)?; Some((true, true)) }
+                    44 => { self.take(4)?; Some((true, true)) }
+                    34 => {
+                        let i = self.u8()? as usize;
+                        Some((!*tup_is_pair2.get(i)?, *tup_has_mut.get(i)?))
+                    }
+                    35 => {
+                        let i = self.u16()? as usize;
+                        Some((!*tup_is_pair2.get(i)?, *tup_has_mut.get(i)?))
+                    }
+                    43 => {
+                        let i = self.u32()? as usize;
+                        Some((!*tup_is_pair2.get(i)?, *tup_has_mut.get(i)?))
+                    }
+                    41 => { let n = self.vu32()? as usize; self.take(n)?; Some((true, false)) }
+                    42 => { self.take(24)?; Some((true, false)) }
+                    45 | 46 => { self.vu32()?; Some((true, true)) }
                     _ => None,
                 }
             }
             #[inline(always)]
             pub fn try_read_imm(&mut self) -> Option<u64> {
                 let tag = self.u8()?;
-                if tag >= 24 {
-                    if tag < 40 {
-                        return Some(val_num((tag - 24) as f64));
-                    } else if tag < 48 {
-                        return Some(val_num(-((tag - 39) as f64)));
-                    }
-                    return None;
+                if tag < 31 {
+                    return Some(unsafe { *CONST_TAG_VAL.get_unchecked(tag as usize) });
                 }
                 match tag {
-                    8 => Some(val_num(self.u8()? as f64)),
-                    19 => Some(val_num(-(self.u8()? as f64))),
-                    7 => Some(VAL_NONE),
-                    9 => Some(IMM_DIR),
-                    10 => Some(IMM_DIR | 1),
-                    11 => Some(IMM_DIR | 2),
-                    12 => Some(IMM_DIR | 3),
-                    17 => Some(VAL_FALSE),
-                    18 => Some(VAL_TRUE),
-                    20 => Some(val_num(self.i16()? as f64)),
-                    21 => {
+                    31 => Some((self.i16()? as f64).to_bits()),
+                    36 => Some(unsafe { *U8_VAL_NUM.get_unchecked(self.u8()? as usize) }),
+                    37 => Some(unsafe { *NEG_U8_VAL_NUM.get_unchecked(self.u8()? as usize) }),
+                    38 => {
                         let s = self.take(2)?;
                         Some(val_pair2_i16(s[0] as i16, s[1] as i16))
                     }
-                    22 => {
+                    39 => {
                         let a = self.i16()?;
                         let b = self.i16()?;
                         Some(val_pair2_i16(a, b))
                     }
-                    0 => self.u64(),
+                    40 => self.u64(),
                     _ => None,
                 }
             }
             #[inline(always)]
             pub fn try_read_list_idx(&mut self) -> Option<u32> {
                 match self.u8()? {
-                    15 => Some(self.u8()? as u32),
-                    16 => Some(self.u16()? as u32),
-                    4 => self.u32(),
+                    32 => Some(self.u8()? as u32),
+                    33 => Some(self.u16()? as u32),
+                    44 => self.u32(),
                     _ => None,
                 }
             }
             #[inline(always)]
             pub fn try_read_tup_idx(&mut self) -> Option<u32> {
                 match self.u8()? {
-                    13 => Some(self.u8()? as u32),
-                    14 => Some(self.u16()? as u32),
-                    3 => self.u32(),
+                    34 => Some(self.u8()? as u32),
+                    35 => Some(self.u16()? as u32),
+                    43 => self.u32(),
                     _ => None,
                 }
             }
-            #[inline(always)]
-            pub fn read_val_slab(&mut self, tuples: &[u64], list_base: *const FList, nl: usize, maps: &[u64]) -> Option<u64> {
-                let tag = self.u8()?;
-                if tag >= 24 {
-                    if tag < 48 {
-                        return Some(unsafe { *SMALL_TAG_VAL.get_unchecked((tag - 24) as usize) });
-                    }
-                    return None;
-                }
+            #[cold]
+            #[inline(never)]
+            fn read_val_slab_cold(&mut self, tag: u8, tuples: &[u64], list_base: *const FList, nl: usize, maps: &[u64]) -> Option<u64> {
                 match tag {
-                    15 => {
-                        let i = self.u8()? as usize;
-                        if i >= nl { return None; }
-                        let lp = unsafe { list_base.add(i) };
-                        unsafe { (*(lp as *mut u32)) += 1; }
-                        Some(TAG_LIST | (lp as u64))
-                    }
-                    16 => {
-                        let i = self.u16()? as usize;
-                        if i >= nl { return None; }
-                        let lp = unsafe { list_base.add(i) };
-                        unsafe { (*(lp as *mut u32)) += 1; }
-                        Some(TAG_LIST | (lp as u64))
-                    }
-                    13 => { let i = self.u8()? as usize; let v = *tuples.get(i)?; val_inc(v); Some(v) }
-                    14 => { let i = self.u16()? as usize; let v = *tuples.get(i)?; val_inc(v); Some(v) }
-                    8 => Some(unsafe { *U8_VAL_NUM.get_unchecked(self.u8()? as usize) }),
-                    19 => Some(unsafe { *NEG_U8_VAL_NUM.get_unchecked(self.u8()? as usize) }),
-                    7 => Some(VAL_NONE),
-                    9 => Some(IMM_DIR),
-                    10 => Some(IMM_DIR | 1),
-                    11 => Some(IMM_DIR | 2),
-                    12 => Some(IMM_DIR | 3),
-                    17 => Some(VAL_FALSE),
-                    18 => Some(VAL_TRUE),
-                    20 => Some(val_num(self.i16()? as f64)),
-                    21 => {
+                    38 => {
                         let s = self.take(2)?;
                         Some(val_pair2_i16(s[0] as i16, s[1] as i16))
                     }
-                    22 => {
+                    39 => {
                         let a = self.i16()?;
                         let b = self.i16()?;
                         Some(val_pair2_i16(a, b))
                     }
-                    0 => self.u64(),
-                    1 => {
+                    40 => self.u64(),
+                    41 => {
                         let n = self.vu32()? as usize;
                         let s = self.take(n)?;
                         Some(new_fstr(unsafe { std::str::from_utf8_unchecked(s) }))
                     }
-                    2 => Some(new_frange(self.f64()?, self.f64()?, self.f64()?)),
-                    3 => { let i = self.u32()? as usize; let v = *tuples.get(i)?; val_inc(v); Some(v) }
-                    4 => {
+                    42 => Some(new_frange(self.f64()?, self.f64()?, self.f64()?)),
+                    43 => { let i = self.u32()? as usize; let v = *tuples.get(i)?; val_inc(v); Some(v) }
+                    44 => {
                         let i = self.u32()? as usize;
                         if i >= nl { return None; }
                         let lp = unsafe { list_base.add(i) };
                         unsafe { (*(lp as *mut u32)) += 1; }
                         Some(TAG_LIST | (lp as u64))
                     }
-                    5 | 6 => { let i = self.vu32()? as usize; let v = *maps.get(i)?; val_inc(v); Some(v) }
+                    45 | 46 => { let i = self.vu32()? as usize; let v = *maps.get(i)?; val_inc(v); Some(v) }
                     _ => None,
                 }
+            }
+            #[inline(always)]
+            pub fn read_val_slab(&mut self, tuples: &[u64], list_base: *const FList, nl: usize, maps: &[u64]) -> Option<u64> {
+                let tag = self.u8()?;
+                if tag < 31 {
+                    return Some(unsafe { *CONST_TAG_VAL.get_unchecked(tag as usize) });
+                }
+                match tag {
+                    31 => Some((self.i16()? as f64).to_bits()),
+                    32 => {
+                        let i = self.u8()? as usize;
+                        if i >= nl { return None; }
+                        let lp = unsafe { list_base.add(i) };
+                        unsafe { (*(lp as *mut u32)) += 1; }
+                        Some(TAG_LIST | (lp as u64))
+                    }
+                    33 => {
+                        let i = self.u16()? as usize;
+                        if i >= nl { return None; }
+                        let lp = unsafe { list_base.add(i) };
+                        unsafe { (*(lp as *mut u32)) += 1; }
+                        Some(TAG_LIST | (lp as u64))
+                    }
+                    34 => { let i = self.u8()? as usize; let v = *tuples.get(i)?; val_inc(v); Some(v) }
+                    35 => { let i = self.u16()? as usize; let v = *tuples.get(i)?; val_inc(v); Some(v) }
+                    36 => Some(unsafe { *U8_VAL_NUM.get_unchecked(self.u8()? as usize) }),
+                    37 => Some(unsafe { *NEG_U8_VAL_NUM.get_unchecked(self.u8()? as usize) }),
+                    _ => self.read_val_slab_cold(tag, tuples, list_base, nl, maps),
+                }
+            }
+            /// Tight bulk decoder for `len` values straight into `dst[0..len]`.
+            #[inline(never)]
+            pub fn read_vals_slab(&mut self, dst: *mut u64, len: usize, tuples: &[u64], list_base: *const FList, nl: usize, maps: &[u64]) -> Option<()> {
+                let base = self.b.as_ptr();
+                let mut p = self.p;
+                let end = self.b.len();
+                let tptr = tuples.as_ptr();
+                let tlen = tuples.len();
+                unsafe {
+                    for j in 0..len {
+                        if p >= end { self.p = p; return None; }
+                        let tag = *base.add(p);
+                        p += 1;
+                        let v = if tag < 31 {
+                            *CONST_TAG_VAL.get_unchecked(tag as usize)
+                        } else if tag == 31 {
+                            if p + 2 > end { self.p = p; return None; }
+                            let i = ptr::read_unaligned(base.add(p) as *const u16).to_le() as i16;
+                            p += 2;
+                            (i as f64).to_bits()
+                        } else if tag == 32 {
+                            if p >= end { self.p = p; return None; }
+                            let idx = *base.add(p) as usize;
+                            p += 1;
+                            if idx >= nl { self.p = p; return None; }
+                            let lp = list_base.add(idx);
+                            (*(lp as *mut u32)) += 1;
+                            TAG_LIST | (lp as u64)
+                        } else if tag == 33 {
+                            if p + 2 > end { self.p = p; return None; }
+                            let idx = ptr::read_unaligned(base.add(p) as *const u16).to_le() as usize;
+                            p += 2;
+                            if idx >= nl { self.p = p; return None; }
+                            let lp = list_base.add(idx);
+                            (*(lp as *mut u32)) += 1;
+                            TAG_LIST | (lp as u64)
+                        } else if tag == 34 {
+                            if p >= end { self.p = p; return None; }
+                            let idx = *base.add(p) as usize;
+                            p += 1;
+                            if idx >= tlen { self.p = p; return None; }
+                            let tv = *tptr.add(idx);
+                            val_inc(tv);
+                            tv
+                        } else if tag == 35 {
+                            if p + 2 > end { self.p = p; return None; }
+                            let idx = ptr::read_unaligned(base.add(p) as *const u16).to_le() as usize;
+                            p += 2;
+                            if idx >= tlen { self.p = p; return None; }
+                            let tv = *tptr.add(idx);
+                            val_inc(tv);
+                            tv
+                        } else if tag == 36 {
+                            if p >= end { self.p = p; return None; }
+                            let b = *base.add(p) as usize;
+                            p += 1;
+                            *U8_VAL_NUM.get_unchecked(b)
+                        } else if tag == 37 {
+                            if p >= end { self.p = p; return None; }
+                            let b = *base.add(p) as usize;
+                            p += 1;
+                            *NEG_U8_VAL_NUM.get_unchecked(b)
+                        } else {
+                            self.p = p;
+                            let cv = self.read_val_slab_cold(tag, tuples, list_base, nl, maps)?;
+                            p = self.p;
+                            cv
+                        };
+                        *dst.add(j) = v;
+                    }
+                }
+                self.p = p;
+                Some(())
             }
         }
 
@@ -46664,7 +46795,10 @@ mod fast_exec {
             let mut imm_scratch: Vec<u64> = Vec::new();
             let mut idx_scratch: Vec<u32> = Vec::new();
 
-            // 1. Rewrite tuples: deduplicate all immediate-only tuples into SharedImmPool!
+            // 1. Rewrite tuples: deduplicate all immediate-only tuples into SharedImmPool
+            //    and precompute exact (has_heap, has_mut) in tkind (0=no heap, 2=heap, 3=heap+mut)!
+            let mut tup_is_pair2: Vec<bool> = Vec::with_capacity(nt);
+            let mut tup_has_mut: Vec<bool> = Vec::with_capacity(nt);
             for _ in 0..nt {
                 let tkind = r.u8()?;
                 if tkind >= 0x80 || tkind == 1 {
@@ -46673,25 +46807,25 @@ mod fast_exec {
                     } else {
                         r.vu32()? as usize
                     };
+                    let pool = old_pool?;
+                    let sl = pool.get_slice(old_idx)?;
+                    let is_p2 = sl.len() == 2 && try_pack_pair2(sl[0], sl[1]).is_some();
+                    tup_is_pair2.push(is_p2);
+                    tup_has_mut.push(false);
                     let id = if let Some(ref mut rm) = old_remap {
                         let cached = *rm.get(old_idx)?;
                         if cached != u32::MAX {
                             cached
                         } else {
-                            let pool = old_pool?;
-                            let sl = pool.get_slice(old_idx)?;
                             let nid = intern_imm(encode_u64_slice(sl), imm_map, imm_list);
                             rm[old_idx] = nid;
                             nid
                         }
                     } else {
-                        let pool = old_pool?;
-                        let sl = pool.get_slice(old_idx)?;
                         intern_imm(encode_u64_slice(sl), imm_map, imm_list)
                     };
                     write_pool_ref(&mut body, id, 1);
-                } else if tkind == 0 {
-                    let s0 = r.p - 1;
+                } else if tkind == 0 || tkind == 2 || tkind == 3 {
                     let len = r.vu32()? as usize;
                     let elems_start = r.p;
                     imm_scratch.clear();
@@ -46705,14 +46839,26 @@ mod fast_exec {
                         }
                     }
                     if all_imm {
+                        let is_p2 = imm_scratch.len() == 2 && try_pack_pair2(imm_scratch[0], imm_scratch[1]).is_some();
+                        tup_is_pair2.push(is_p2);
+                        tup_has_mut.push(false);
                         let id = intern_imm(encode_u64_slice(&imm_scratch), imm_map, imm_list);
                         write_pool_ref(&mut body, id, 1);
                     } else {
                         r.p = elems_start;
+                        let mut has_heap = false;
+                        let mut has_mut = false;
                         for _ in 0..len {
-                            r.skip_val()?;
+                            let (eh, em) = r.scan_val_flags(&tup_is_pair2, &tup_has_mut)?;
+                            has_heap |= eh;
+                            has_mut |= em;
                         }
-                        body.0.extend_from_slice(&blob[s0..r.p]);
+                        let new_tk = if has_mut { 3u8 } else if has_heap { 2u8 } else { 0u8 };
+                        tup_is_pair2.push(false);
+                        tup_has_mut.push(has_mut);
+                        body.u8(new_tk);
+                        body.vu32(len as u32);
+                        body.0.extend_from_slice(&blob[elems_start..r.p]);
                         new_tot_tw += 1 + len;
                     }
                 } else {
@@ -46721,7 +46867,7 @@ mod fast_exec {
             }
 
             // 2. Rewrite lists: deduplicate ALL immediate-only lists into SharedImmPool,
-            //    and compact sequential / packed-u16 list-ref & tuple-ref lists!
+            //    compact sequential / packed-u16 list-ref & tuple-ref lists, and precompute (has_heap, has_mut)!
             for _ in 0..nl {
                 let kind = r.u8()?;
                 if kind >= 0x80 || kind == 4 {
@@ -46764,7 +46910,7 @@ mod fast_exec {
                         let id = intern_imm((0u8, len, bytes.to_vec()), imm_map, imm_list);
                         write_pool_ref(&mut body, id, 4);
                     }
-                    5 | 7 => {
+                    5 | 7 | 11 | 12 => {
                         let start = r.vu32()?;
                         let len = r.vu32()?;
                         body.u8(kind);
@@ -46772,7 +46918,7 @@ mod fast_exec {
                         body.vu32(len);
                         new_tot_ge += len as usize;
                     }
-                    6 | 8 => {
+                    6 | 8 | 13 | 14 => {
                         let len = r.vu32()? as usize;
                         let bytes = r.take(len.checked_mul(2)?)?;
                         body.u8(kind);
@@ -46780,8 +46926,7 @@ mod fast_exec {
                         body.0.extend_from_slice(bytes);
                         new_tot_ge += len;
                     }
-                    3 => {
-                        let s0 = r.p - 1;
+                    3 | 9 | 10 => {
                         let len = r.vu32()? as usize;
                         let elems_start = r.p;
                         // Try all-immediate first -> moves completely into SharedImmPool (0 gen_elems!)
@@ -46832,7 +46977,7 @@ mod fast_exec {
                                     continue;
                                 }
                             }
-                            // Try all-tuple-ref (kind 7 sequential / kind 8 packed u16)
+                            // Try all-tuple-ref (kind 7/11/12 sequential / kind 8/13/14 packed u16)
                             r.p = elems_start;
                             idx_scratch.clear();
                             let mut all_t = true;
@@ -46845,16 +46990,27 @@ mod fast_exec {
                                 }
                             }
                             if all_t {
+                                let mut has_heap = false;
+                                let mut has_mut = false;
+                                for &x in &idx_scratch {
+                                    let xi = x as usize;
+                                    if xi < nt {
+                                        has_heap |= !tup_is_pair2[xi];
+                                        has_mut |= tup_has_mut[xi];
+                                    }
+                                }
                                 let base = idx_scratch[0];
                                 if idx_scratch.iter().enumerate().all(|(j, &x)| x == base.wrapping_add(j as u32)) {
-                                    body.u8(7);
+                                    let k = if has_mut { 12u8 } else if has_heap { 11u8 } else { 7u8 };
+                                    body.u8(k);
                                     body.vu32(base);
                                     body.vu32(len as u32);
                                     new_tot_ge += len;
                                     continue;
                                 }
                                 if idx_scratch.iter().all(|&x| x <= u16::MAX as u32) {
-                                    body.u8(8);
+                                    let k = if has_mut { 14u8 } else if has_heap { 13u8 } else { 8u8 };
+                                    body.u8(k);
                                     body.vu32(len as u32);
                                     for &x in &idx_scratch {
                                         body.u16(x as u16);
@@ -46865,10 +47021,17 @@ mod fast_exec {
                             }
                         }
                         r.p = elems_start;
+                        let mut has_heap = false;
+                        let mut has_mut = false;
                         for _ in 0..len {
-                            r.skip_val()?;
+                            let (eh, em) = r.scan_val_flags(&tup_is_pair2, &tup_has_mut)?;
+                            has_heap |= eh;
+                            has_mut |= em;
                         }
-                        body.0.extend_from_slice(&blob[s0..r.p]);
+                        let lk = if has_mut { 10u8 } else if has_heap { 9u8 } else { 3u8 };
+                        body.u8(lk);
+                        body.vu32(len as u32);
+                        body.0.extend_from_slice(&blob[elems_start..r.p]);
                         new_tot_ge += len;
                     }
                     _ => return None,
@@ -47464,20 +47627,20 @@ mod fast_exec {
             SnapRef::Imm(v) => w.write_imm(*v),
             SnapRef::Str(sp) => {
                 let st = unsafe { &(**sp).s };
-                w.u8(1);
+                w.u8(41);
                 w.vu32(st.len() as u32);
                 w.0.extend_from_slice(st.as_bytes());
             }
             SnapRef::Range(a, b, c) => {
-                w.u8(2);
+                w.u8(42);
                 w.f64(*a);
                 w.f64(*b);
                 w.f64(*c);
             }
             SnapRef::Tuple(i) => w.write_tup_ref(*i),
             SnapRef::List(i) => w.write_list_ref(*i),
-            SnapRef::Dict(i) => { w.u8(5); w.vu32(*i as u32); }
-            SnapRef::Set(i) => { w.u8(6); w.vu32(*i as u32); }
+            SnapRef::Dict(i) => { w.u8(45); w.vu32(*i as u32); }
+            SnapRef::Set(i) => { w.u8(46); w.vu32(*i as u32); }
         }
     }
     fn snap_val_collect(
@@ -47602,7 +47765,31 @@ mod fast_exec {
                 map_snaps.push(pairs);
             }
         }
-        // Classify lists once so we know exact total_gen_elems for single-slab materialization
+        // Precompute exact (has_heap, has_mut, is_pair2) for tuples (topological order)
+        let mut tup_is_pair2: Vec<bool> = Vec::with_capacity(tuples.len());
+        let mut tup_has_mut: Vec<bool> = Vec::with_capacity(tuples.len());
+        let mut tup_kinds: Vec<u8> = Vec::with_capacity(tuples.len());
+        for ts in &tuples {
+            let mut has_heap = false;
+            let mut has_mut = false;
+            for s in ts {
+                match s {
+                    SnapRef::Imm(_) => {}
+                    SnapRef::Str(_) | SnapRef::Range(..) => has_heap = true,
+                    SnapRef::List(_) | SnapRef::Dict(_) | SnapRef::Set(_) => { has_heap = true; has_mut = true; }
+                    SnapRef::Tuple(j) => {
+                        if !tup_is_pair2[*j] { has_heap = true; }
+                        if tup_has_mut[*j] { has_mut = true; }
+                    }
+                }
+            }
+            let is_p2 = !has_heap && ts.len() == 2
+                && matches!((&ts[0], &ts[1]), (SnapRef::Imm(a), SnapRef::Imm(b)) if try_pack_pair2(*a, *b).is_some());
+            tup_is_pair2.push(is_p2);
+            tup_has_mut.push(has_mut);
+            tup_kinds.push(if has_mut { 3 } else if has_heap { 2 } else { 0 });
+        }
+        // Classify lists once so we know exact total_gen_elems and (has_heap, has_mut) for single-slab materialization
         let mut list_kinds: Vec<u8> = Vec::with_capacity(list_snaps.len());
         let mut total_gen_elems: usize = 0;
         for ls in &list_snaps {
@@ -47620,7 +47807,20 @@ mod fast_exec {
             }) {
                 list_kinds.push(1);
             } else {
-                list_kinds.push(3);
+                let mut has_heap = false;
+                let mut has_mut = false;
+                for s in ls {
+                    match s {
+                        SnapRef::Imm(_) => {}
+                        SnapRef::Str(_) | SnapRef::Range(..) => has_heap = true,
+                        SnapRef::List(_) | SnapRef::Dict(_) | SnapRef::Set(_) => { has_heap = true; has_mut = true; }
+                        SnapRef::Tuple(j) => {
+                            if !tup_is_pair2[*j] { has_heap = true; }
+                            if tup_has_mut[*j] { has_mut = true; }
+                        }
+                    }
+                }
+                list_kinds.push(if has_mut { 10 } else if has_heap { 9 } else { 3 });
                 total_gen_elems += ls.len();
             }
         }
@@ -47635,8 +47835,8 @@ mod fast_exec {
         for &is_set in &map_is_set {
             w.u8(is_set as u8);
         }
-        for ts in &tuples {
-            w.u8(0); // general tuple (rewritten into SharedImmPool on .pure v5 disk flush if all-imm)
+        for (ts, &tk) in tuples.iter().zip(tup_kinds.iter()) {
+            w.u8(tk);
             w.vu32(ts.len() as u32);
             for s in ts {
                 write_snap_ref(&mut w, s);
@@ -47666,7 +47866,7 @@ mod fast_exec {
                     }
                 }
                 _ => {
-                    w.u8(3);
+                    w.u8(kind);
                     w.vu32(ls.len() as u32);
                     for s in ls {
                         write_snap_ref(&mut w, s);
@@ -47698,23 +47898,19 @@ mod fast_exec {
         let grp_shift = grp << LIST_DET_EPOCH_SHIFT;
         let tup_own = (TUP_OWNER_PURE_BASE + grp) << TUP_OWNER_SHIFT;
 
-        // Single contiguous slab for ALL nl FList shells (rc=1 held by slab, LIST_IN_SHELLS set so never registered in SHELLS)
-        let mut list_slab: Vec<FList> = Vec::with_capacity(nl);
+        // Single zero-allocated contiguous slab for ALL nl FList shells:
+        // alloc_zeroed gives rc=0, flags=0, owner=0, gen=0, data={null,0,0}, cow=null.
+        // Tuples & list-ref lists bump rc directly; the nl pass sets rc+=1, owner, flags, data in one pass!
+        let mut list_slab: Vec<FList> = if nl > 0 {
+            let layout = std::alloc::Layout::array::<FList>(nl).ok()?;
+            let ptr = unsafe { std::alloc::alloc_zeroed(layout) as *mut FList };
+            if ptr.is_null() { std::alloc::handle_alloc_error(layout); }
+            unsafe { Vec::from_raw_parts(ptr, nl, nl) }
+        } else {
+            Vec::new()
+        };
         let init_list_flags = grp_shift | LIST_IN_SHELLS;
         let list_base: *mut FList = list_slab.as_mut_ptr();
-        unsafe {
-            for i in 0..nl {
-                list_base.add(i).write(FList {
-                    rc: 1,
-                    flags: init_list_flags,
-                    owner: PURE_CACHE_OWNER,
-                    gen: 0,
-                    data: FVec::new(),
-                    cow: ptr::null_mut(),
-                });
-            }
-            list_slab.set_len(nl);
-        }
 
         let pure_ctx = if nm > 0 {
             Some(FCowCtx { uid: PURE_CACHE_OWNER, fork_gen: 0, ancestors: Rc::new(Vec::new()) })
@@ -47790,13 +47986,16 @@ mod fast_exec {
                         tv_len += 1;
                         continue;
                     }
-                    if tkind != 0 {
-                        return (None, lr.p, tc, tv_len);
-                    }
+                    let tup_flags: u32 = match tkind {
+                        0 => 0,
+                        2 => TUP_HAS_HEAP,
+                        3 => TUP_HAS_HEAP | TUP_HAS_MUT | tup_own,
+                        _ => return (None, lr.p, tc, tv_len),
+                    };
                     let Some(len_u) = lr.vu32() else { return (None, lr.p, tc, tv_len); };
                     let len = len_u as usize;
                     let tv_sl = unsafe { std::slice::from_raw_parts(tv_ptr, tv_len) };
-                    if len == 2 {
+                    if tkind == 0 && len == 2 {
                         let (Some(a), Some(b)) = (
                             lr.read_val_slab(tv_sl, list_base, nl, map_sl),
                             lr.read_val_slab(tv_sl, list_base, nl, map_sl),
@@ -47813,9 +48012,7 @@ mod fast_exec {
                             let tp = tup_base.add(tc);
                             let t = tp as *mut FTuple;
                             (*t).rc = 1;
-                            let has_heap = if a >= HEAP_BASE || b >= HEAP_BASE { TUP_HAS_HEAP } else { 0 };
-                            let has_mut = if has_heap != 0 && (val_has_mut(a) || val_has_mut(b)) { TUP_HAS_MUT } else { 0 };
-                            (*t).len = 2 | has_heap | has_mut | if has_mut != 0 { tup_own } else { 0 };
+                            (*t).len = 2;
                             *tp.add(1) = a;
                             *tp.add(2) = b;
                             tc += 3;
@@ -47827,23 +48024,12 @@ mod fast_exec {
                     if tc + 1 + len > total_tup_words { return (None, lr.p, tc, tv_len); }
                     unsafe {
                         let tp = tup_base.add(tc);
-                        let mut has_heap = 0u32;
-                        let mut has_mut = 0u32;
-                        for j in 0..len {
-                            let Some(e) = lr.read_val_slab(tv_sl, list_base, nl, map_sl) else {
-                                return (None, lr.p, tc, tv_len);
-                            };
-                            if e >= HEAP_BASE {
-                                has_heap = TUP_HAS_HEAP;
-                                if has_mut == 0 && val_has_mut(e) {
-                                    has_mut = TUP_HAS_MUT;
-                                }
-                            }
-                            *tp.add(1 + j) = e;
+                        if lr.read_vals_slab(tp.add(1), len, tv_sl, list_base, nl, map_sl).is_none() {
+                            return (None, lr.p, tc, tv_len);
                         }
                         let t = tp as *mut FTuple;
                         (*t).rc = 1;
-                        (*t).len = (len as u32) | has_heap | has_mut | if has_mut != 0 { tup_own } else { 0 };
+                        (*t).len = (len as u32) | tup_flags;
                         tc += 1 + len;
                         *tv_ptr.add(tv_len) = TAG_TUPLE | (tp as u64);
                         tv_len += 1;
@@ -47860,31 +48046,49 @@ mod fast_exec {
             ok_tups?;
         }
 
-        // Single contiguous slab for ALL general (kind 3/5/6/7/8) list elements
+        // Single contiguous slab for ALL general (kind 3/5/6/7/8/9/10/11/12/13/14) list elements
         let mut gen_elems_slab: Vec<u64> = Vec::with_capacity(total_gen_elems);
         let gen_base = gen_elems_slab.as_mut_ptr();
         let mut gen_cursor = 0usize;
+        let mut last_imm_ci: usize = usize::MAX;
+        let mut last_imm_data: *const u64 = ptr::null();
+        let mut last_imm_rel: *const (u32, u32) = ptr::null();
+        let imm_n_slices = imm_pool_ref.map_or(0, |p| p.n_slices);
 
         for i in 0..nl {
             let kind = r.u8()?;
             let lm = unsafe { &mut *list_base.add(i) };
+            lm.rc += 1;
+            lm.owner = PURE_CACHE_OWNER;
             if kind >= 0x80 || kind == 4 {
                 let imm_idx = if kind >= 0x80 {
                     (((kind & 0x7f) as usize) << 8) | (r.u8()? as usize)
                 } else {
                     r.vu32()? as usize
                 };
-                let pool = imm_pool_ref?;
-                let sl = pool.get_slice(imm_idx)?;
+                if imm_idx >= imm_n_slices { return None; }
+                let ci = imm_idx >> IMM_CHUNK_SHIFT;
+                let li = imm_idx & (IMM_CHUNK_SIZE - 1);
+                if ci != last_imm_ci {
+                    let pool = imm_pool_ref?;
+                    let ch = pool.get_chunk(ci)?;
+                    last_imm_ci = ci;
+                    last_imm_data = ch.data.as_ptr();
+                    last_imm_rel = ch.rel_slices.as_ptr();
+                }
+                let (off, len) = unsafe { *last_imm_rel.add(li) };
+                lm.flags = init_list_flags;
                 lm.data = FVec {
-                    ptr: sl.as_ptr() as *mut u64,
-                    len: sl.len(),
+                    ptr: unsafe { last_imm_data.add(off as usize) as *mut u64 },
+                    len: len as usize,
                     cap: 0,
                 };
                 continue;
             }
             match kind {
-                0 => {}
+                0 => {
+                    lm.flags = init_list_flags;
+                }
                 5 => {
                     let start = r.vu32()? as usize;
                     let len = r.vu32()? as usize;
@@ -47922,55 +48126,65 @@ mod fast_exec {
                     }
                     lm.flags = init_list_flags | LIST_HAS_HEAP | LIST_HAS_MUT;
                 }
-                7 => {
+                7 | 11 | 12 => {
                     let start = r.vu32()? as usize;
                     let len = r.vu32()? as usize;
                     if start.checked_add(len).map_or(true, |e| e > nt) || gen_cursor + len > total_gen_elems {
                         return None;
                     }
-                    let mut flags = init_list_flags;
                     unsafe {
                         let dst = gen_base.add(gen_cursor);
-                        for j in 0..len {
-                            let e = *tuple_vals.get_unchecked(start + j);
-                            val_inc(e);
-                            if e >= HEAP_BASE {
-                                flags |= LIST_HAS_HEAP;
-                                if (flags & LIST_HAS_MUT) == 0 && val_has_mut(e) {
-                                    flags |= LIST_HAS_MUT;
-                                }
+                        if kind == 7 {
+                            ptr::copy_nonoverlapping(tuple_vals.as_ptr().add(start), dst, len);
+                        } else {
+                            for j in 0..len {
+                                let e = *tuple_vals.get_unchecked(start + j);
+                                val_inc(e);
+                                *dst.add(j) = e;
                             }
-                            *dst.add(j) = e;
                         }
                         gen_cursor += len;
                         lm.data = FVec { ptr: dst, len, cap: 0 };
                     }
-                    lm.flags = flags;
+                    lm.flags = init_list_flags | match kind {
+                        7 => 0,
+                        11 => LIST_HAS_HEAP,
+                        _ => LIST_HAS_HEAP | LIST_HAS_MUT,
+                    };
                 }
-                8 => {
+                8 | 13 | 14 => {
                     let len = r.vu32()? as usize;
                     if gen_cursor + len > total_gen_elems { return None; }
                     let bytes = r.take(len.checked_mul(2)?)?;
-                    let mut flags = init_list_flags;
                     unsafe {
                         let dst = gen_base.add(gen_cursor);
-                        for j in 0..len {
-                            let o = j * 2;
-                            let idx = u16::from_le_bytes([*bytes.get_unchecked(o), *bytes.get_unchecked(o + 1)]) as usize;
-                            let e = *tuple_vals.get(idx)?;
-                            val_inc(e);
-                            if e >= HEAP_BASE {
-                                flags |= LIST_HAS_HEAP;
-                                if (flags & LIST_HAS_MUT) == 0 && val_has_mut(e) {
-                                    flags |= LIST_HAS_MUT;
-                                }
+                        let tptr = tuple_vals.as_ptr();
+                        let tlen = tuple_vals.len();
+                        if kind == 8 {
+                            for j in 0..len {
+                                let o = j * 2;
+                                let idx = u16::from_le_bytes([*bytes.get_unchecked(o), *bytes.get_unchecked(o + 1)]) as usize;
+                                if idx >= tlen { return None; }
+                                *dst.add(j) = *tptr.add(idx);
                             }
-                            *dst.add(j) = e;
+                        } else {
+                            for j in 0..len {
+                                let o = j * 2;
+                                let idx = u16::from_le_bytes([*bytes.get_unchecked(o), *bytes.get_unchecked(o + 1)]) as usize;
+                                if idx >= tlen { return None; }
+                                let e = *tptr.add(idx);
+                                val_inc(e);
+                                *dst.add(j) = e;
+                            }
                         }
                         gen_cursor += len;
                         lm.data = FVec { ptr: dst, len, cap: 0 };
                     }
-                    lm.flags = flags;
+                    lm.flags = init_list_flags | match kind {
+                        8 => 0,
+                        13 => LIST_HAS_HEAP,
+                        _ => LIST_HAS_HEAP | LIST_HAS_MUT,
+                    };
                 }
                 1 => {
                     let len = r.vu32()? as usize;
@@ -47983,6 +48197,7 @@ mod fast_exec {
                         }
                         fv.len = len;
                     }
+                    lm.flags = init_list_flags;
                     lm.data = fv;
                 }
                 2 => {
@@ -48004,28 +48219,23 @@ mod fast_exec {
                         }
                         fv.len = len;
                     }
+                    lm.flags = init_list_flags;
                     lm.data = fv;
                 }
-                3 => {
+                3 | 9 | 10 => {
                     let len = r.vu32()? as usize;
                     if gen_cursor + len > total_gen_elems { return None; }
-                    let mut flags = init_list_flags;
                     unsafe {
                         let dst = gen_base.add(gen_cursor);
-                        for j in 0..len {
-                            let e = r.read_val_slab(&tuple_vals, list_base, nl, &map_shells)?;
-                            if e >= HEAP_BASE {
-                                flags |= LIST_HAS_HEAP;
-                                if (flags & LIST_HAS_MUT) == 0 && val_has_mut(e) {
-                                    flags |= LIST_HAS_MUT;
-                                }
-                            }
-                            *dst.add(j) = e;
-                        }
+                        r.read_vals_slab(dst, len, &tuple_vals, list_base, nl, &map_shells)?;
                         gen_cursor += len;
                         lm.data = FVec { ptr: dst, len, cap: 0 };
                     }
-                    lm.flags = flags;
+                    lm.flags = init_list_flags | match kind {
+                        3 => 0,
+                        9 => LIST_HAS_HEAP,
+                        _ => LIST_HAS_HEAP | LIST_HAS_MUT,
+                    };
                 }
                 _ => return None,
             }
@@ -57568,7 +57778,7 @@ mod fast_exec {
             use super::*;
             use std::sync::atomic::{AtomicU64, Ordering};
 
-            pub const MAGIC: &[u8; 8] = b"TFWRJT15";
+            pub const MAGIC: &[u8; 8] = b"TFWRJT16";
             pub const HEADER_LEN: usize = 56; // MAGIC(8) + key(16) + nfuncs(4) + n_stubs(4) + n_helpers(4) + reserved(4) + dir_chk(16)
             static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -59628,6 +59838,13 @@ mod fast_exec {
                     d.put64(k64, k, v);
                 }
                 let cnt = d.len() as i64;
+                if n == 4
+                    && cnt == 4
+                    && d.index64.cap == 0
+                    && d.index64.small_k == [IMM_DIR, IMM_DIR | 1, IMM_DIR | 2, IMM_DIR | 3]
+                {
+                    d.flags |= MAP_DIR4_CANON;
+                }
                 let df = d.flags;
                 as_map_mut(mv).check_register(df);
                 c.last_static = 0;
@@ -62728,8 +62945,16 @@ mod fast_exec {
                             }
                             if pure_cache_sync_dead(prog, cfid) {
                                 // Restore native inline JIT fast path permanently for dead/non-repeating sync fids!
-                                if f.cell_locals.is_empty() && f.captures.is_empty() {
-                                    jit.call_meta[cfid as usize].flags.store(1, std::sync::atomic::Ordering::Release);
+                                if f.cell_locals.is_empty() && f.captures.is_empty() && f.num_params <= 255 {
+                                    if (jit.call_meta[cfid as usize].flags.fetch_or(1, std::sync::atomic::Ordering::AcqRel) & 2) != 0 {
+                                        let entry_pc = if !f.default_entry_pcs.is_empty() {
+                                            f.default_entry_pcs[f.num_defaults as usize]
+                                        } else {
+                                            0
+                                        };
+                                        let ep = jit.pc_ptr(prog, cfid, entry_pc) as usize;
+                                        jit.call_meta[cfid as usize].entry_ptr.store(ep, std::sync::atomic::Ordering::Release);
+                                    }
                                 }
                             } else if pure_cache_fid_blacklisted(prog, cfid, arg_disc) {
                                 // Mixed fid (e.g. cyc_tables/dino_mk_tbl) on a known-impure arg branch
@@ -70599,10 +70824,8 @@ mod fast_exec {
                 a.mov_rm(R10, R10, OFF_SH_CALL_META);
                 a.shl_ri(R9, 4);
                 a.add_rr(R10, R9); // &call_meta[cfid]
-                a.mov_rm(R11, R10, 0); // entry_ptr
+                a.mov_rm(R11, R10, 0); // entry_ptr (0 until compiled && fast_ok!)
                 a.test_rr(R11, R11);
-                a.jcc(CC_E, lbl_cg_slow);
-                a.cmp8_m_i8(R10, 14, 0); // flags & 1 == fast_ok
                 a.jcc(CC_E, lbl_cg_slow);
                 a.mov_rr(RAX, RSI);
                 a.shr_ri(RAX, 32);
@@ -70665,9 +70888,7 @@ mod fast_exec {
                 a.mov_mr(R9, OFF_FF_RESUME_PTR, R8); // R8 now free!
                 a.mov_rm(RCX, R15, OFF_LOCAL_STATIC);
                 a.mov_mr(R9, OFF_FF_LOCAL_STATIC, RCX);
-                a.mov_rm(RCX, RDI, off_frames_len);
-                a.add_ri(RCX, 1);
-                a.mov_mr(RDI, off_frames_len, RCX);
+                a.inc_m64(RDI, off_frames_len);
                 // Write new frame at R9 + 64 (FastFrame is 64 bytes)
                 a.mov_mr(R9, 64 + OFF_FF_FID, RDX); // fid (+0) & pc=0 (+4) in ONE store!
                 a.mov_mr(R9, 64 + OFF_FF_FP, RAX);
@@ -70787,10 +71008,8 @@ mod fast_exec {
                         a.mov_rm(R10, R10, OFF_SH_CALL_META);
                         a.shl_ri(R9, 4);
                         a.add_rr(R10, R9); // &call_meta[cfid]
-                        a.mov_rm(R11, R10, 0); // entry_ptr
+                        a.mov_rm(R11, R10, 0); // entry_ptr (0 until compiled && fast_ok!)
                         a.test_rr(R11, R11);
-                        a.jcc(CC_E, lbl_cd_slow);
-                        a.cmp8_m_i8(R10, 14, 0); // fast_ok
                         a.jcc(CC_E, lbl_cd_slow);
                         a.cmp_rr(RBX, R12); // cost == 0!
                         a.jcc(CC_GE, lbl_cd_slow);
@@ -70835,10 +71054,8 @@ mod fast_exec {
                     a.mov_rm(R10, R10, OFF_SH_CALL_META);
                     a.shl_ri(R9, 4);
                     a.add_rr(R10, R9); // &call_meta[cfid]
-                    a.mov_rm(R11, R10, 0); // entry_ptr
+                    a.mov_rm(R11, R10, 0); // entry_ptr (0 until compiled && fast_ok!)
                     a.test_rr(R11, R11);
-                    a.jcc(CC_E, lbl_cgf_bail);
-                    a.cmp8_m_i8(R10, 14, 0); // fast_ok
                     a.jcc(CC_E, lbl_cgf_bail);
                     a.mov_rr(RAX, RSI);
                     a.shr_ri(RAX, 32);
@@ -70894,9 +71111,7 @@ mod fast_exec {
                     a.mov_mr(R9, OFF_FF_RESUME_PTR, R8);
                     a.mov_rm(RCX, R15, OFF_LOCAL_STATIC);
                     a.mov_mr(R9, OFF_FF_LOCAL_STATIC, RCX);
-                    a.mov_rm(RCX, RDI, off_frames_len);
-                    a.add_ri(RCX, 1);
-                    a.mov_mr(RDI, off_frames_len, RCX);
+                    a.inc_m64(RDI, off_frames_len);
                     a.mov_mr(R9, 64 + OFF_FF_FID, RDX);
                     a.mov_mr(R9, 64 + OFF_FF_FP, RAX);
                     a.mov_rm(RCX, RDI, off_iters_len);
@@ -70976,10 +71191,8 @@ mod fast_exec {
                             a.mov_rm(R10, R10, OFF_SH_CALL_META);
                             a.shl_ri(R9, 4);
                             a.add_rr(R10, R9); // &call_meta[cfid]
-                            a.mov_rm(R11, R10, 0); // entry_ptr
+                            a.mov_rm(R11, R10, 0); // entry_ptr (0 until compiled && fast_ok!)
                             a.test_rr(R11, R11);
-                            a.jcc(CC_E, lbl_cgf_bail);
-                            a.cmp8_m_i8(R10, 14, 0); // fast_ok
                             a.jcc(CC_E, lbl_cgf_bail);
                             a.cmp_rr(RBX, R12); // cost == 0!
                             a.jcc(CC_GE, lbl_cgf_bail);
@@ -71025,10 +71238,8 @@ mod fast_exec {
                 a.mov_rm(R11, R11, OFF_SH_CALL_META);
                 a.shl_ri(R10, 4);
                 a.add_rr(R10, R11); // &call_meta[cfid]
-                a.mov_rm(R11, R10, 0); // entry_ptr
+                a.mov_rm(R11, R10, 0); // entry_ptr (0 until compiled && fast_ok!)
                 a.test_rr(R11, R11);
-                a.jcc(CC_E, lbl_cd_slow);
-                a.cmp8_m_i8(R10, 14, 0); // fast_ok
                 a.jcc(CC_E, lbl_cd_slow);
                 a.mov_rr(RAX, RSI);
                 a.shr_ri(RAX, 32);
@@ -73637,11 +73848,44 @@ mod fast_exec {
                 a.mov_rr(R9, RAX);
                 a.jmp(lbl_ins_dense);
 
-                a.bind(lbl_k_have);
                 a.bind(lbl_not_in_dict_set_dict_pair2_stub);
                 a.cmp_rm(RCX, R15, OFF_UNASSIGNED);
                 a.jcc(CC_E, lbl_fb);
                 a.mov_rr(RDI, RDX); // save tagged dict for jit_dict_set_eq on resize/rehash!
+                a.mov_rr(R8, RDX);
+                a.and_rm(R8, R15, OFF_PTR_MASK);
+                a.mov_rm(RAX, R8, off_fmap_owner);
+                a.cmp_rm(RAX, R15, OFF_COW_UID);
+                a.jcc(CC_NE, lbl_fb);
+                // Inline DensePair16 fast path for pair2 keys (zero push/pop/nested call on hit!)
+                a.mov32_rm(RAX, R8, off_idx_cap);
+                a.cmp32_ri(RAX, IDX_CAP_DENSE_PAIR16 as i32);
+                a.jcc(CC_NE, lbl_nids_non_u8);
+                a.mov32_rr(RAX, RSI);
+                a.xor32_rm(RAX, R8, off_idx_small_v);
+                a.test32_ri(RAX, 0xfff0_fff0u32 as i32);
+                a.jcc(CC_NE, lbl_nids_non_u8);
+                a.mov32_rr(R9, RAX);
+                a.shr_ri(R9, 12);
+                a.and32_ri(RAX, 15);
+                a.or32_rr(RAX, R9);
+                a.mov_rm(R11, R8, off_idx_heap);
+                a.lea_r_sib(R10, R11, RAX, 3, 0);
+                a.mov_rm(R9, R10, 0);
+                a.cmp_rm(R9, R15, OFF_UNASSIGNED);
+                let sk_nids_p2_miss = a.jcc8_start(CC_E);
+                a.mov32_ri(RAX, 3); // found! (steps + 1 = 3 for pair2, RDX = 0)
+                a.xor32_rr(RDX, RDX);
+                a.ret();
+                a.jcc8_end(sk_nids_p2_miss);
+                a.push(RCX);
+                a.mov_rr(R9, RAX);
+                a.jmp(lbl_ins_dense);
+
+                a.bind(lbl_k_have);
+                a.cmp_rm(RCX, R15, OFF_UNASSIGNED);
+                a.jcc(CC_E, lbl_fb);
+                a.mov_rr(RDI, RDX);
                 a.mov_rr(R8, RDX);
                 a.and_rm(R8, R15, OFF_PTR_MASK);
                 a.mov_rm(RAX, R8, off_fmap_owner);
@@ -76851,7 +77095,7 @@ mod fast_exec {
             }
         }
 
-        /// Dominating `if k in d:` value capture analysis (outlined so compile_fn_lazy stays small).
+        /// Dominating `if k in d:` / `if k not in d:` value capture analysis (outlined so compile_fn_lazy stays small).
         #[inline(never)]
         fn compute_dom_in_caps(
             fid: u32,
@@ -76865,15 +77109,25 @@ mod fast_exec {
             ro_immutable_container: &[bool],
             fn_mut_mask: &[u8],
             reachable: &[bool],
-        ) -> Option<(u16, Vec<u16>, Vec<Option<(u16, u16)>>)> {
+        ) -> Option<(Vec<u16>, Vec<u16>, Vec<Option<(u16, u16)>>)> {
             let n = finsts.len();
             let nregs = func.num_regs as usize;
             let nlocals = func.num_locals as usize;
             if fid == 0 || n < 3 || nregs <= nlocals || nregs > 320 {
                 return None;
             }
-            let spare_r = (nregs - 1) as u16;
-            if finsts.iter().any(|&i| finst_uses_reg(i, spare_r)) {
+            // Collect up to 8 completely unused temp registers in nlocals..nregs.
+            let mut spare_pool: Vec<u16> = Vec::new();
+            for r in (nlocals..nregs).rev() {
+                let ru = r as u16;
+                if !finsts.iter().any(|&i| finst_uses_reg(i, ru)) {
+                    spare_pool.push(ru);
+                    if spare_pool.len() >= 8 {
+                        break;
+                    }
+                }
+            }
+            if spare_pool.is_empty() {
                 return None;
             }
             let rw_dict_ro = (fn_mut_mask.get(fid as usize).copied().unwrap_or(MUT_ALL) & (MUT_DICT | MUT_GLOBAL)) == 0;
@@ -76904,7 +77158,7 @@ mod fast_exec {
                 }
                 None
             };
-            let is_immut_dict = |vs: ValSrc| -> bool {
+            let is_always_immut_dict = |vs: ValSrc| -> bool {
                 match vs {
                     ValSrc::GlobalRo(g) => {
                         ro_immutable_container.get(g as usize).copied().unwrap_or(false)
@@ -76917,33 +77171,65 @@ mod fast_exec {
                     _ => false,
                 }
             };
+            let inst_may_mut_dict = |inst: FInst, dict_src: ValSrc| -> bool {
+                match dict_src {
+                    ValSrc::Local(dl) if finst_writes_reg(inst, dl) => return true,
+                    ValSrc::GlobalRw(rw) => match inst {
+                        FInst::StoreGlobal(g, _) | FInst::AugGlobal(g, ..) | FInst::DefGlobal(g, ..)
+                            if g as usize == n_ro + rw as usize => return true,
+                        FInst::CallGlobal(_, cfid, ..)
+                            if (fn_mut_mask.get(cfid as usize).copied().unwrap_or(MUT_ALL) & (MUT_DICT | MUT_GLOBAL)) != 0 => return true,
+                        _ => {}
+                    },
+                    _ => {}
+                }
+                match inst {
+                    FInst::SetIdx(..) | FInst::CallMethod(..) | FInst::CallDyn(..) => true,
+                    FInst::CallGlobal(_, cfid, ..) => {
+                        (fn_mut_mask.get(cfid as usize).copied().unwrap_or(MUT_ALL) & MUT_DICT) != 0
+                    }
+                    FInst::CallBuiltin(_, bidx, ..) => builtin_mutates_container(bidx),
+                    _ => false,
+                }
+            };
 
             let mut dom_in_spare = vec![u16::MAX; n];
             let mut dom_getidx: Vec<Option<(u16, u16)>> = vec![None; n];
-            let mut claimed = vec![false; n];
+            let mut claimed_mask = vec![0u8; n];
             let mut bypass = vec![false; n];
             let mut dom = vec![false; n];
-            let mut dirty_key = vec![false; n];
+            let mut dirty = vec![false; n];
             let mut wl: Vec<usize> = Vec::with_capacity(n.min(256));
-            let mut any = false;
+            let mut used_mask: u8 = 0;
 
             for pc_in in 0..n.saturating_sub(2) {
                 if !reachable[pc_in] || fused_in_kind[pc_in] != 0 || !dead_cond_jump[pc_in + 1] {
                     continue;
                 }
                 let FInst::CmpJumpFirst(ra, rb, _, code, else_pc) = finsts[pc_in] else { continue };
-                if code != COP_IN {
-                    continue;
-                }
+                let is_not_in = match code {
+                    COP_IN => false,
+                    COP_NOT_IN => true,
+                    _ => continue,
+                };
                 let Some(ValSrc::Local(key_local)) = resolve_src(pc_in, ra) else { continue };
                 if (key_local as usize) >= nlocals || func.cell_locals.contains(&key_local) {
                     continue;
                 }
                 let Some(dict_src) = resolve_src(pc_in, rb) else { continue };
-                if !is_immut_dict(dict_src) {
+                if !is_always_immut_dict(dict_src) {
                     continue;
                 }
-                // BFS 1: all PCs reachable from function entry WITHOUT taking the true edge (pc_in -> pc_in + 2).
+                let always_immut = true;
+                let (hit_pc, miss_pc) = if is_not_in {
+                    (else_pc as usize, pc_in + 2)
+                } else {
+                    (pc_in + 2, else_pc as usize)
+                };
+                if hit_pc >= n {
+                    continue;
+                }
+                // BFS 1: all PCs reachable from function entry WITHOUT taking the hit edge (pc_in -> hit_pc).
                 bypass.fill(false);
                 wl.clear();
                 let mut push_b = |t: usize, bypass: &mut [bool], wl: &mut Vec<usize>| {
@@ -76961,7 +77247,7 @@ mod fast_exec {
                     let p = wl[head];
                     head += 1;
                     if p == pc_in {
-                        push_b(else_pc as usize, &mut bypass, &mut wl);
+                        push_b(miss_pc, &mut bypass, &mut wl);
                         continue;
                     }
                     match finsts[p] {
@@ -76992,32 +77278,31 @@ mod fast_exec {
                         _ => push_b(p + 1, &mut bypass, &mut wl),
                     }
                 }
-                if bypass[pc_in + 2] {
+                if bypass[hit_pc] {
                     continue;
                 }
-                // BFS 2: dominated PCs reachable from pc_in + 2, tracking whether key_local was written.
+                // BFS 2: dominated PCs reachable from hit_pc, tracking whether key_local or dict_src was dirtied.
                 dom.fill(false);
-                dirty_key.fill(false);
+                dirty.fill(false);
                 wl.clear();
-                dom[pc_in + 2] = true;
-                wl.push(pc_in + 2);
+                dom[hit_pc] = true;
+                wl.push(hit_pc);
                 head = 0;
-                let mut overlap = false;
+                let mut overlap_mask = 0u8;
                 while head < wl.len() {
                     let p = wl[head];
                     head += 1;
-                    if claimed[p] {
-                        overlap = true;
-                        break;
-                    }
-                    let d_out = dirty_key[p] || finst_writes_reg(finsts[p], key_local);
+                    overlap_mask |= claimed_mask[p];
+                    let d_out = dirty[p]
+                        || finst_writes_reg(finsts[p], key_local)
+                        || (!always_immut && inst_may_mut_dict(finsts[p], dict_src));
                     let mut prop = |t: usize| {
                         if t < n && !bypass[t] {
-                            let need = !dom[t] || (d_out && !dirty_key[t]);
+                            let need = !dom[t] || (d_out && !dirty[t]);
                             if need {
                                 dom[t] = true;
                                 if d_out {
-                                    dirty_key[t] = true;
+                                    dirty[t] = true;
                                 }
                                 wl.push(t);
                             }
@@ -77051,13 +77336,14 @@ mod fast_exec {
                         _ => prop(p + 1),
                     }
                 }
-                if overlap {
+                // Pick the first spare slot not claimed anywhere inside `dom`.
+                let Some(slot_i) = (0..spare_pool.len()).find(|&si| (overlap_mask & (1u8 << si)) == 0) else {
                     continue;
-                }
+                };
                 // Collect dominated clean GetIdx(dst, dict_src, key_local) sites!
                 let mut hits: Vec<usize> = Vec::new();
                 for pg in 0..n {
-                    if dom[pg] && !dirty_key[pg] {
+                    if dom[pg] && !dirty[pg] && dom_getidx[pg].is_none() {
                         if let FInst::GetIdx(_, rt, ri) = finsts[pg] {
                             if resolve_src(pg, rt) == Some(dict_src)
                                 && resolve_src(pg, ri) == Some(ValSrc::Local(key_local))
@@ -77068,21 +77354,28 @@ mod fast_exec {
                     }
                 }
                 if !hits.is_empty() {
-                    fused_in_kind[pc_in] = 3;
+                    let spare_r = spare_pool[slot_i];
+                    let bit = 1u8 << slot_i;
+                    fused_in_kind[pc_in] = if is_not_in { 4 } else { 3 };
                     dom_in_spare[pc_in] = spare_r;
                     for &pg in &hits {
                         dom_getidx[pg] = Some((spare_r, key_local));
                     }
                     for p in 0..n {
                         if dom[p] {
-                            claimed[p] = true;
+                            claimed_mask[p] |= bit;
                         }
                     }
-                    any = true;
+                    used_mask |= bit;
                 }
             }
-            if any {
-                Some((spare_r, dom_in_spare, dom_getidx))
+            if used_mask != 0 {
+                let used_spares: Vec<u16> = spare_pool
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(si, &r)| if (used_mask & (1u8 << si)) != 0 { Some(r) } else { None })
+                    .collect();
+                Some((used_spares, dom_in_spare, dom_getidx))
             } else {
                 None
             }
@@ -80438,7 +80731,10 @@ mod fast_exec {
                     0
                 };
                 self.call_meta[fid as usize].def0_back.store(back, std::sync::atomic::Ordering::Relaxed);
-                self.call_meta[fid as usize].entry_ptr.store(self.mem as usize + entry_off, std::sync::atomic::Ordering::Release);
+                self.fn_compiled[fid as usize].store(2, std::sync::atomic::Ordering::Release);
+                if (self.call_meta[fid as usize].flags.fetch_or(2, std::sync::atomic::Ordering::AcqRel) & 1) != 0 {
+                    self.call_meta[fid as usize].entry_ptr.store(self.mem as usize + entry_off, std::sync::atomic::Ordering::Release);
+                }
                 let rem_prev = dc.remaining_cached.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
                 if rem_prev == 1 {
                     unsafe { madvise(dc.ptr as *mut u8, dc.len, MADV_DONTNEED); }
@@ -80898,7 +81194,12 @@ mod fast_exec {
                 let in_md320 = &sc.in_md320;
                 let in_dir320 = &sc.in_dir320;
                 let off_fmap_cow = std::mem::offset_of!(FMap, cow) as i32;
-                let off_fmap_idx64 = std::mem::offset_of!(FMap, data) as i32 + std::mem::offset_of!(FMapData, index64) as i32;
+                let off_fmap_data = std::mem::offset_of!(FMap, data) as i32;
+                let off_fmap_flags = off_fmap_data + std::mem::offset_of!(FMapData, flags) as i32;
+                let off_fmap_len = off_fmap_data + std::mem::offset_of!(FMapData, live_len) as i32;
+                let off_fmap_slots_ptr = off_fmap_data + std::mem::offset_of!(FMapData, slots) as i32 + std::mem::offset_of!(FSlotVec, ptr) as i32;
+                let off_fmap_idx64 = off_fmap_data + std::mem::offset_of!(FMapData, index64) as i32;
+                let off_idx_small_v = off_fmap_idx64 + std::mem::offset_of!(FlatIdx64, small_v) as i32;
                 let off_idx_heap = off_fmap_idx64 + std::mem::offset_of!(FlatIdx64, heap) as i32;
                 let off_idx_cap = off_fmap_idx64 + std::mem::offset_of!(FlatIdx64, cap) as i32;
                 let def_has = |pc: usize, r: u16| -> bool {
@@ -81025,9 +81326,14 @@ mod fast_exec {
                         }
                     }
                 }
-                let mut all_cold_dom_bail: Vec<(usize, usize, usize, usize, u16, usize, u16, bool)> = Vec::new();
+                let mut all_cold_dom_bail: Vec<(usize, usize, usize, usize, u16, usize, u16, bool, bool)> = Vec::new();
+                let mut all_cold_dget_dir: Vec<(usize, usize, usize)> = Vec::new();
+                let mut all_cold_dget_p2: Vec<(usize, usize, usize)> = Vec::new();
+                let mut all_cold_append_nh: Vec<(usize, usize, usize)> = Vec::new();
+                let mut all_cold_pop0: Vec<(usize, usize, usize)> = Vec::new();
+                let mut all_cold_len: Vec<(usize, usize, usize)> = Vec::new();
                 let (dom_in_spare, dom_getidx): (Vec<u16>, Vec<Option<(u16, u16)>>) =
-                    if let Some((spare_r, dis, dgi)) = compute_dom_in_caps(
+                    if let Some((used_spares, dis, dgi)) = compute_dom_in_caps(
                         fid,
                         func,
                         finsts,
@@ -81040,14 +81346,16 @@ mod fast_exec {
                         fn_mut_mask,
                         &sc.reachable,
                     ) {
-                        if !hregs.contains(&spare_r) {
-                            let mut hv = hregs.into_vec();
-                            hv.push(spare_r);
-                            hregs = hv.into_boxed_slice();
+                        let mut hv = hregs.into_vec();
+                        for &spare_r in &used_spares {
+                            if !hv.contains(&spare_r) {
+                                hv.push(spare_r);
+                            }
+                            if !ret_hregs.contains(&spare_r) {
+                                ret_hregs.push(spare_r);
+                            }
                         }
-                        if !ret_hregs.contains(&spare_r) {
-                            ret_hregs.push(spare_r);
-                        }
+                        hregs = hv.into_boxed_slice();
                         (dis, dgi)
                     } else {
                         (Vec::new(), Vec::new())
@@ -83771,27 +84079,38 @@ mod fast_exec {
                                 if !fused_cold_slow[ipc + 2] {
                                     a.jmp(pc_labels[ipc + 4]);
                                 }
-                            } else if fk == 3 {
-                                // Peephole 3: Dominating `if k in d:` value capture -> stash d[k] in spare_r!
+                            } else if fk == 3 || fk == 4 {
+                                // Peephole 3/4: Dominating `if k in d:` / `if k not in d:` value capture -> stash d[k] in spare_r!
+                                let is_not_in = fk == 4;
                                 let spare_r = dom_in_spare[ipc];
                                 let slow_f = mk_slow!(bail_pc);
                                 let lbl_dom_bail = a.new_label();
                                 let lbl_hit_ge = a.new_label();
                                 let lbl_miss_ge = a.new_label();
                                 let lbl_hit = a.new_label();
-                                all_cold_dom_bail.push((lbl_dom_bail, lbl_hit_ge, lbl_miss_ge, slow_f, spare_r, ipc + 1, dst_tmp, cur_nh.has(dst_tmp)));
+                                all_cold_dom_bail.push((lbl_dom_bail, lbl_hit_ge, lbl_miss_ge, slow_f, spare_r, ipc + 1, dst_tmp, cur_nh.has(dst_tmp), is_not_in));
                                 let vs_a = fwd_a.unwrap_or(ValSrc::Reg(ra));
                                 let vs_b = fwd_b.unwrap_or(ValSrc::Reg(rb));
                                 emit_val_src(&mut a, RSI, vs_a, lbl_dom_bail);
                                 emit_val_src(&mut a, RDX, vs_b, lbl_dom_bail);
+                                let b_is_dict = vs_b.is_dict(&cur_dict, global_kind, prog.n_ro_globals);
+                                let b_is_md = !b_is_dict && vs_b.is_maybe_dict(&cur_md, global_kind, prog.n_ro_globals);
                                 let a_is_num = vs_a.is_num(&cur_num);
                                 let a_is_pair2 = vs_a.is_pair2(&cur_pair2, global_kind, prog.n_ro_globals);
-                                let idg_stub = if a_is_num {
-                                    lbl_in_dict_get_dict_num_stub
-                                } else if a_is_pair2 {
-                                    lbl_in_dict_get_dict_pair2_stub
+                                let idg_stub = if b_is_dict || b_is_md {
+                                    if b_is_md {
+                                        a.cmp_rm(RDX, R15, OFF_NONE);
+                                        a.jcc(CC_E, lbl_dom_bail);
+                                    }
+                                    if a_is_num {
+                                        lbl_in_dict_get_dict_num_stub
+                                    } else if a_is_pair2 {
+                                        lbl_in_dict_get_dict_pair2_stub
+                                    } else {
+                                        lbl_in_dict_get_dict_stub
+                                    }
                                 } else {
-                                    lbl_in_dict_get_dict_stub
+                                    lbl_in_dict_get_stub
                                 };
                                 a.call_lbl(idg_stub);
                                 a.cmp32_ri(RDX, 2);
@@ -83803,7 +84122,7 @@ mod fast_exec {
                                 a.jcc(CC_GE, lbl_miss_ge);
                                 emit_clear_wait_at(&mut a, ipc);
                                 a.lea_r_disp(RBX, RDX, 1); // op + steps + 1 <= target
-                                a.jmp(pc_labels[else_pc as usize]);
+                                a.jmp(pc_labels[if is_not_in { ipc + 2 } else { else_pc as usize }]);
                                 a.bind(lbl_hit);
                                 a.shr_ri(RCX, 1); // steps = (2*steps + 1) >> 1
                                 a.lea_r_sib(RDX, RBX, RCX, 0, 0); // op + steps
@@ -83812,6 +84131,9 @@ mod fast_exec {
                                 emit_clear_wait_at(&mut a, ipc);
                                 a.lea_r_disp(RBX, RDX, 1); // op + steps + 1 <= target
                                 emit_val_set(&mut a, R13, (spare_r as i32) * 8, RAX);
+                                if is_not_in {
+                                    a.jmp(pc_labels[else_pc as usize]);
+                                }
                             } else {
                             let slow = mk_slow!(bail_pc);
                             let vs_a = fwd_a.unwrap_or(ValSrc::Reg(ra));
@@ -84238,19 +84560,55 @@ mod fast_exec {
                                     emit_charge!(ipc, 1, next_pc);
                                     all_cold_dget_u8.push((lbl_stub, lbl_non_u8, lbl_join, slow));
                                 } else if ri_is_pair2 {
-                                    a.call_lbl(lbl_dict_get_pair2_stub);
+                                    // Inline DensePair16 fast path for pair2-key dict[k] (zero call/ret!)
+                                    let lbl_stub = a.new_label();
+                                    let lbl_join = a.new_label();
+                                    a.mov_rr(R8, RSI);
+                                    a.and_rm(R8, R15, OFF_PTR_MASK);
+                                    a.cmp64_m_i8(R8, off_fmap_cow, 0);
+                                    a.jcc(CC_NE, lbl_stub);
+                                    a.mov32_rm(RCX, R8, off_idx_cap);
+                                    a.cmp32_ri(RCX, IDX_CAP_DENSE_PAIR16 as i32);
+                                    a.jcc(CC_NE, lbl_stub);
+                                    a.mov32_rr(RAX, RDX);
+                                    a.xor32_rm(RAX, R8, off_idx_small_v);
+                                    a.test32_ri(RAX, 0xfff0_fff0u32 as i32);
+                                    a.jcc(CC_NE, slow);
+                                    a.mov32_rr(RCX, RAX);
+                                    a.shr_ri(RCX, 12);
+                                    a.and32_ri(RAX, 15);
+                                    a.or32_rr(RAX, RCX);
+                                    a.mov_rm(R11, R8, off_idx_heap);
+                                    a.mov_rm_sib(RAX, R11, RAX, 3, 0);
                                     a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
                                     a.jcc(CC_E, slow);
+                                    emit_val_inc(&mut a, RAX);
+                                    a.bind(lbl_join);
                                     emit_val_set_r!(ed, RAX);
                                     finish_fs!(ed);
                                     emit_charge!(ipc, 2, next_pc);
+                                    all_cold_dget_p2.push((lbl_stub, lbl_join, slow));
                                 } else if ri_is_dir {
-                                    a.call_lbl(lbl_dict_get_s1_non_num_stub);
-                                    a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
-                                    a.jcc(CC_E, slow);
+                                    // Inline 1-load MAP_DIR4_CANON fast path for 4-dir dicts (pm, tm, STEP, etc.)!
+                                    let lbl_stub = a.new_label();
+                                    let lbl_join = a.new_label();
+                                    a.mov_rr(R8, RSI);
+                                    a.and_rm(R8, R15, OFF_PTR_MASK);
+                                    a.cmp64_m_i8(R8, off_fmap_cow, 0);
+                                    a.jcc(CC_NE, lbl_stub);
+                                    a.test8_m_i8(R8, off_fmap_flags, MAP_DIR4_CANON);
+                                    a.jcc(CC_E, lbl_stub);
+                                    a.mov32_rr(RAX, RDX);
+                                    a.and32_ri(RAX, 3);
+                                    a.shl_ri(RAX, 4);
+                                    a.mov_rm(R10, R8, off_fmap_slots_ptr);
+                                    a.mov_rm_sib(RAX, R10, RAX, 0, 8);
+                                    emit_val_inc(&mut a, RAX);
+                                    a.bind(lbl_join);
                                     emit_val_set_r!(ed, RAX);
                                     finish_fs!(ed);
                                     emit_charge!(ipc, 1, next_pc);
+                                    all_cold_dget_dir.push((lbl_stub, lbl_join, slow));
                                 } else {
                                     a.call_lbl(lbl_dict_get_stub);
                                     a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
@@ -85501,14 +85859,31 @@ mod fast_exec {
                             emit_val_src(&mut a, RSI, vs_obj, slow);
                             emit_val_src(&mut a, RDX, vs_arg, slow);
                             emit_mark_pass_bad(&mut a, ipc);
-                            let app_stub = if vs_obj.is_list(&cur_list, global_kind, prog.n_ro_globals) {
-                                if vs_arg.is_nh(&cur_nh) { lbl_list_append_list_nh_stub } else { lbl_list_append_list_stub }
+                            let obj_is_list = vs_obj.is_list(&cur_list, global_kind, prog.n_ro_globals);
+                            if obj_is_list && vs_arg.is_nh(&cur_nh) {
+                                // Inline 10-insn owned non-heap list.append fast path (zero call/ret/test!)
+                                let lbl_cold_app = a.new_label();
+                                let lbl_join = a.new_label();
+                                a.mov_rr(R8, RSI);
+                                a.and_rm(R8, R15, OFF_PTR_MASK);
+                                a.mov_rm(RAX, R8, 8);
+                                a.cmp_rm(RAX, R15, OFF_COW_UID);
+                                a.jcc(CC_NE, lbl_cold_app);
+                                a.mov_rm(R9, R8, 24);
+                                a.cmp_rm(R9, R8, 32);
+                                a.jcc(CC_AE, lbl_cold_app);
+                                a.mov_rm(R11, R8, 16);
+                                a.mov_mr_sib(R11, R9, 3, 0, RDX);
+                                a.add_ri(R9, 1);
+                                a.mov_mr(R8, 24, R9);
+                                a.bind(lbl_join);
+                                all_cold_append_nh.push((lbl_cold_app, lbl_join, slow));
                             } else {
-                                lbl_list_append_stub
-                            };
-                            a.call_lbl(app_stub);
-                            a.test32_rr(RAX, RAX);
-                            a.jcc(CC_NE, slow);
+                                let app_stub = if obj_is_list { lbl_list_append_list_stub } else { lbl_list_append_stub };
+                                a.call_lbl(app_stub);
+                                a.test32_rr(RAX, RAX);
+                                a.jcc(CC_NE, slow);
+                            }
                             if !(cur_nh.has(dst) && is_tmp_dead(dst, next_pc)) {
                                 a.mov_rm(RAX, R15, OFF_NONE);
                                 emit_val_set_r!(dst, RAX);
@@ -85520,10 +85895,29 @@ mod fast_exec {
                             let vs_obj = fwd_a.unwrap_or(ValSrc::Reg(r_obj));
                             emit_val_src(&mut a, RSI, vs_obj, slow);
                             emit_mark_pass_bad(&mut a, ipc);
-                            a.mov_rr(RDI, R15);
-                            a.call_helper(H_LIST_POP0);
-                            a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
-                            a.jcc(CC_E, slow);
+                            if vs_obj.is_list(&cur_list, global_kind, prog.n_ro_globals) {
+                                // Inline 9-insn owned list.pop() fast path (zero C-ABI call!)
+                                let lbl_cold_pop = a.new_label();
+                                let lbl_join = a.new_label();
+                                a.mov_rr(R8, RSI);
+                                a.and_rm(R8, R15, OFF_PTR_MASK);
+                                a.mov_rm(RAX, R8, 8);
+                                a.cmp_rm(RAX, R15, OFF_COW_UID);
+                                a.jcc(CC_NE, lbl_cold_pop);
+                                a.mov_rm(R9, R8, 24);
+                                a.sub_ri(R9, 1);
+                                a.jcc(CC_S, lbl_cold_pop);
+                                a.mov_mr(R8, 24, R9);
+                                a.mov_rm(R11, R8, 16);
+                                a.mov_rm_sib(RAX, R11, R9, 3, 0);
+                                a.bind(lbl_join);
+                                all_cold_pop0.push((lbl_cold_pop, lbl_join, slow));
+                            } else {
+                                a.mov_rr(RDI, R15);
+                                a.call_helper(H_LIST_POP0);
+                                a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
+                                a.jcc(CC_E, slow);
+                            }
                             emit_val_set_r!(dst, RAX);
                             emit_charge!(ipc, 1, next_pc);
                         }
@@ -85582,9 +85976,35 @@ mod fast_exec {
                             let slow = mk_slow!(bail_pc);
                             let vs_a = fwd_a.unwrap_or(ValSrc::Reg(arg_start));
                             emit_val_src(&mut a, RAX, vs_a, slow);
-                            a.call_lbl(lbl_len_stub);
-                            a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
-                            a.jcc(CC_E, slow);
+                            if vs_a.is_list(&cur_list, global_kind, prog.n_ro_globals) {
+                                let lbl_cold_l = a.new_label();
+                                let lbl_join = a.new_label();
+                                a.mov_rr(R8, RAX);
+                                a.and_rm(R8, R15, OFF_PTR_MASK);
+                                a.cmp64_m_i8(R8, 40, 0);
+                                a.jcc(CC_NE, lbl_cold_l);
+                                a.mov_rm(RCX, R8, 24);
+                                a.cvtsi2sd_xr64(0, RCX);
+                                a.movq_rx(RAX, 0);
+                                a.bind(lbl_join);
+                                all_cold_len.push((lbl_cold_l, lbl_join, slow));
+                            } else if vs_a.is_map(&cur_dict, &cur_set, global_kind, prog.n_ro_globals) {
+                                let lbl_cold_l = a.new_label();
+                                let lbl_join = a.new_label();
+                                a.mov_rr(R8, RAX);
+                                a.and_rm(R8, R15, OFF_PTR_MASK);
+                                a.cmp64_m_i8(R8, off_fmap_cow, 0);
+                                a.jcc(CC_NE, lbl_cold_l);
+                                a.mov_rm(RCX, R8, off_fmap_len);
+                                a.cvtsi2sd_xr64(0, RCX);
+                                a.movq_rx(RAX, 0);
+                                a.bind(lbl_join);
+                                all_cold_len.push((lbl_cold_l, lbl_join, slow));
+                            } else {
+                                a.call_lbl(lbl_len_stub);
+                                a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
+                                a.jcc(CC_E, slow);
+                            }
                             emit_val_set_r!(ed, RAX);
                             finish_fs!(ed);
                             emit_charge!(ipc, 1, next_pc);
@@ -87047,7 +87467,48 @@ mod fast_exec {
                     cold.add_rr(RBX, RCX);
                     cold.jmp(lbl_hit_store);
                 }
-                for &(lbl_bail, lbl_hit_ge, lbl_miss_ge, slow_f, spare_r, next_pc_i, dst_tmp, dst_nh) in all_cold_dom_bail.iter() {
+                for &(lbl_stub, lbl_join, slow) in all_cold_dget_dir.iter() {
+                    cold.bind(lbl_stub);
+                    a.labels[lbl_stub] = cold.labels[lbl_stub];
+                    cold.call_lbl(lbl_dict_get_s1_non_num_stub);
+                    cold.cmp_rm(RAX, R15, OFF_UNASSIGNED);
+                    cold.jcc(CC_E, slow);
+                    cold.jmp(lbl_join);
+                }
+                for &(lbl_stub, lbl_join, slow) in all_cold_dget_p2.iter() {
+                    cold.bind(lbl_stub);
+                    a.labels[lbl_stub] = cold.labels[lbl_stub];
+                    cold.call_lbl(lbl_dict_get_pair2_stub);
+                    cold.cmp_rm(RAX, R15, OFF_UNASSIGNED);
+                    cold.jcc(CC_E, slow);
+                    cold.jmp(lbl_join);
+                }
+                for &(lbl_cold_app, lbl_join, slow) in all_cold_append_nh.iter() {
+                    cold.bind(lbl_cold_app);
+                    a.labels[lbl_cold_app] = cold.labels[lbl_cold_app];
+                    cold.call_lbl(lbl_list_append_list_nh_stub);
+                    cold.test32_rr(RAX, RAX);
+                    cold.jcc(CC_NE, slow);
+                    cold.jmp(lbl_join);
+                }
+                for &(lbl_cold_pop, lbl_join, slow) in all_cold_pop0.iter() {
+                    cold.bind(lbl_cold_pop);
+                    a.labels[lbl_cold_pop] = cold.labels[lbl_cold_pop];
+                    cold.mov_rr(RDI, R15);
+                    cold.call_helper(H_LIST_POP0);
+                    cold.cmp_rm(RAX, R15, OFF_UNASSIGNED);
+                    cold.jcc(CC_E, slow);
+                    cold.jmp(lbl_join);
+                }
+                for &(lbl_cold_l, lbl_join, slow) in all_cold_len.iter() {
+                    cold.bind(lbl_cold_l);
+                    a.labels[lbl_cold_l] = cold.labels[lbl_cold_l];
+                    cold.call_lbl(lbl_len_stub);
+                    cold.cmp_rm(RAX, R15, OFF_UNASSIGNED);
+                    cold.jcc(CC_E, slow);
+                    cold.jmp(lbl_join);
+                }
+                for &(lbl_bail, lbl_hit_ge, lbl_miss_ge, slow_f, spare_r, next_pc_i, dst_tmp, dst_nh, is_not_in) in all_cold_dom_bail.iter() {
                     cold.bind(lbl_bail);
                     a.labels[lbl_bail] = cold.labels[lbl_bail];
                     cold.mov_rm(RAX, R15, OFF_UNASSIGNED);
@@ -87058,8 +87519,12 @@ mod fast_exec {
                     a.labels[lbl_hit_ge] = cold.labels[lbl_hit_ge];
                     cold.mov_rr(RBX, RDX);
                     emit_val_set(&mut cold, R13, (spare_r as i32) * 8, RAX);
-                    cold.mov32_ri(RCX, 1);
-                    cold.or_rm(RCX, R15, OFF_FALSE);
+                    if is_not_in {
+                        cold.mov_rm(RCX, R15, OFF_FALSE);
+                    } else {
+                        cold.mov32_ri(RCX, 1);
+                        cold.or_rm(RCX, R15, OFF_FALSE);
+                    }
                     if dst_nh {
                         cold.mov_mr(R13, (dst_tmp as i32) * 8, RCX);
                     } else {
@@ -87075,7 +87540,12 @@ mod fast_exec {
                     cold.bind(lbl_miss_ge);
                     a.labels[lbl_miss_ge] = cold.labels[lbl_miss_ge];
                     cold.mov_rr(RBX, RDX);
-                    cold.mov_rm(RCX, R15, OFF_FALSE);
+                    if is_not_in {
+                        cold.mov32_ri(RCX, 1);
+                        cold.or_rm(RCX, R15, OFF_FALSE);
+                    } else {
+                        cold.mov_rm(RCX, R15, OFF_FALSE);
+                    }
                     if dst_nh {
                         cold.mov_mr(R13, (dst_tmp as i32) * 8, RCX);
                     } else {
@@ -87319,8 +87789,10 @@ mod fast_exec {
                     0
                 };
                 self.call_meta[fid as usize].def0_back.store(back, std::sync::atomic::Ordering::Relaxed);
-                self.call_meta[fid as usize].entry_ptr.store(self.mem as usize + entry_off, std::sync::atomic::Ordering::Release);
                 flag.store(2, std::sync::atomic::Ordering::Release);
+                if (self.call_meta[fid as usize].flags.fetch_or(2, std::sync::atomic::Ordering::AcqRel) & 1) != 0 {
+                    self.call_meta[fid as usize].entry_ptr.store(self.mem as usize + entry_off, std::sync::atomic::Ordering::Release);
+                }
             }
         }
 
@@ -89775,6 +90247,13 @@ mod fast_exec {
                     }
                 }
                 let cnt = d.len() as i64;
+                if npairs == 4
+                    && cnt == 4
+                    && d.index64.cap == 0
+                    && d.index64.small_k == [IMM_DIR, IMM_DIR | 1, IMM_DIR | 2, IMM_DIR | 3]
+                {
+                    d.flags |= MAP_DIR4_CANON;
+                }
                 let mv = FMap::new_val(&drone.cow_ctx, d);
                 drone.last_static = false;
                 val_set(&mut drone.regs[fp + dst as usize], mv);
