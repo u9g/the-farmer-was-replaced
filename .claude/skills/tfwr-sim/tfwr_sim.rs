@@ -67962,7 +67962,7 @@ mod fast_exec {
             use super::*;
             use std::sync::atomic::{AtomicU64, Ordering};
 
-            pub const MAGIC: &[u8; 8] = b"TFWRJT33";
+            pub const MAGIC: &[u8; 8] = b"TFWRJT34";
             pub const HEADER_LEN: usize = 56; // MAGIC(8) + key(16) + nfuncs(4) + n_stubs(4) + n_helpers(4) + reserved(4) + dir_chk(16)
             /// Directory entry of one function: record offset(4), record length(4), and the hash of
             /// everything its machine code was made from (16, see `compute_jit_dep_hashes`). The
