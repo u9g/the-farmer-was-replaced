@@ -124633,7 +124633,9 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
     }
 
     #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-    #[inline(never)]
+    // Inlined into its only caller: the scheduler leaves the return stack stale (every drone yield abandons a call), so a
+    // `ret` from a separate function here mispredicted 86% of the time.
+    #[inline(always)]
     #[target_feature(enable = "avx2,bmi1,bmi2,popcnt")]
     #[allow(clippy::too_many_arguments)]
     unsafe fn run_tramp_sched_avx2(
