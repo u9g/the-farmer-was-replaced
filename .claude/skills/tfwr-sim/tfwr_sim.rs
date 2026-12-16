@@ -92619,6 +92619,12 @@ mod fast_exec {
                 spawn_ret: Vec<u32>,
                 tup_el_idx: Vec<u32>,
                 tup_els: Vec<[u32; 16]>,
+                /// Moves on every change to a class (a node made, two classes joined, tuple slots
+                /// given, and the `esc` marks set by the post-passes). The post-passes below visit
+                /// every node and work on its class: a class that was worked on without anything
+                /// changing is not worked on again while this stands still, since doing so would
+                /// repeat exactly the same reads and change nothing again. Starts at 1.
+                epoch: u64,
             }
             impl ContUf {
                 fn with_cap(n: usize) -> Self {
@@ -92635,10 +92641,12 @@ mod fast_exec {
                         spawn_ret: vec![u32::MAX; n],
                         tup_el_idx: vec![u32::MAX; n],
                         tup_els: Vec::new(),
+                        epoch: 1,
                     }
                 }
                 #[inline]
                 fn new_node(&mut self) -> u32 {
+                    self.epoch += 1;
                     let id = self.parent.len() as u32;
                     self.parent.push(id);
                     self.esc.push(false);
@@ -92668,6 +92676,7 @@ mod fast_exec {
                         let rx = self.find(x) as usize;
                         let ry = self.find(y) as usize;
                         if rx == ry { continue; }
+                        self.epoch += 1;
                         self.parent[ry] = rx as u32;
                         self.esc[rx] |= self.esc[ry];
                         self.mutated[rx] |= self.mutated[ry];
@@ -92751,6 +92760,7 @@ mod fast_exec {
                     let r = self.find(n) as usize;
                     let idx = if self.tup_el_idx[r] == u32::MAX {
                         let ni = self.tup_els.len() as u32;
+                        self.epoch += 1;
                         self.tup_els.push([u32::MAX; 16]);
                         self.tup_el_idx[r] = ni;
                         ni as usize
@@ -92861,10 +92871,15 @@ mod fast_exec {
                     if bm_cand[l].is_some() && !bm_bad[l] { any_bm = true; }
                 }
                 if any_bm {
+                    // Each candidate local is judged on its own, so only those still standing are visited
+                    // (a function has a handful of them at most, against up to hundreds of locals).
+                    let mut bm_live: Vec<usize> = (0..nl).filter(|&l| bm_cand[l].is_some() && !bm_bad[l]).collect();
                     for (pc, &inst) in insts.iter().enumerate() {
-                        for l in 0..nl {
-                            if bm_cand[l].is_none() || bm_bad[l] { continue; }
+                        let mut k = 0usize;
+                        while k < bm_live.len() {
+                            let l = bm_live[k];
                             let lu = l as u16;
+                            let mut bad = false;
                             if finst_writes_reg(inst, lu) {
                                 let ok_w = match inst {
                                     FInst::DotAttr(d, ..) if d == lu => true,
@@ -92873,13 +92888,20 @@ mod fast_exec {
                                     }
                                     _ => false,
                                 };
-                                if !ok_w { bm_bad[l] = true; }
+                                if !ok_w { bad = true; }
                             } else if finst_uses_reg(inst, lu) {
                                 let ok_u = matches!(inst, FInst::CallDyn(_, f, a0, 1, _) if f == lu && a0 != lu)
                                     || matches!(inst, FInst::LoadLocal(t, s) if s == lu && (t as usize) >= nl && pc + 1 < ni && matches!(insts[pc + 1], FInst::CallDyn(_, f, a0, 1, _) if f == t && a0 != t));
-                                if !ok_u { bm_bad[l] = true; }
+                                if !ok_u { bad = true; }
+                            }
+                            if bad {
+                                bm_bad[l] = true;
+                                bm_live.swap_remove(k);
+                            } else {
+                                k += 1;
                             }
                         }
+                        if bm_live.is_empty() { break; }
                     }
                     // Also invalidate if target `obj` is reassigned after DotAttr (conservative: require `obj` written <= 1 time or only before first CallDyn — simplest: check if `obj` is written anywhere after DotAttr by checking `obj` is never written in a loop? Even simpler: in `bm_cand[l] == Some(obj)`, if `obj` is modified via `StoreLocal` anywhere, we still union `obj` in UF, which is ALWAYS sound because `obj` is a single UF node!! Wait: if `obj` is reassigned, `obj`'s UF node ALREADY merges all values of `obj`, so unioning `a0` into `val_child(obj)` is STILL 100% SOUND!)
                 }
@@ -93458,6 +93480,7 @@ mod fast_exec {
                     }
                 }
             }
+            let mut pp_stamp: Vec<u64> = Vec::new();
             // Soundness post-pass 1: link ForNext targets to val_child/key_child for unambiguous non-escaped containers,
             // and unify tup_el with val_child for any `may_list` class.
             let mut iter_linked = vec![false; iter_mut_links.len()];
@@ -93486,6 +93509,9 @@ mod fast_exec {
                     if uf.may_list[r] || uf.may_dict[r] || uf.need_vc_merge[r] {
                         let ti = uf.tup_el_idx[r];
                         if ti != u32::MAX {
+                            // one visit per class and state instead of one per member (see `ContUf::epoch`)
+                            if pp_stamp.get(r).copied() == Some(uf.epoch) { continue; }
+                            let e0 = uf.epoch;
                             let arr = uf.tup_els[ti as usize];
                             for j in 0..16 {
                                 let tj = arr[j];
@@ -93496,6 +93522,10 @@ mod fast_exec {
                                         ch = true;
                                     }
                                 }
+                            }
+                            if uf.epoch == e0 {
+                                if pp_stamp.len() <= r { pp_stamp.resize(uf.parent.len(), 0); }
+                                pp_stamp[r] = e0;
                             }
                         }
                     }
@@ -93510,6 +93540,7 @@ mod fast_exec {
                 }
             }
             // Soundness post-pass 2: for any unlinked ForNext (dn, tn), propagate esc both ways; and propagate esc downward.
+            uf.epoch += 1; // the marks left by post-pass 1 say nothing about this pass
             for _ in 0..6 {
                 let mut ch = false;
                 for (idx, &(dn, tn)) in iter_mut_links.iter().enumerate() {
@@ -93518,7 +93549,7 @@ mod fast_exec {
                     let rt = uf.find(tn) as usize;
                     if uf.esc[rt] && !uf.esc[rd] {
                         uf.esc[rd] = true;
-                        ch = true;
+                        ch = true; uf.epoch += 1;
                     }
                     if uf.mutated[rd] || uf.esc[rd] {
                         let vc = uf.val_child[rt];
@@ -93526,7 +93557,7 @@ mod fast_exec {
                             let rvc = uf.find(vc) as usize;
                             if !uf.esc[rvc] {
                                 uf.esc[rvc] = true;
-                                ch = true;
+                                ch = true; uf.epoch += 1;
                             }
                         }
                     }
@@ -93534,20 +93565,23 @@ mod fast_exec {
                 for i in 0..uf.parent.len() {
                     let r = uf.find(i as u32) as usize;
                     if uf.esc[r] {
+                        // one visit per class and state instead of one per member (see `ContUf::epoch`)
+                        if pp_stamp.get(r).copied() == Some(uf.epoch) { continue; }
+                        let e0 = uf.epoch;
                         let vc = uf.val_child[r];
                         if vc != u32::MAX {
                             let rv = uf.find(vc) as usize;
-                            if !uf.esc[rv] { uf.esc[rv] = true; ch = true; }
+                            if !uf.esc[rv] { uf.esc[rv] = true; ch = true; uf.epoch += 1; }
                         }
                         let kc = uf.key_child[r];
                         if kc != u32::MAX {
                             let rk_c = uf.find(kc) as usize;
-                            if !uf.esc[rk_c] { uf.esc[rk_c] = true; ch = true; }
+                            if !uf.esc[rk_c] { uf.esc[rk_c] = true; ch = true; uf.epoch += 1; }
                         }
                         let sr = uf.spawn_ret[r];
                         if sr != u32::MAX {
                             let rsr = uf.find(sr) as usize;
-                            if !uf.esc[rsr] { uf.esc[rsr] = true; ch = true; }
+                            if !uf.esc[rsr] { uf.esc[rsr] = true; ch = true; uf.epoch += 1; }
                         }
                         let ti = uf.tup_el_idx[r];
                         if ti != u32::MAX {
@@ -93556,9 +93590,13 @@ mod fast_exec {
                                 let tj = arr[j];
                                 if tj != u32::MAX {
                                     let rtj = uf.find(tj) as usize;
-                                    if !uf.esc[rtj] { uf.esc[rtj] = true; ch = true; }
+                                    if !uf.esc[rtj] { uf.esc[rtj] = true; ch = true; uf.epoch += 1; }
                                 }
                             }
+                        }
+                        if uf.epoch == e0 {
+                            if pp_stamp.len() <= r { pp_stamp.resize(uf.parent.len(), 0); }
+                            pp_stamp[r] = e0;
                         }
                     }
                 }
@@ -93574,25 +93612,33 @@ mod fast_exec {
                 }
             }
             // Final downward `esc` propagation after allocating val_child/key_child for all pc_vk entries!
+            uf.epoch += 1;
             for _ in 0..4 {
                 let mut ch = false;
                 for i in 0..uf.parent.len() {
                     let r = uf.find(i as u32) as usize;
                     if uf.esc[r] {
+                        // one visit per class and state instead of one per member (see `ContUf::epoch`)
+                        if pp_stamp.get(r).copied() == Some(uf.epoch) { continue; }
+                        let e0 = uf.epoch;
                         let vc = uf.val_child[r];
                         if vc != u32::MAX {
                             let rv = uf.find(vc) as usize;
-                            if !uf.esc[rv] { uf.esc[rv] = true; ch = true; }
+                            if !uf.esc[rv] { uf.esc[rv] = true; ch = true; uf.epoch += 1; }
                         }
                         let kc = uf.key_child[r];
                         if kc != u32::MAX {
                             let rk_c = uf.find(kc) as usize;
-                            if !uf.esc[rk_c] { uf.esc[rk_c] = true; ch = true; }
+                            if !uf.esc[rk_c] { uf.esc[rk_c] = true; ch = true; uf.epoch += 1; }
                         }
                         let sr = uf.spawn_ret[r];
                         if sr != u32::MAX {
                             let rsr = uf.find(sr) as usize;
-                            if !uf.esc[rsr] { uf.esc[rsr] = true; ch = true; }
+                            if !uf.esc[rsr] { uf.esc[rsr] = true; ch = true; uf.epoch += 1; }
+                        }
+                        if uf.epoch == e0 {
+                            if pp_stamp.len() <= r { pp_stamp.resize(uf.parent.len(), 0); }
+                            pp_stamp[r] = e0;
                         }
                     }
                 }
@@ -93806,6 +93852,21 @@ mod fast_exec {
                 let mut bb_k: Vec<u8> = vec![GK_UNK; nregs];
                 let mut bb_t: Vec<TupInfo> = vec![TI_UNK; nregs];
                 let mut r_ro_dir: Vec<u32> = vec![u32::MAX; nregs];
+                // The entries of `bb_k`/`bb_t` (temporaries only) and of `r_ro_dir` written since they were
+                // last all at their defaults: resetting those is resetting everything.
+                let mut bb_dirty: Vec<u32> = Vec::new();
+                let mut ro_dirty: Vec<u32> = Vec::new();
+                macro_rules! reset_scratch {
+                    () => {{
+                        for &x in &ro_dirty { r_ro_dir[x as usize] = u32::MAX; }
+                        ro_dirty.clear();
+                        for &x in &bb_dirty {
+                            bb_k[x as usize] = GK_UNK;
+                            bb_t[x as usize] = TI_UNK;
+                        }
+                        bb_dirty.clear();
+                    }};
+                }
                 let mut do_prop = false;
                 let pc_uf_slice = &uf_pc_vk[fid][..];
                 let mut pc_uf_idx = 0usize;
@@ -93823,9 +93884,7 @@ mod fast_exec {
                     let mut changed = false;
                     pc_uf_idx = 0;
                     dyn_for_k = (usize::MAX, GK_UNK, TI_UNK);
-                    r_ro_dir.fill(u32::MAX);
-                    bb_k.fill(GK_UNK);
-                    bb_t.fill(TI_UNK);
+                    reset_scratch!();
                     for (pc, &inst) in insts.iter().enumerate() {
                         while pc_uf_idx < pc_uf_slice.len() && (pc_uf_slice[pc_uf_idx].0 as usize) < pc {
                             pc_uf_idx += 1;
@@ -93836,11 +93895,7 @@ mod fast_exec {
                             (usize::MAX, usize::MAX)
                         };
                         if is_tgt_f[pc] {
-                            r_ro_dir.fill(u32::MAX);
-                            for r in nlocals..nregs {
-                                bb_k[r] = GK_UNK;
-                                bb_t[r] = TI_UNK;
-                            }
+                            reset_scratch!();
                         }
                         macro_rules! get_k {
                             ($r:expr) => {{
@@ -93885,6 +93940,7 @@ mod fast_exec {
                                     } else {
                                         bb_k[ru] = $k;
                                         bb_t[ru] = $t;
+                                        bb_dirty.push(ru as u32);
                                     }
                                 }
                             }};
@@ -94507,6 +94563,7 @@ mod fast_exec {
                                 }
                                 if (d as usize) < nregs {
                                     r_ro_dir[d as usize] = if fid != 0 && (g as usize) < n_ro && ro_const_dir_dict[g as usize].is_some() { g } else { u32::MAX };
+                                    ro_dirty.push(d as u32);
                                 }
                             }
                             FInst::LoadCell(d, lid) => {
