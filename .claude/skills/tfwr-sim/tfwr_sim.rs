@@ -106785,7 +106785,6 @@ mod fast_exec {
                     let fn_has_dot_attr = finsts.iter().any(|i| matches!(i, FInst::DotAttr(..) | FInst::CallDyn(..)));
                     let has_wait_inst = finsts.iter().any(|i| matches!(i, FInst::WaitPreTime(_) | FInst::WaitPreItemSpin));
 
-                    let live_in = compute_liveness(func, finsts);
                     // Collect candidate spans: whole function (if SE-free & num_defaults == 0) + all structured For loops + WhileLoops
                     let mut spans: Vec<(usize, usize, bool, bool)> = Vec::new(); // (start_pc, end_pc, is_while, is_whole_fn)
                     if func.num_defaults == 0 && n >= 8 && n <= max_li {
@@ -106877,6 +106876,25 @@ mod fast_exec {
                     for &(start_pc, end_pc, is_while, is_whole_fn) in &spans {
                         let span_len = end_pc - start_pc;
                         if span_len < 7 || span_len > max_li {
+                            continue;
+                        }
+                        // Everything below is side-effect free until the "Only compile SE-free whole functions"
+                        // filter, which rejects every span that is not a whole function with a reducible `while`.
+                        // Apply those two (cheap) conditions first: most functions stop here, before the for-loop
+                        // search, the per-instruction scan and the liveness dataflow.
+                        if !is_whole_fn {
+                            continue;
+                        }
+                        let has_reducible_while = (start_pc..end_pc).any(|lcp| {
+                            let lh = match finsts[lcp] {
+                                FInst::LoopCond(_, b, e, _) if (e as usize) == lcp + 1 => b as usize,
+                                FInst::CmpLoopCond(_, _, _, b, e) if (e as usize) == lcp + 1 => b as usize,
+                                FInst::CmpImmLoopCond(_, _, _, b, e) if (e as usize) == lcp + 1 => b as usize,
+                                _ => return false,
+                            };
+                            lh >= start_pc && lh < lcp && lcp - lh <= 48 && matches!(finsts[lcp - 1], FInst::YieldPoint)
+                        });
+                        if !has_reducible_while {
                             continue;
                         }
                         // Check no external jump enters (start_pc .. end_pc)
@@ -107071,6 +107089,8 @@ mod fast_exec {
                                 }
                             }
                         }
+                        // Only the whole-function span gets here, so this runs at most once per function.
+                        let live_in = compute_liveness(func, finsts);
                         let mut live_in_bits = Bits320::ZERO;
                         for wi in 0..5 { live_in_bits.0[wi] = reg_bits.0[wi] & live_in[start_pc].0[wi]; }
                         let n_live_in: usize = live_in_bits.0.iter().map(|w| w.count_ones() as usize).sum();
@@ -107095,15 +107115,6 @@ mod fast_exec {
                             }
                         });
                         let mut allow_multi_drone = false;
-                        let has_reducible_while = (start_pc..end_pc).any(|lcp| {
-                            let lh = match finsts[lcp] {
-                                FInst::LoopCond(_, b, e, _) if (e as usize) == lcp + 1 => b as usize,
-                                FInst::CmpLoopCond(_, _, _, b, e) if (e as usize) == lcp + 1 => b as usize,
-                                FInst::CmpImmLoopCond(_, _, _, b, e) if (e as usize) == lcp + 1 => b as usize,
-                                _ => return false,
-                            };
-                            lh >= start_pc && lh < lcp && lcp - lh <= 48 && matches!(finsts[lcp - 1], FInst::YieldPoint)
-                        });
                         if n_se > 0 || !is_whole_fn || !for_loops.is_empty() || !has_reducible_while {
                             // Only compile SE-free whole functions with reducible `while` loops and zero `For`-loop bailouts!
                             continue;
