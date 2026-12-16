@@ -86912,16 +86912,16 @@ mod fast_exec {
                 a.andn_rrm(R9, RAX, RSI, OFF_SC_M_RUNNING);
                 a.and_rm(R9, RSI, OFF_SC_M_IN_WIN); // R9 = peers_in_win
                 let lbl_sl_have_pm = a.new_label();
-                let lbl_sl_le1 = a.new_label();
-                let lbl_sl_eq2 = a.new_label();
-                let lbl_g_le1 = a.new_label();
-                let lbl_g_eq2 = a.new_label();
+                let lbl_sl_le2 = a.new_label();
+                let lbl_g_le2 = a.new_label();
+                let lbl_g_empty = a.new_label();
                 // Fall straight through into AVX2 scan when >= 3 peers in win:
                 // single BLSR + JBE handles <= 1, second BLSR + JE handles == 2 (11 scalar insns, ZERO AVX2!).
+                // One branch (<= 2 peers vs >= 3) instead of three data-dependent ones (0 / 1 / 2 / >= 3 peers):
+                // lbl_sl_le2 computes (peer_min, peer_eq) for 0, 1 and 2 peers with cmov only.
                 a.blsr_rr(R10, R9);
-                a.jcc(CC_BE, lbl_sl_le1);
                 a.blsr_rr(R11, R10);
-                a.jcc(CC_E, lbl_sl_eq2);
+                a.jcc(CC_E, lbl_sl_le2); // ZF=1 iff popcnt(R9) <= 2
                 // Mask lane RCX (di) to i32::MAX via VPMAXSD with LANE_MAX_SLIDE[31 - di] (ZERO write to ops_run -> ZERO store-forwarding stall!)
                 a.mov64_ri(RDI, (LANE_MAX_SLIDE.0.as_ptr() as usize + 31 * 4) as u64);
                 a.mov_rr(R10, RCX);
@@ -87535,9 +87535,9 @@ mod fast_exec {
                 let lbl_g_avx = a.new_label();
                 a.mov_rm(R8, RSI, OFF_SC_M_IN_WIN);
                 a.blsr_rr(R9, R8);
-                a.jcc(CC_BE, lbl_g_le1); // CF=1 || ZF=1 iff popcnt(m_in_win) <= 1 (out-of-line!)
+                a.jcc(CC_B, lbl_g_empty); // CF=1 iff m_in_win == 0 (chunk end!)
                 a.blsr_rr(R10, R9);
-                a.jcc(CC_E, lbl_g_eq2);  // popcnt(m_in_win) == 2 -> 10 scalar insns, ZERO AVX2!
+                a.jcc(CC_E, lbl_g_le2);   // popcnt(m_in_win) <= 2 -> branch-free scalar min/eq, ZERO AVX2!
                 a.bind(lbl_g_avx);
                 a.pmark(|| "s:g_avx".to_string());
                 // n_drones <= 16 (also covers <= 8: unused ops_run lanes hold i32::MAX): the 16-lane scan runs inline, with no
@@ -89330,45 +89330,34 @@ mod fast_exec {
                 a.jmp(lbl_sched_wave);
 
                 // Out-of-line <= 1 peer / <= 1 in-window fast handlers (keeps hot AVX2 path fallthrough!)
-                a.bind(lbl_sl_le1);
-                a.pmark(|| "s:sl_le1".to_string());
-                let sk_sl_1 = a.jcc8_start(CC_AE); // CF=0 iff popcnt(R9) == 1; CF=1 iff R9 == 0
-                a.lea_r_disp(R8, R12, 1);          // peer_min = num + 1 (eliminates min(R8, R12+1) clamp on every -2 dispatch!)
-                a.xor32_rr(R10, R10);
-                a.jmp(lbl_sl_have_pm);
-                a.jcc8_end(sk_sl_1);
-                a.tzcnt_rr(R10, R9);
-                a.movsxd_rm_sib(R8, RDX, R10, 2, 0); // peer_min_raw
-                a.mov_rr(R10, R9); // peer_eq_mask = peers_in_win
-                a.jmp(lbl_sl_have_pm);
-
-                a.bind(lbl_sl_eq2);
-                a.pmark(|| "s:sl_eq2".to_string());
-                a.blsi_rr(R11, R9);
-                a.tzcnt_rr(R8, R9);
-                a.tzcnt_rr(RDI, R10);
+                a.bind(lbl_sl_le2);
+                a.pmark(|| "s:sl_le2".to_string());
+                // R9 = peers_in_win (0..2 bits), R10 = blsr(R9) (the higher peer bit, or 0), RCX = own lane, RDX = ops_run.
+                a.tzcnt_rr(R8, R9);               // CF=1 iff no peer
+                a.cmovcc_rr(CC_B, R8, RCX);       //   -> any valid lane (result replaced below)
+                a.tzcnt_rr(RDI, R10);             // CF=1 iff < 2 peers
+                a.cmovcc_rr(CC_B, RDI, R8);       //   -> the same lane twice
+                a.blsi_rr(R11, R9);               // lower peer bit
                 a.movsxd_rm_sib(R8, RDX, R8, 2, 0);
                 a.movsxd_rm_sib(RDI, RDX, RDI, 2, 0);
+                a.mov_rr(RAX, R9);                // equal (or a single peer, or none): peer_eq = peers_in_win
                 a.cmp_rr(R8, RDI);
-                a.cmovcc_rr(CC_G, R8, RDI);
-                a.cmovcc_rr(CC_L, R9, R11);
-                a.cmovcc_rr(CC_G, R9, R10);
-                a.mov_rr(R10, R9);
+                a.cmovcc_rr(CC_G, R8, RDI);       // peer_min_raw
+                a.cmovcc_rr(CC_L, RAX, R11);
+                a.cmovcc_rr(CC_G, RAX, R10);
+                a.mov_rr(R10, RAX);               // peer_eq_mask
+                a.lea_r_disp(RDI, R12, 1);        // no peer: peer_min = num + 1 (eliminates min(R8, R12+1) clamp on every -2 dispatch!)
+                a.test_rr(R9, R9);
+                a.cmovcc_rr(CC_E, R8, RDI);
                 a.jmp(lbl_sl_have_pm);
 
-                let lbl_g_empty = a.new_label();
-                a.bind(lbl_g_le1);
-                a.pmark(|| "s:g_le1".to_string());
-                a.jcc(CC_B, lbl_g_empty); // CF=1 iff m_in_win == 0 (chunk end!)
+                a.bind(lbl_g_le2);
+                a.pmark(|| "s:g_le2".to_string());
+                // R8 = m_in_win (1..2 bits), R9 = blsr(R8) (the higher bit, or 0), RDX = ops_run: g & eq_mask with cmov only.
                 a.tzcnt_rr(RCX, R8);
-                a.movsxd_rm_sib(RAX, RDX, RCX, 2, 0);
-                a.jmp(lbl_g_known_le);
-
-                a.bind(lbl_g_eq2);
-                a.pmark(|| "s:g_eq2".to_string());
+                a.tzcnt_rr(R11, R9);              // CF=1 iff a single drone in the window
+                a.cmovcc_rr(CC_B, R11, RCX);      //   -> the same lane twice
                 a.blsi_rr(R10, R8);
-                a.tzcnt_rr(RCX, R8);
-                a.tzcnt_rr(R11, R9);
                 a.movsxd_rm_sib(RAX, RDX, RCX, 2, 0);
                 a.movsxd_rm_sib(R11, RDX, R11, 2, 0);
                 a.cmp_rr(RAX, R11);
