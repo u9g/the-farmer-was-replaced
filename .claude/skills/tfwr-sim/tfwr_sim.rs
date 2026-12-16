@@ -47657,7 +47657,7 @@ mod fast_exec {
                 pure_disk::flush_prog(p);
                 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
                 if let Some(Some(jm)) = p.jit.get() {
-                    jm.flush_disk_cache();
+                    jm.flush_disk_cache(p);
                 }
             }
         }
@@ -49289,6 +49289,40 @@ mod fast_exec {
     fn inherit_enabled() -> bool {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *ON.get_or_init(|| std::env::var("TFWR_CACHE_INHERIT").map_or(true, |v| v != "0" && !v.is_empty()))
+    }
+    /// TFWR_IC_TEST_NO_DEPCHECK=1 (tests only): inherit from the cache of the earlier version of
+    /// a script WITHOUT checking what the reused units depend on. Results are then wrong after
+    /// most edits: this exists to prove that ic_difftest.py notices when they are.
+    fn ic_test_no_depcheck() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var("TFWR_IC_TEST_NO_DEPCHECK").map_or(false, |v| v != "0" && !v.is_empty()))
+    }
+    /// TFWR_JIT_INHERIT_CHECK=1: never load a JIT record inherited from an earlier version of the
+    /// script; compile the function and compare the result with the record instead. A line
+    /// "[jit-inherit-check] same=N MISMATCH=M" goes to stderr at exit (plus one line per mismatch).
+    fn ic_inherit_check() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var("TFWR_JIT_INHERIT_CHECK").map_or(false, |v| v != "0" && !v.is_empty()))
+    }
+    static IC_CHECK_SAME: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static IC_CHECK_DIFF: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    #[cold]
+    fn ic_inherit_check_note(same: bool, func_name: &str) {
+        if same {
+            IC_CHECK_SAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        } else {
+            IC_CHECK_DIFF.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            eprintln!("[jit-inherit-check] MISMATCH in {}", func_name);
+        }
+    }
+    pub fn ic_inherit_check_report() {
+        if ic_inherit_check() {
+            eprintln!(
+                "[jit-inherit-check] same={} MISMATCH={}",
+                IC_CHECK_SAME.load(std::sync::atomic::Ordering::Relaxed),
+                IC_CHECK_DIFF.load(std::sync::atomic::Ordering::Relaxed)
+            );
+        }
     }
     fn pure_stats_enabled() -> bool {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -53389,12 +53423,13 @@ mod fast_exec {
                     if abi != fh.abi_sig || fh.sem.len() != nfuncs {
                         return None;
                     }
+                    let no_check = ic_test_no_depcheck();
                     let v: Vec<bool> = (0..nfuncs)
                         .map(|fid| {
                             let o = fid * 16;
                             let t0 = u64::from_le_bytes(sem_raw[o..o + 8].try_into().unwrap());
                             let t1 = u64::from_le_bytes(sem_raw[o + 8..o + 16].try_into().unwrap());
-                            fh.sem[fid] != run_cache::Key(t0, t1)
+                            !no_check && fh.sem[fid] != run_cache::Key(t0, t1)
                         })
                         .collect();
                     Some(std::sync::Arc::from(v))
@@ -53916,7 +53951,7 @@ mod fast_exec {
             };
             for p in progs {
                 if let Some(Some(jm)) = p.jit.get() {
-                    jm.flush_disk_cache();
+                    jm.flush_disk_cache(&p);
                 }
             }
         }
@@ -67901,6 +67936,10 @@ mod fast_exec {
 
             pub const MAGIC: &[u8; 8] = b"TFWRJT33";
             pub const HEADER_LEN: usize = 56; // MAGIC(8) + key(16) + nfuncs(4) + n_stubs(4) + n_helpers(4) + reserved(4) + dir_chk(16)
+            /// Directory entry of one function: record offset(4), record length(4), and the hash of
+            /// everything its machine code was made from (16, see `compute_jit_dep_hashes`). The
+            /// last is what lets a record be taken over by another version of the script.
+            pub const DIR_ENT: usize = 24;
             static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
             pub fn cache_dir() -> Option<&'static std::path::PathBuf> {
@@ -67947,6 +67986,65 @@ mod fast_exec {
                 dir.join(format!("{:016x}{:016x}.fjits", k.0, k.1))
             }
 
+            /// Where the key of the file last used for a script (any text of it, same simulator,
+            /// CPU features and JIT options) is kept: the file a new version inherits records from.
+            pub fn latest_path(prog: &FProgram, cpu_features: u64, opt_mask: u32) -> Option<std::path::PathBuf> {
+                let dir = cache_dir()?;
+                let (name, _) = prog.content_key.get()?;
+                let src = run_cache::source_key();
+                let mut h = run_cache::H::new();
+                h.bytes(MAGIC);
+                h.bytes(b"latest");
+                h.u64(src.0);
+                h.u64(src.1);
+                h.u64(cpu_features);
+                h.u64(opt_mask as u64);
+                h.str(name);
+                let k = h.done();
+                Some(dir.join(format!("{:016x}{:016x}.fjl", k.0, k.1)))
+            }
+            pub fn read_latest(path: &std::path::Path) -> Option<run_cache::Key> {
+                let b = std::fs::read(path).ok()?;
+                if b.len() != 16 {
+                    return None;
+                }
+                Some(run_cache::Key(r_u64(&b, 0), r_u64(&b, 8)))
+            }
+            pub fn write_latest(path: &std::path::Path, key: run_cache::Key) {
+                let Some(dir) = path.parent() else { return };
+                let mut b = [0u8; 16];
+                b[0..8].copy_from_slice(&key.0.to_le_bytes());
+                b[8..16].copy_from_slice(&key.1.to_le_bytes());
+                let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+                let tmp = dir.join(format!(".tmp.{}.{}.l{:016x}", std::process::id(), seq, key.0));
+                if std::fs::write(&tmp, b).is_ok() {
+                    if std::fs::rename(&tmp, path).is_err() {
+                        let _ = std::fs::remove_file(&tmp);
+                    }
+                }
+            }
+            /// The hash of what the record of `fid` in `dc` was made from.
+            #[inline]
+            pub fn dep_of(dc: &JitDiskCache, fid: u32) -> Option<run_cache::Key> {
+                let fi = fid as usize;
+                if fi >= dc.nfuncs {
+                    return None;
+                }
+                let data = unsafe { std::slice::from_raw_parts(dc.ptr, dc.len) };
+                let de = HEADER_LEN + fi * DIR_ENT;
+                if r_u32(data, de + 4) < 32 {
+                    return None;
+                }
+                Some(run_cache::Key(r_u64(data, de + 8), r_u64(data, de + 16)))
+            }
+            /// Is the record of `fid` in `dc` byte for byte what `rec` encodes to?
+            pub fn rec_matches(dc: &JitDiskCache, fid: u32, rec: &CachedFnRec) -> bool {
+                let Some(raw) = raw_record_inner(dc, fid, true) else { return false };
+                let mut enc = Vec::with_capacity(raw.len());
+                encode_rec(rec, &mut enc);
+                enc == raw
+            }
+
             #[inline(always)]
             fn r_u32(b: &[u8], off: usize) -> u32 {
                 u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
@@ -67964,7 +68062,7 @@ mod fast_exec {
                 let dir = cache_dir()?;
                 let f = std::fs::File::open(path_for(dir, key)).ok()?;
                 let len = f.metadata().ok()?.len() as usize;
-                let dir_bytes = nfuncs.checked_mul(8)?;
+                let dir_bytes = nfuncs.checked_mul(DIR_ENT)?;
                 let min_len = HEADER_LEN.checked_add(dir_bytes)?;
                 if len < min_len {
                     return None;
@@ -67996,7 +68094,7 @@ mod fast_exec {
                 }
                 let mut cached_cnt = 0usize;
                 for fi in 0..nfuncs {
-                    if r_u32(data, HEADER_LEN + fi * 8 + 4) >= 32 {
+                    if r_u32(data, HEADER_LEN + fi * DIR_ENT + 4) >= 32 {
                         cached_cnt += 1;
                     }
                 }
@@ -68022,14 +68120,14 @@ mod fast_exec {
                     return None;
                 }
                 let data = unsafe { std::slice::from_raw_parts(dc.ptr, dc.len) };
-                let de = HEADER_LEN + fi * 8;
+                let de = HEADER_LEN + fi * DIR_ENT;
                 let off = r_u32(data, de) as usize;
                 let len = r_u32(data, de + 4) as usize;
                 if len < 32 {
                     return None;
                 }
                 let end = off.checked_add(len)?;
-                if off < HEADER_LEN + dc.nfuncs * 8 || end > dc.len {
+                if off < HEADER_LEN + dc.nfuncs * DIR_ENT || end > dc.len {
                     return None;
                 }
                 let rec = unsafe { data.get_unchecked(off..end) };
@@ -68109,17 +68207,23 @@ mod fast_exec {
                 out[start..start + 8].copy_from_slice(&chk.to_le_bytes());
             }
 
+            /// Writes the file of `key`: the records compiled in this run (`pending`), those of the
+            /// file it was opened from (`old`), and those of an earlier version of the script
+            /// (`inherit`) whose dependencies are what they are now. `deps[fid]` is this program's
+            /// dependency hash of each function. Returns whether the file was written.
             pub fn flush(
                 key: run_cache::Key,
                 nfuncs: usize,
                 n_stubs: usize,
                 old: Option<&JitDiskCache>,
                 pending: &[(u32, CachedFnRec)],
-            ) {
-                if pending.is_empty() {
-                    return;
+                deps: &[run_cache::Key],
+                inherit: Option<&JitDiskCache>,
+            ) -> bool {
+                if (pending.is_empty() && inherit.is_none()) || deps.len() != nfuncs {
+                    return false;
                 }
-                let Some(dir) = cache_dir() else { return };
+                let Some(dir) = cache_dir() else { return false };
                 // Also union with any newer on-disk file if another process wrote one
                 let on_disk = if old.is_none() { open(key, nfuncs, n_stubs) } else { None };
                 let base_dc = old.or(on_disk.as_ref());
@@ -68131,8 +68235,9 @@ mod fast_exec {
                         pending_map[fi] = Some(rec);
                     }
                 }
-                let dir_bytes = nfuncs * 8;
-                let mut out = Vec::with_capacity(HEADER_LEN + dir_bytes + pending.len() * 4096);
+                let dir_bytes = nfuncs * DIR_ENT;
+                let cap = base_dc.map_or(0, |d| d.len).max(inherit.map_or(0, |d| d.len));
+                let mut out = Vec::with_capacity(HEADER_LEN + dir_bytes + cap + pending.len() * 4096);
                 out.extend_from_slice(MAGIC);
                 out.extend_from_slice(&key.0.to_le_bytes());
                 out.extend_from_slice(&key.1.to_le_bytes());
@@ -68145,21 +68250,34 @@ mod fast_exec {
                 debug_assert_eq!(out.len(), HEADER_LEN);
                 out.resize(HEADER_LEN + dir_bytes, 0);
 
+                let mut n_recs = 0usize;
                 for fi in 0..nfuncs {
                     let rec_off = out.len();
                     if let Some(rec) = pending_map[fi] {
                         encode_rec(rec, &mut out);
-                    } else if let Some(dc) = base_dc {
-                        if let Some(raw) = raw_record_inner(dc, fi as u32, true) {
-                            out.extend_from_slice(raw);
-                        }
+                    } else if let Some(raw) = base_dc
+                        .filter(|dc| dep_of(dc, fi as u32) == Some(deps[fi]))
+                        .and_then(|dc| raw_record_inner(dc, fi as u32, true))
+                    {
+                        out.extend_from_slice(raw);
+                    } else if let Some(raw) = inherit
+                        .filter(|dc| dep_of(dc, fi as u32) == Some(deps[fi]))
+                        .and_then(|dc| raw_record_inner(dc, fi as u32, true))
+                    {
+                        out.extend_from_slice(raw);
                     }
                     let rec_len = out.len() - rec_off;
                     if rec_len > 0 && rec_off <= u32::MAX as usize && rec_len <= u32::MAX as usize {
-                        let de = HEADER_LEN + fi * 8;
+                        let de = HEADER_LEN + fi * DIR_ENT;
                         out[de..de + 4].copy_from_slice(&(rec_off as u32).to_le_bytes());
                         out[de + 4..de + 8].copy_from_slice(&(rec_len as u32).to_le_bytes());
+                        out[de + 8..de + 16].copy_from_slice(&deps[fi].0.to_le_bytes());
+                        out[de + 16..de + 24].copy_from_slice(&deps[fi].1.to_le_bytes());
+                        n_recs += 1;
                     }
+                }
+                if n_recs == 0 {
+                    return false;
                 }
                 let dir_chk = run_cache::hash_bytes(&out[HEADER_LEN..HEADER_LEN + dir_bytes]);
                 out[40..48].copy_from_slice(&dir_chk.0.to_le_bytes());
@@ -68171,8 +68289,11 @@ mod fast_exec {
                 if std::fs::write(&tmp, &out).is_ok() {
                     if std::fs::rename(&tmp, &final_path).is_err() {
                         let _ = std::fs::remove_file(&tmp);
+                        return false;
                     }
+                    return true;
                 }
+                false
             }
         }
 
@@ -68201,6 +68322,16 @@ mod fast_exec {
             cache_key: Option<run_cache::Key>,
             pending_cache: std::sync::Mutex<Vec<(u32, CachedFnRec)>>,
             tier2: Option<tier2_c::Tier2Module>,
+            /// The cache file of the version of the script that was run before this one (there is
+            /// none for this text yet): a function whose dependency hash is the same there is
+            /// loaded from it instead of being compiled.
+            inherit: Option<JitDiskCache>,
+            /// dep_hashes[fid]: see `compute_jit_dep_hashes` (computed when first needed)
+            dep_hashes: std::sync::OnceLock<Box<[run_cache::Key]>>,
+            /// File holding the key of the cache file last used for this script
+            latest_path: Option<std::path::PathBuf>,
+            /// A record was loaded from `inherit` (so this version's own file is worth writing)
+            inherit_used: std::sync::atomic::AtomicBool,
         }
         unsafe impl Send for JitModule {}
         unsafe impl Sync for JitModule {}
@@ -68236,23 +68367,52 @@ mod fast_exec {
             pub fn tramp_batch(&self) -> extern "C" fn(*const *mut JitCtx, usize, i64, u64) {
                 unsafe { std::mem::transmute(self.mem.add(self.tramp_batch_off)) }
             }
-            pub fn flush_disk_cache(&self) {
+            fn dep_hashes(&self, prog: &FProgram) -> &[run_cache::Key] {
+                self.dep_hashes.get_or_init(|| {
+                    let ptypes = self.prog_types.get_or_init(|| compute_program_types(prog));
+                    let npr = self.no_pass_reset.get_or_init(|| compute_no_pass_reset(prog));
+                    compute_jit_dep_hashes(prog, ptypes, npr)
+                })
+            }
+            /// Can the record of `fid` in the file of the earlier version be used as it is?
+            #[inline]
+            fn inherit_valid(&self, prog: &FProgram, fid: u32, ic: &JitDiskCache) -> bool {
+                match jit_cache::dep_of(ic, fid) {
+                    Some(d) => ic_test_no_depcheck() || self.dep_hashes(prog)[fid as usize] == d,
+                    None => false,
+                }
+            }
+            pub fn flush_disk_cache(&self, prog: &FProgram) {
                 let _t = icdiag::start(icdiag::JIT_FLUSH);
                 let Some(key) = self.cache_key else { return };
                 let pending = {
                     let Ok(mut g) = self.pending_cache.lock() else { return };
-                    if g.is_empty() {
-                        return;
-                    }
                     std::mem::take(&mut *g)
                 };
-                jit_cache::flush(
-                    key,
-                    self.fn_compiled.len(),
-                    self.stub_labels.len(),
-                    self.disk_cache.as_ref(),
-                    &pending,
-                );
+                let inherit = if self.inherit_used.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                    self.inherit.as_ref()
+                } else {
+                    None
+                };
+                let mut wrote = false;
+                if !pending.is_empty() || inherit.is_some() {
+                    let deps = self.dep_hashes(prog);
+                    wrote = jit_cache::flush(
+                        key,
+                        self.fn_compiled.len(),
+                        self.stub_labels.len(),
+                        self.disk_cache.as_ref(),
+                        &pending,
+                        deps,
+                        inherit,
+                    );
+                }
+                // "the file last used for this script" follows the version being run
+                if let Some(lp) = self.latest_path.as_deref() {
+                    if (wrote || self.disk_cache.is_some()) && jit_cache::read_latest(lp) != Some(key) {
+                        jit_cache::write_latest(lp, key);
+                    }
+                }
             }
             #[inline(always)]
             pub fn tramp_sched(&self) -> extern "C" fn(*mut SchedState) {
@@ -89638,11 +89798,26 @@ mod fast_exec {
                 has_sse41,
             );
 
+            let mut inherit: Option<JitDiskCache> = None;
+            let mut latest_path: Option<std::path::PathBuf> = None;
             let (cache_key, disk_cache) = if perf_map_mode() == 0 && jit_cache::cache_dir().is_some() {
                 let t2_sig = tier2.as_ref().map_or(0u64, |t2| t2.cache_sig());
                 let cpu_features = (has_sse41 as u64) ^ (t2_sig.wrapping_mul(0x9e3779b97f4a7c15u64) << 1);
-                if let Some(k) = jit_cache::make_key(prog, cpu_features, jit_opt_mask() | ((pure_memo_enabled() as u32) << 16)) {
+                let opt_mask = jit_opt_mask() | ((pure_memo_enabled() as u32) << 16);
+                if let Some(k) = jit_cache::make_key(prog, cpu_features, opt_mask) {
                     let dc = jit_cache::open(k, nfuncs, stub_labels.len());
+                    // Records of an earlier version of the script are reused only between programs
+                    // without tier-2 regions (those change the code of the functions around them).
+                    if tier2.is_none() && inherit_enabled() {
+                        latest_path = jit_cache::latest_path(prog, cpu_features, opt_mask);
+                        if dc.is_none() {
+                            if let Some(pk) = latest_path.as_deref().and_then(jit_cache::read_latest) {
+                                if pk != k {
+                                    inherit = jit_cache::open(pk, nfuncs, stub_labels.len());
+                                }
+                            }
+                        }
+                    }
                     (Some(k), dc)
                 } else {
                     (None, None)
@@ -89676,6 +89851,10 @@ mod fast_exec {
                 cache_key,
                 pending_cache: std::sync::Mutex::new(Vec::new()),
                 tier2,
+                inherit,
+                dep_hashes: std::sync::OnceLock::new(),
+                latest_path,
+                inherit_used: std::sync::atomic::AtomicBool::new(false),
             })
         }
 
@@ -95557,6 +95736,20 @@ mod fast_exec {
                     if self.try_load_cached_fn(prog, fid, dc) {
                         flag.store(2, std::sync::atomic::Ordering::Release);
                         return;
+                    }
+                }
+                // No record for this text of the script: the one of the version run before, when
+                // everything the code of this function is made from is the same as it was then.
+                let mut inherit_check = false;
+                if let Some(ref ic) = self.inherit {
+                    if self.inherit_valid(prog, fid, ic) {
+                        if ic_inherit_check() {
+                            inherit_check = true;
+                        } else if self.try_load_cached_fn(prog, fid, ic) {
+                            self.inherit_used.store(true, std::sync::atomic::Ordering::Release);
+                            flag.store(2, std::sync::atomic::Ordering::Release);
+                            return;
+                        }
                     }
                 }
                 let _t = icdiag::start(icdiag::JIT_COMPILE_FN);
@@ -104190,18 +104383,22 @@ mod fast_exec {
                     let hsnap = a.resolve_fixups_and_snapshot(1, hot_off, hot_off, cold_off);
                     let csnap = cold.resolve_fixups_and_snapshot(2, cold_off, hot_off, cold_off);
                     if let (Some((hot_bytes, hot_relocs)), Some((cold_bytes, cold_relocs))) = (hsnap, csnap) {
+                        let rec = CachedFnRec {
+                            hot_bytes,
+                            cold_bytes,
+                            hot_relocs,
+                            cold_relocs,
+                            pc_offs: pc_offs.clone(),
+                            hregs: hregs.clone(),
+                        };
+                        if inherit_check {
+                            // TFWR_JIT_INHERIT_CHECK=1: the function was compiled although its
+                            // record could have been inherited; the two must be the same bytes.
+                            let same = self.inherit.as_ref().map_or(false, |ic| jit_cache::rec_matches(ic, fid, &rec));
+                            ic_inherit_check_note(same, func_name);
+                        }
                         if let Ok(mut g) = self.pending_cache.lock() {
-                            g.push((
-                                fid,
-                                CachedFnRec {
-                                    hot_bytes,
-                                    cold_bytes,
-                                    hot_relocs,
-                                    cold_relocs,
-                                    pc_offs: pc_offs.clone(),
-                                    hregs: hregs.clone(),
-                                },
-                            ));
+                            g.push((fid, rec));
                         }
                     }
                 } else {
@@ -129007,6 +129204,7 @@ fn main() {
             fast_exec::dump_pure_stats();
             fast_exec::icdiag::dump();
             fast_exec::ic_dump_hashes();
+            fast_exec::ic_inherit_check_report();
         }
     }
     let _pure_stats_guard = PureStatsGuard;

@@ -17,8 +17,16 @@ Two chains of edits are run, each in one cache directory that is never cleared, 
 Every version is run RUNS times in a row (the first run inherits from the previous version, the
 later ones run on what the first wrote), and each run is compared with the reference.
 
+With --jit-check every version is run once more, on a second cache directory per chain, with
+TFWR_JIT_INHERIT_CHECK=1: each function whose machine code would have been inherited is compiled
+instead and compared with the inherited record byte for byte. Any difference fails the test.
+
+--no-depcheck sets TFWR_IC_TEST_NO_DEPCHECK=1, which makes the simulator inherit without checking
+dependencies. The test is then EXPECTED to report mismatches: it shows the test can fail.
+
   ic_difftest.py --bin /path/to/tfwr_sim [--versions 32] [--seeds 4] [--jobs 1] [--runs 2]
                  [--script run_reset.py] [--entry run_reset_lb.py] [--cpus 0-2] [--keep]
+                 [--jit-check] [--no-depcheck]
 
 Exit status 0 and a last line "DIFFTEST OK ..." when nothing differs; 1 otherwise.
 """
@@ -109,16 +117,20 @@ def body_insert_pos(text, start):
     return q, indent
 
 
+PAD_ITERS = 30
+
+
 def pad_function(text, name, tag):
-    """`name` with one extra statement at the top of its body: same values, one more operation, so
-    everything that runs it takes a different number of ticks."""
+    """`name` with a short empty loop at the top of its body: same values, more operations, so
+    everything that runs it takes a different number of ticks (a single extra operation is too
+    little to move the printed score)."""
     for n, s, _e in top_defs(text):
         if n == name:
             r = body_insert_pos(text, s)
             if r is None:
                 return None
             q, indent = r
-            return text[:q] + f"{indent}zz_ic_pad_{tag} = 0\n" + text[q:]
+            return text[:q] + f"{indent}for zz_ic_{tag} in range({PAD_ITERS}):\n{indent}{indent}pass\n" + text[q:]
     return None
 
 
@@ -213,6 +225,8 @@ class Runner:
         self.work = work
         self.n_runs = 0
         self.fail = []
+        self.jit_same = 0
+        self.jit_diff = 0
         self.entry_name = os.path.basename(a.entry)
         self.script_name = os.path.basename(a.script)
 
@@ -223,8 +237,11 @@ class Runner:
         cmd = [self.a.bin, self.entry_name, "--seed", "1", "--seeds", str(self.a.seeds), "--jobs", str(self.a.jobs), "--brief"]
         if self.a.cpus:
             cmd = ["taskset", "-c", self.a.cpus] + cmd
-        p = subprocess.run(cmd, cwd=d, env=env, capture_output=True, timeout=self.a.timeout)
         self.n_runs += 1
+        try:
+            p = subprocess.run(cmd, cwd=d, env=env, capture_output=True, timeout=self.a.timeout)
+        except subprocess.TimeoutExpired:
+            return b"--timeout--\n"
         return p.stdout + b"\n--stderr--\n" + p.stderr + b"\n--rc %d--\n" % p.returncode
 
     def reference(self, d):
@@ -236,9 +253,33 @@ class Runner:
             "TFWR_JIT_CACHE_DIR": f"{cdir}/jit",
             "TFWR_PURE_DISK_DIR": f"{cdir}/pure",
         }
+        if self.a.no_depcheck:
+            env["TFWR_IC_TEST_NO_DEPCHECK"] = "1"
         if extra:
             env.update(extra)
         return self._run(d, env)
+
+    def jit_check(self, chain, label, d, cdir, refs):
+        """One run with TFWR_JIT_INHERIT_CHECK=1 on the chain's second cache directory."""
+        got = self.cached(d, cdir, {"TFWR_JIT_INHERIT_CHECK": "1"})
+        lines = got.split(b"\n")
+        m = None
+        for ln in lines:
+            mm = re.match(rb"\[jit-inherit-check\] same=(\d+) MISMATCH=(\d+)", ln)
+            if mm:
+                m = mm
+        plain = b"\n".join(ln for ln in lines if not ln.startswith(b"[jit-inherit-check]"))
+        same, diff = (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+        self.jit_same += same
+        self.jit_diff += diff
+        if m is None or diff or plain != refs[d]:
+            self.fail.append((chain, label, "jit-check"))
+            bad = os.path.join(self.work, f"FAIL_{chain}_{label}_jitcheck".replace("/", "_"))
+            with open(bad + ".got", "wb") as f:
+                f.write(got)
+            print(f"  MISMATCH {chain} {label} jit-check (records differing: {diff}): {bad}.got", flush=True)
+        elif self.a.verbose:
+            print(f"  ok   {chain:8} {label} jit-check: {same} inheritable records identical", flush=True)
 
     def version_dir(self, tag, script, entry):
         d = os.path.join(self.work, "v", tag)
@@ -269,6 +310,8 @@ class Runner:
                 print(f"  MISMATCH {chain} {label} run {i + 1}: {bad}.ref / .got", flush=True)
         if self.a.verbose:
             print(f"  {'ok  ' if ok else 'FAIL'} {chain:8} {label}", flush=True)
+        if self.a.jit_check:
+            self.jit_check(chain, label, d, cdir + "_jitcheck", refs)
         return ok
 
 
@@ -303,6 +346,8 @@ def main():
     ap.add_argument("--timeout", type=int, default=600)
     ap.add_argument("--work", default=None, help="work directory (default: a temporary one)")
     ap.add_argument("--keep", action="store_true", help="keep the work directory")
+    ap.add_argument("--jit-check", action="store_true", help="also compile-and-compare every inheritable JIT record")
+    ap.add_argument("--no-depcheck", action="store_true", help="run the simulator with dependency checks off: mismatches are expected")
     ap.add_argument("--skip-history", action="store_true")
     ap.add_argument("--skip-mutants", action="store_true")
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -337,20 +382,27 @@ def main():
             pure = pure_function_names(r, dbase, cdir)
             muts = make_mutants(base.decode(), pure, a.max_each)
             kinds = {}
+            visible = 0
             for i, (label, text) in enumerate(muts):
                 d = r.version_dir(f"m_{i:03d}", text.encode(), entry)
                 r.check("mutants", label, d, cdir, refs)
+                # a mutant whose own result equals the unedited script's cannot show stale reuse
+                visible += refs[d] != refs[dbase]
                 # back to the unedited script: it now inherits from the mutant
                 r.check("mutants", "base-after-" + label, dbase, cdir, refs)
                 k = label.split("-")[0]
                 kinds[k] = kinds.get(k, 0) + 1
             counts["mutants"] = len(muts)
-            print(f"mutants: {len(muts)} ({', '.join(f'{k} {v}' for k, v in sorted(kinds.items()))}); memoized functions seen: {len(pure)}; "
+            print(f"mutants: {len(muts)} ({', '.join(f'{k} {v}' for k, v in sorted(kinds.items()))}); {visible} of them change the output; memoized functions seen: {len(pure)}; "
                   f"{len([f for f in r.fail if f[0] == 'mutants'])} mismatching runs", flush=True)
     finally:
         if not a.keep and not r.fail and a.work is None:
             shutil.rmtree(work, ignore_errors=True)
     summary = f"{counts.get('history', 0)} history versions, {counts.get('mutants', 0)} mutants, {r.n_runs} runs, seeds={a.seeds} jobs={a.jobs}"
+    if a.jit_check:
+        summary += f", jit-check: {r.jit_same} inheritable records identical, {r.jit_diff} differing"
+    if a.no_depcheck:
+        summary += ", DEPENDENCY CHECKS OFF (mismatches expected)"
     if r.fail:
         print(f"DIFFTEST FAILED: {len(r.fail)} mismatching runs ({summary}); see {work}")
         return 1
