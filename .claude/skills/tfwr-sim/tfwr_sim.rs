@@ -44622,6 +44622,11 @@ mod fast_exec {
         pub pure_disk_pending: std::sync::atomic::AtomicBool,
         pub pure_l2: std::sync::RwLock<PureL2Cache>,
         pub content_key: std::sync::OnceLock<(Box<str>, run_cache::Key)>,
+        /// Which numbering of functions and globals this program has, when it is not the plain one
+        /// (`Numbering::Stable`): (0, 0) for the plain one. One text of a script can be compiled
+        /// with different numberings (it follows the version compiled before), and files that hold
+        /// ids as numbers (machine code, memo entries) are keyed by text AND numbering.
+        pub numbering_sig: run_cache::Key,
         /// per-function content hashes, made on first use (only cold paths need them)
         pub fn_hashes: std::sync::OnceLock<FnHashes>,
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
@@ -44635,6 +44640,23 @@ mod fast_exec {
         #[inline]
         pub fn fn_hashes(&self) -> &FnHashes {
             self.fn_hashes.get_or_init(|| compute_fn_hashes(self))
+        }
+        /// The key the per-program cache files are named by: the text of the script, and its
+        /// numbering when that is not the plain one.
+        pub fn set_content_key(&self, name: &str, code_hash: run_cache::Key) -> run_cache::Key {
+            let k = if self.numbering_sig == run_cache::Key(0, 0) {
+                code_hash
+            } else {
+                let mut h = run_cache::H::new();
+                h.u64(0x6e75_6d62);
+                h.u64(code_hash.0);
+                h.u64(code_hash.1);
+                h.u64(self.numbering_sig.0);
+                h.u64(self.numbering_sig.1);
+                h.done()
+            };
+            let _ = self.content_key.set((Box::from(name), k));
+            k
         }
         #[inline(always)]
         pub fn func_insts(&self, f: &FFunc) -> &[FInst] {
@@ -44679,8 +44701,18 @@ mod fast_exec {
         /// code and tables (ids as numbers, strings by content), the compile-time state of every
         /// global it names, and the tables of every function it makes a value of. Together with
         /// the list of functions that actually ran, this is what a memo entry is valid for.
-        /// Valid only between programs with the same `abi_sig`.
+        /// Between two programs it means the same when every function id both have stands for the
+        /// same name (`name_h`): then the ids it covers as numbers name the same things.
         pub sem: Box<[run_cache::Key]>,
+        /// name_h[fid]: hash of the function's name, 0 for a dead slot. A value can hold a function
+        /// id without anything having run that function, and the name is what such a value shows
+        /// (printing it), so memo entries are only taken over between programs that agree on these.
+        pub name_h: Box<[u64]>,
+        /// gids[fid]: every global the function names anywhere (code, gates, pure loops), sorted.
+        pub gids: Box<[Box<[u32]>]>,
+        /// ref_fids[fid]: every function id that appears in the function (nested definitions,
+        /// function constants), sorted.
+        pub ref_fids: Box<[Box<[u32]>]>,
     }
 
     #[inline(always)]
@@ -45230,11 +45262,37 @@ mod fast_exec {
                 h.done()
             })
             .collect();
+        let name_h: Vec<u64> = (0..nf)
+            .map(|fid| {
+                let nm = prog.func_names.get(fid);
+                if fid != 0 && nm == DEAD_FUNC_NAME {
+                    0
+                } else {
+                    let mut h = run_cache::H::new();
+                    h.u64(0x666e_616d);
+                    h.str(nm);
+                    h.done().0 | 1
+                }
+            })
+            .collect();
+        let ref_fids: Vec<Box<[u32]>> = refs
+            .iter()
+            .map(|r| {
+                let mut v: Vec<u32> = r.value_fids.clone();
+                for &(_, f, _) in &r.def_globals { v.push(f); }
+                v.sort_unstable();
+                v.dedup();
+                v.into_boxed_slice()
+            })
+            .collect();
         FnHashes {
             abi_sig,
             own_raw: own_raw.into_boxed_slice(),
             trans: trans.into_boxed_slice(),
             sem: node.into_boxed_slice(),
+            name_h: name_h.into_boxed_slice(),
+            gids: f_gids.into_iter().map(|v| v.into_boxed_slice()).collect(),
+            ref_fids: ref_fids.into_boxed_slice(),
         }
     }
 
@@ -45449,6 +45507,224 @@ mod fast_exec {
         is_cell: Vec<bool>,
         captures: Vec<(usize, CaptureSrc)>, // (name_key, src in parent)
         cap_map: FxMap<usize, u16>,
+        /// A slot kept for a function that an earlier version of the script had and this one has
+        /// not (see `PrevNumbering`): compiled to an empty function that nothing refers to.
+        dead: bool,
+    }
+
+    /// The numbering of functions and globals of the version of a script that was compiled before
+    /// this one. Machine code, memo entries and per-function hashes hold ids as numbers, so a
+    /// new version keeps the id of every name it shares with the old one: what is cached per
+    /// function then survives adding, removing and reordering functions and globals.
+    /// Ids are never visible to a script (they are not printed, hashed or ordered by).
+    pub struct PrevNumbering {
+        /// by fid; "" marks a slot whose function is gone
+        pub func_names: Vec<Box<str>>,
+        /// by gid; "" marks an unused slot
+        pub global_names: Vec<Box<str>>,
+        pub n_ro: usize,
+    }
+    /// How `compile_program_from_ast` numbers functions and globals.
+    pub enum Numbering<'a> {
+        /// In order of appearance (functions) and of first mention (globals, read-only ones first).
+        Plain,
+        /// As `Plain`, with spare read-only slots, or the ids of `PrevNumbering` where it can be followed.
+        Stable(Option<&'a PrevNumbering>),
+    }
+    /// Unused read-only global slots a freshly numbered program starts with (one is used up by each
+    /// new function or constant; when they run out the program is numbered afresh).
+    const RO_GLOBAL_SLACK: usize = 96;
+    /// Dead function slots / unused read-write global slots tolerated before numbering afresh.
+    const MAX_DEAD_FUNCS: usize = 48;
+    const MAX_RW_HOLES: usize = 32;
+    pub const DEAD_FUNC_NAME: &str = "";
+
+    /// TFWR_IC_TEST_SCRAMBLE=<seed> (tests only): number functions and globals in a random order,
+    /// with dead function slots and unused global slots sprinkled in. Results must not change.
+    fn ic_test_scramble() -> Option<u64> {
+        static V: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+        *V.get_or_init(|| std::env::var("TFWR_IC_TEST_SCRAMBLE").ok().and_then(|v| v.parse::<u64>().ok()))
+    }
+    fn scramble_next(state: &mut u64) -> u64 {
+        *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = *state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    /// final fid of each function in order of appearance (0 = <main> stays 0), and the number of
+    /// function slots. None: number in order of appearance.
+    fn assign_fids(names: &[&str], prev: Option<&PrevNumbering>) -> Option<(Vec<u32>, usize)> {
+        let n = names.len();
+        if let Some(seed) = ic_test_scramble() {
+            let mut st = seed ^ 0x6669_6473;
+            let n_dead = 1 + (scramble_next(&mut st) % 5) as usize;
+            let total = n + n_dead;
+            let mut slots: Vec<u32> = (1..total as u32).collect();
+            for i in (1..slots.len()).rev() {
+                let j = (scramble_next(&mut st) % (i as u64 + 1)) as usize;
+                slots.swap(i, j);
+            }
+            let mut out = vec![0u32; n];
+            for c in 1..n {
+                out[c] = slots[c - 1];
+            }
+            return Some((out, total));
+        }
+        let prev = prev?;
+        let np = prev.func_names.len();
+        if np == 0 {
+            return None;
+        }
+        let mut by_name: FxMap<&str, std::collections::VecDeque<u32>> = FxMap::default();
+        for (i, nm) in prev.func_names.iter().enumerate().skip(1) {
+            if !nm.is_empty() {
+                by_name.entry(nm.as_ref()).or_default().push_back(i as u32);
+            }
+        }
+        let mut out = vec![u32::MAX; n];
+        if n > 0 {
+            out[0] = 0;
+        }
+        let mut kept = 0usize;
+        for c in 1..n {
+            if let Some(q) = by_name.get_mut(names[c]) {
+                if let Some(f) = q.pop_front() {
+                    out[c] = f;
+                    kept += 1;
+                }
+            }
+        }
+        // a name is never given the slot another name had: values that hold a function id (memo
+        // entries of the old version) can then never come to mean a different function
+        let mut next = np as u32;
+        for c in 1..n {
+            if out[c] == u32::MAX {
+                out[c] = next;
+                next += 1;
+            }
+        }
+        let total = next as usize;
+        let dead = total - n;
+        if dead > MAX_DEAD_FUNCS || kept == 0 {
+            return None;
+        }
+        Some((out, total))
+    }
+
+    /// (remap[gi] of each global in order of first mention, number of read-only slots, number of slots).
+    fn assign_gids(names: &[Rc<str>], is_rw: &[bool], numbering: &Numbering) -> (Vec<u32>, usize, usize) {
+        let ng = names.len();
+        let n_ro_used = is_rw.iter().filter(|&&b| !b).count();
+        let plain = |slack: usize| -> (Vec<u32>, usize, usize) {
+            let mut remap = vec![0u32; ng];
+            let mut next_gid = 0u32;
+            for gi in 0..ng {
+                if !is_rw[gi] {
+                    remap[gi] = next_gid;
+                    next_gid += 1;
+                }
+            }
+            let n_ro = next_gid as usize + slack;
+            next_gid = n_ro as u32;
+            for gi in 0..ng {
+                if is_rw[gi] {
+                    remap[gi] = next_gid;
+                    next_gid += 1;
+                }
+            }
+            (remap, n_ro, next_gid as usize)
+        };
+        let prev = match numbering {
+            Numbering::Plain => return plain(0),
+            Numbering::Stable(p) => *p,
+        };
+        if let Some(seed) = ic_test_scramble() {
+            let mut st = seed ^ 0x6769_6473;
+            let n_ro = n_ro_used + 1 + (scramble_next(&mut st) % 7) as usize;
+            let n_rw = (ng - n_ro_used) + (scramble_next(&mut st) % 4) as usize;
+            let mut ro_slots: Vec<u32> = (0..n_ro as u32).collect();
+            let mut rw_slots: Vec<u32> = (n_ro as u32..(n_ro + n_rw) as u32).collect();
+            for v in [&mut ro_slots, &mut rw_slots] {
+                for i in (1..v.len()).rev() {
+                    let j = (scramble_next(&mut st) % (i as u64 + 1)) as usize;
+                    v.swap(i, j);
+                }
+            }
+            let (mut a, mut b) = (0usize, 0usize);
+            let mut remap = vec![0u32; ng];
+            for gi in 0..ng {
+                if is_rw[gi] {
+                    remap[gi] = rw_slots[b];
+                    b += 1;
+                } else {
+                    remap[gi] = ro_slots[a];
+                    a += 1;
+                }
+            }
+            return (remap, n_ro, n_ro + n_rw);
+        }
+        let Some(prev) = prev else { return plain(RO_GLOBAL_SLACK) };
+        let n_ro = prev.n_ro;
+        let ngp = prev.global_names.len();
+        if n_ro_used > n_ro || n_ro > ngp {
+            return plain(RO_GLOBAL_SLACK);
+        }
+        let mut old: FxMap<&str, u32> = FxMap::default();
+        for (g, nm) in prev.global_names.iter().enumerate() {
+            if !nm.is_empty() {
+                old.insert(nm.as_ref(), g as u32);
+            }
+        }
+        let mut remap = vec![u32::MAX; ng];
+        let mut used = vec![false; ngp];
+        let mut kept = 0usize;
+        for gi in 0..ng {
+            if let Some(&g) = old.get(names[gi].as_ref()) {
+                if ((g as usize) < n_ro) == !is_rw[gi] && !used[g as usize] {
+                    remap[gi] = g;
+                    used[g as usize] = true;
+                    kept += 1;
+                }
+            }
+        }
+        // the rest: the lowest free slot on their side (a slot means nothing by itself: every use
+        // of a gid is in the code of a function, whose hash covers the name behind it where it matters)
+        let mut free_ro = 0usize;
+        let mut free_rw = n_ro;
+        let mut total = ngp;
+        for gi in 0..ng {
+            if remap[gi] != u32::MAX {
+                continue;
+            }
+            if !is_rw[gi] {
+                while free_ro < n_ro && used[free_ro] {
+                    free_ro += 1;
+                }
+                if free_ro >= n_ro {
+                    return plain(RO_GLOBAL_SLACK);
+                }
+                used[free_ro] = true;
+                remap[gi] = free_ro as u32;
+            } else {
+                while free_rw < ngp && used[free_rw] {
+                    free_rw += 1;
+                }
+                if free_rw < ngp {
+                    used[free_rw] = true;
+                    remap[gi] = free_rw as u32;
+                } else {
+                    remap[gi] = total as u32;
+                    total += 1;
+                }
+            }
+        }
+        let rw_holes = (total - n_ro) - (ng - n_ro_used);
+        if rw_holes > MAX_RW_HOLES || kept == 0 {
+            return plain(RO_GLOBAL_SLACK);
+        }
+        (remap, n_ro, total)
     }
 
     struct ProgBuilder<'tree, N: AstNode> {
@@ -45515,8 +45791,59 @@ mod fast_exec {
                 is_cell: Vec::new(),
                 captures: Vec::new(),
                 cap_map: FxMap::default(),
+                dead: false,
             });
             pb
+        }
+
+        /// Gives the functions found by `collect_and_scan` their final ids (see `assign_fids`).
+        fn renumber_functions(&mut self, prev: Option<&PrevNumbering>) {
+            let n = self.metas.len();
+            let assigned = {
+                let names: Vec<&str> = self
+                    .metas
+                    .iter()
+                    .map(|m| match m.node.kind() {
+                        NK::Function { name, .. } if m.fid != 0 => name.as_ref(),
+                        _ => "<main>",
+                    })
+                    .collect();
+                assign_fids(&names, prev)
+            };
+            let Some((map, total)) = assigned else { return };
+            if total == n && map.iter().enumerate().all(|(c, &f)| f as usize == c) {
+                return;
+            }
+            let root = self.metas[0].node;
+            let old = std::mem::take(&mut self.metas);
+            let mut slots: Vec<Option<FnMeta<'tree, N>>> = (0..total).map(|_| None).collect();
+            for mut m in old {
+                let nf = map[m.fid as usize];
+                m.fid = nf;
+                m.parent_fid = m.parent_fid.map(|p| map[p as usize]);
+                slots[nf as usize] = Some(m);
+            }
+            self.metas = slots
+                .into_iter()
+                .enumerate()
+                .map(|(fid, m)| {
+                    m.unwrap_or_else(|| FnMeta {
+                        fid: fid as u32,
+                        node: root,
+                        parent_fid: None,
+                        local_names: Vec::new(),
+                        local_map: FxMap::default(),
+                        cell_locals: Vec::new(),
+                        is_cell: Vec::new(),
+                        captures: Vec::new(),
+                        cap_map: FxMap::default(),
+                        dead: true,
+                    })
+                })
+                .collect();
+            for v in self.fn_by_node.values_mut() {
+                *v = map[*v as usize];
+            }
         }
 
         #[inline]
@@ -45639,6 +45966,7 @@ mod fast_exec {
                             is_cell: vec![false; nl],
                             captures: Vec::new(),
                             cap_map: FxMap::default(),
+                            dead: false,
                         });
                         for i in 0..fnode.num_slots() {
                             self.collect_and_scan(fnode.slot(i), fid);
@@ -47723,7 +48051,7 @@ mod fast_exec {
         use super::*;
         use std::sync::atomic::{AtomicU64, Ordering};
 
-        const MAGIC: &[u8; 8] = b"TFWRFP17";
+        const MAGIC: &[u8; 8] = b"TFWRFP18";
         // MAGIC(8) + key(16) + sizeof_finst(4) + alignof_finst(4) + meta_end(4) + insts_off(4) + insts_len(4) + lines_off(4) + lines_len(4) + reserved(4) + meta_chk(16)
         const HEADER_LEN: usize = 72;
         const _: () = assert!(std::mem::size_of::<(u32, u32)>() == 8);
@@ -47768,6 +48096,67 @@ mod fast_exec {
 
         fn path_for(dir: &std::path::Path, k: run_cache::Key) -> std::path::PathBuf {
             dir.join(format!("{:016x}{:016x}.fprog", k.0, k.1))
+        }
+
+        /// Where the key of the file last used for a script (any text of it) is kept: the program
+        /// whose numbering of functions and globals a new version of the script follows.
+        fn latest_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+            let src = run_cache::source_key();
+            let mut h = run_cache::H::new();
+            h.bytes(MAGIC);
+            h.bytes(b"latest");
+            h.u64(src.0);
+            h.u64(src.1);
+            h.str(name);
+            let k = h.done();
+            dir.join(format!("{:016x}{:016x}.fpl", k.0, k.1))
+        }
+        fn read_latest(dir: &std::path::Path, name: &str) -> Option<run_cache::Key> {
+            let b = std::fs::read(latest_path(dir, name)).ok()?;
+            if b.len() != 16 {
+                return None;
+            }
+            Some(run_cache::Key(
+                u64::from_le_bytes(b[0..8].try_into().unwrap()),
+                u64::from_le_bytes(b[8..16].try_into().unwrap()),
+            ))
+        }
+        fn note_latest(dir: &std::path::Path, name: &str, key: run_cache::Key) {
+            if !inherit_enabled() || read_latest(dir, name) == Some(key) {
+                return;
+            }
+            let mut b = [0u8; 16];
+            b[0..8].copy_from_slice(&key.0.to_le_bytes());
+            b[8..16].copy_from_slice(&key.1.to_le_bytes());
+            let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp = dir.join(format!(".tmp.{}.{}.l{:016x}", std::process::id(), seq, key.0));
+            if std::fs::write(&tmp, b).is_ok() {
+                if std::fs::rename(&tmp, latest_path(dir, name)).is_err() {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            }
+        }
+        /// Is this a script whose compiled program is kept on disk (and so numbered with `Numbering::Stable`)?
+        pub fn stable_numbering(code_len: usize) -> bool {
+            code_len >= 1024 && inherit_enabled() && cache_dir().is_some()
+        }
+        /// The numbering of the program last used for the script `name`, if its file is still there.
+        pub fn prev_numbering(name: &str) -> Option<PrevNumbering> {
+            let dir = cache_dir()?;
+            let key = read_latest(dir, name)?;
+            let data = std::fs::read(path_for(dir, key)).ok()?;
+            #[cfg(target_os = "linux")]
+            let p = deserialize(key, &data, None)?;
+            #[cfg(not(target_os = "linux"))]
+            let p = deserialize(key, &data)?;
+            if p.numbering_sig == run_cache::Key(0, 0) {
+                return None;
+            }
+            Some(PrevNumbering {
+                func_names: p.func_names.iter().map(Box::from).collect(),
+                global_names: p.global_names.iter().map(Box::from).collect(),
+                n_ro: p.n_ro_globals,
+            })
         }
 
         struct W(Vec<u8>);
@@ -48107,6 +48496,8 @@ mod fast_exec {
             w.str(&p.file_name);
             w.u64(p.tree_node_count as u64);
             w.bool(p.uses_quick_print);
+            w.u64(p.numbering_sig.0);
+            w.u64(p.numbering_sig.1);
             w.str_list(&p.global_names);
             w.u32(p.n_ro_globals as u32);
             w.u32(p.name_gid);
@@ -48261,6 +48652,7 @@ mod fast_exec {
             let file_name = r.str_trusted()?;
             let tree_node_count = r.u64()? as usize;
             let uses_quick_print = r.bool()?;
+            let numbering_sig = run_cache::Key(r.u64()?, r.u64()?);
             let global_names = r.str_list()?;
             let n_ro_globals = r.u32()? as usize;
             let name_gid = r.u32()?;
@@ -48488,6 +48880,7 @@ mod fast_exec {
                 pure_disk_pending: std::sync::atomic::AtomicBool::new(false),
                 pure_l2: std::sync::RwLock::new(PureL2Cache::new()),
                 content_key: std::sync::OnceLock::new(),
+                numbering_sig,
                 fn_hashes: std::sync::OnceLock::new(),
                 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
                 jit: std::sync::OnceLock::new(),
@@ -48516,7 +48909,11 @@ mod fast_exec {
                 }
                 let mb = std::sync::Arc::new(MmapBuf { ptr: ptr as *const u8, len });
                 let slice = std::slice::from_raw_parts(mb.ptr, mb.len);
-                deserialize(key, slice, Some(std::sync::Arc::clone(&mb))).map(std::sync::Arc::new)
+                let p = deserialize(key, slice, Some(std::sync::Arc::clone(&mb))).map(std::sync::Arc::new);
+                if p.is_some() {
+                    note_latest(dir, name, key);
+                }
+                p
             }
         }
         #[cfg(not(target_os = "linux"))]
@@ -48524,7 +48921,11 @@ mod fast_exec {
             let dir = cache_dir()?;
             let key = make_key(name, code_hash);
             let data = std::fs::read(path_for(dir, key)).ok()?;
-            deserialize(key, &data).map(std::sync::Arc::new)
+            let p = deserialize(key, &data).map(std::sync::Arc::new);
+            if p.is_some() {
+                note_latest(dir, name, key);
+            }
+            p
         }
 
         pub fn store(name: &str, code_hash: run_cache::Key, prog: &FProgram) {
@@ -48541,6 +48942,8 @@ mod fast_exec {
             if std::fs::write(&tmp, &bytes).is_ok() {
                 if std::fs::rename(&tmp, &final_path).is_err() {
                     let _ = std::fs::remove_file(&tmp);
+                } else {
+                    note_latest(dir, name, key);
                 }
             }
         }
@@ -48587,9 +48990,9 @@ mod fast_exec {
                 cell.get_or_init(|| {
                     if raw.len() >= 1024 {
                         if let Some(hit) = prog_cache::load(name, code_hash) {
-                            let _ = hit.content_key.set((Box::from(name), code_hash));
+                            let ck = hit.set_content_key(name, code_hash);
                             if pure_disk_enabled() {
-                                pure_disk::init_prog_key(name, code_hash, &hit);
+                                pure_disk::init_prog_key(name, ck, &hit);
                             }
                             return Ok(Some(hit));
                         }
@@ -48604,13 +49007,13 @@ mod fast_exec {
                     };
                     match parsed {
                         Ok((pn, file)) => {
-                            let compiled = compile_program_from_ast(&pn, &file);
+                            let compiled = compile_for_cache(name, code.len(), &pn, &file);
                             if let Some(ref p) = compiled {
-                                let _ = p.content_key.set((Box::from(name), code_hash));
+                                let ck = p.set_content_key(name, code_hash);
                                 if code.len() >= 1024 {
                                     prog_cache::store(name, code_hash, p);
                                     if pure_disk_enabled() {
-                                        pure_disk::init_prog_key(name, code_hash, p);
+                                        pure_disk::init_prog_key(name, ck, p);
                                     }
                                 }
                                 if FORGOTTEN_TREES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 16 {
@@ -48660,9 +49063,9 @@ mod fast_exec {
         cell.get_or_init(|| {
             if code.len() >= 1024 {
                 if let Some(hit) = prog_cache::load(name, code_hash) {
-                    let _ = hit.content_key.set((Box::from(name), code_hash));
+                    let ck = hit.set_content_key(name, code_hash);
                     if pure_disk_enabled() {
-                        pure_disk::init_prog_key(name, code_hash, &hit);
+                        pure_disk::init_prog_key(name, ck, &hit);
                     }
                     return Ok(Some(hit));
                 }
@@ -48673,13 +49076,13 @@ mod fast_exec {
             };
             match parsed {
                 Ok((pn, file)) => {
-                    let compiled = compile_program_from_ast(&pn, &file);
+                    let compiled = compile_for_cache(name, code.len(), &pn, &file);
                     if let Some(ref p) = compiled {
-                        let _ = p.content_key.set((Box::from(name), code_hash));
+                        let ck = p.set_content_key(name, code_hash);
                         if code.len() >= 1024 {
                             prog_cache::store(name, code_hash, p);
                             if pure_disk_enabled() {
-                                pure_disk::init_prog_key(name, code_hash, p);
+                                pure_disk::init_prog_key(name, ck, p);
                             }
                         }
                         if FORGOTTEN_TREES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 16 {
@@ -48700,9 +49103,28 @@ mod fast_exec {
         if let Some(cached) = FAST_PROGS.with(|m| m.borrow().get(&key).cloned()) {
             return cached;
         }
-        let compiled = compile_program_from_ast(tree.as_ref(), &tree.file);
+        let compiled = compile_program_from_ast(tree.as_ref(), &tree.file, Numbering::Plain);
         FAST_PROGS.with(|m| m.borrow_mut().insert(key, compiled.clone()));
         compiled
+    }
+
+    /// Compiles a script whose program goes to the disk cache: numbered after the version of the
+    /// script that was compiled before, when its program is still there (see `PrevNumbering`).
+    fn compile_for_cache<'tree, N: AstNode>(
+        name: &str,
+        code_len: usize,
+        root: &'tree N,
+        file: &'tree FileInfo,
+    ) -> Option<std::sync::Arc<FProgram>> {
+        if !prog_cache::stable_numbering(code_len) {
+            return compile_program_from_ast(root, file, Numbering::Plain);
+        }
+        let prev = prog_cache::prev_numbering(name);
+        icdiag::note(|| match &prev {
+            Some(p) => format!("numbering: after the previous version ({} functions, {} globals, {} read-only slots)", p.func_names.len(), p.global_names.len(), p.n_ro),
+            None => "numbering: fresh".to_string(),
+        });
+        compile_program_from_ast(root, file, Numbering::Stable(prev.as_ref()))
     }
 
     fn thread_str_pool(prog: &std::sync::Arc<FProgram>) -> Vec<u64> {
@@ -48719,7 +49141,11 @@ mod fast_exec {
         })
     }
 
-    fn compile_program_from_ast<'tree, N: AstNode>(root: &'tree N, file: &'tree FileInfo) -> Option<std::sync::Arc<FProgram>> {
+    fn compile_program_from_ast<'tree, N: AstNode>(
+        root: &'tree N,
+        file: &'tree FileInfo,
+        numbering: Numbering,
+    ) -> Option<std::sync::Arc<FProgram>> {
         let _t_all = icdiag::start(icdiag::COMPILE_AST);
         let mut pb = ProgBuilder::new(root, file);
         {
@@ -48728,6 +49154,9 @@ mod fast_exec {
         }
         if pb.unsupported {
             return None;
+        }
+        if let Numbering::Stable(prev) = &numbering {
+            pb.renumber_functions(*prev);
         }
         let t_fns = icdiag::start(icdiag::COMPILE_FNS);
         let nfuncs = pb.metas.len();
@@ -48739,6 +49168,41 @@ mod fast_exec {
         let mut func_names_buf = String::with_capacity(nfuncs * 16);
         let mut func_names_ends: Vec<u32> = Vec::with_capacity(nfuncs);
         for fid in 0..nfuncs as u32 {
+            if pb.metas[fid as usize].dead {
+                // nothing refers to this id: an empty function keeps the slot
+                func_names_buf.push_str(DEAD_FUNC_NAME);
+                func_names_ends.push(func_names_buf.len() as u32);
+                let inst_base = insts_arena.len() as u32;
+                insts_arena.push(FInst::ReturnNone);
+                funcs.push(FFunc {
+                    def_line: 0,
+                    inst_base,
+                    inst_len: 1,
+                    num_params: 0,
+                    num_defaults: 0,
+                    num_locals: 0,
+                    num_regs: 0,
+                    default_entry_pcs: vec![0],
+                    local_names_base: local_names_ends.len() as u32,
+                    cell_locals: Vec::new(),
+                    captures: Vec::new(),
+                    has_static_local: false,
+                    has_loop: false,
+                    cmp_chains: Vec::new(),
+                    cmp_consts: Vec::new(),
+                    time_gates: Vec::new(),
+                    item_gates: Vec::new(),
+                    wait_times: Vec::new(),
+                    clock_loops: Vec::new(),
+                    pass_seen: Vec::new(),
+                    pass_loops: Vec::new(),
+                    line_base: line_arena.len() as u32,
+                    line_len: 0,
+                    pure_drone_kind: 0,
+                    pure_sync_kind: 0,
+                });
+                continue;
+            }
             let fnode = pb.metas[fid as usize].node;
             let def_line = file.line_of(fnode.word_start()) as u32;
             let (num_params, num_defaults) = if fid == 0 {
@@ -49097,23 +49561,10 @@ mod fast_exec {
                 }
             }
         }
-        // Remap gids: 0..n_ro_globals = RO, n_ro_globals..ng = RW
-        let mut remap = vec![0u32; ng];
-        let mut next_gid = 0u32;
-        for gi in 0..ng {
-            if !is_rw[gi] {
-                remap[gi] = next_gid;
-                next_gid += 1;
-            }
-        }
-        let n_ro_globals = next_gid as usize;
-        for gi in 0..ng {
-            if is_rw[gi] {
-                remap[gi] = next_gid;
-                next_gid += 1;
-            }
-        }
-        let name_gid = if ng > 0 { remap[0] } else { 0 };
+        // Remap gids: 0..n_ro_globals = RO, n_ro_globals..ng = RW (some slots may be unused, see `assign_gids`)
+        let ng_mentioned = ng;
+        let (remap, n_ro_globals, ng) = assign_gids(&pb.global_names, &is_rw, &numbering);
+        let name_gid = if ng_mentioned > 0 { remap[0] } else { 0 };
         let remap_gate_atom = |a: &mut GateAtom| {
             if let GateAtom::Global(g) = a { *g = remap[*g as usize]; }
         };
@@ -49173,7 +49624,7 @@ mod fast_exec {
         let mut ro_static_known = vec![2u8; n_ro_globals];
         let mut init_rw_globals = vec![VAL_UNASSIGNED; ng - n_ro_globals];
         let mut init_rw_global_static = vec![0u8; ng - n_ro_globals];
-        for gi in 0..ng {
+        for gi in 0..ng_mentioned {
             let ngid = remap[gi] as usize;
             global_names[ngid] = Box::from(pb.global_names[gi].as_ref());
             if ngid < n_ro_globals {
@@ -49209,8 +49660,22 @@ mod fast_exec {
             if *s == 3 { *s = 0; }
         }
         let mut remapped_immutable_builtin_global = vec![0u8; ng];
-        for gi in 0..ng {
+        for gi in 0..ng_mentioned {
             remapped_immutable_builtin_global[remap[gi] as usize] = immutable_builtin_global[gi];
+        }
+        // unused read-only slots look like globals that are never assigned
+        {
+            let mut used = vec![false; n_ro_globals];
+            for gi in 0..ng_mentioned {
+                if (remap[gi] as usize) < n_ro_globals {
+                    used[remap[gi] as usize] = true;
+                }
+            }
+            for g in 0..n_ro_globals {
+                if !used[g] {
+                    ro_static_known[g] = 0;
+                }
+            }
         }
         inline_small_ro_funcs(
             &mut funcs,
@@ -49228,6 +49693,20 @@ mod fast_exec {
         let attr_strs_list = StrList::from_iter(pb.attr_strs.iter().map(|s| s.as_ref()));
         let local_names_arena = StrList { buf: local_names_buf.into_boxed_str(), ends: local_names_ends };
         let func_names = StrList { buf: func_names_buf.into_boxed_str(), ends: func_names_ends };
+        let numbering_sig = match numbering {
+            Numbering::Plain => run_cache::Key(0, 0),
+            Numbering::Stable(_) => {
+                let mut h = run_cache::H::new();
+                h.u64(0x6e73_6967);
+                h.u64(func_names.len() as u64);
+                for s in func_names.iter() { h.str(s); }
+                h.u64(global_names_list.len() as u64);
+                for s in global_names_list.iter() { h.str(s); }
+                h.u64(n_ro_globals as u64);
+                let k = h.done();
+                if k == run_cache::Key(0, 0) { run_cache::Key(1, 0) } else { k }
+            }
+        };
         Some(std::sync::Arc::new(FProgram {
             file_name: Box::from(file.name.as_str()),
             tree_node_count: pb.node_count,
@@ -49255,6 +49734,7 @@ mod fast_exec {
             pure_disk_pending: std::sync::atomic::AtomicBool::new(false),
             pure_l2: std::sync::RwLock::new(PureL2Cache::new()),
             content_key: std::sync::OnceLock::new(),
+            numbering_sig,
             fn_hashes: std::sync::OnceLock::new(),
             #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
             jit: std::sync::OnceLock::new(),
@@ -49293,6 +49773,12 @@ mod fast_exec {
     /// TFWR_IC_TEST_NO_DEPCHECK=1 (tests only): inherit from the cache of the earlier version of
     /// a script WITHOUT checking what the reused units depend on. Results are then wrong after
     /// most edits: this exists to prove that ic_difftest.py notices when they are.
+    /// TFWR_IC_TEST_NO_NAMECHECK=1 (tests only): memo entries are taken over without checking that
+    /// function ids stand for the same names. The differential test is expected to fail with it.
+    fn ic_test_no_namecheck() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var("TFWR_IC_TEST_NO_NAMECHECK").map_or(false, |v| v != "0" && !v.is_empty()))
+    }
     fn ic_test_no_depcheck() -> bool {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *ON.get_or_init(|| std::env::var("TFWR_IC_TEST_NO_DEPCHECK").map_or(false, |v| v != "0" && !v.is_empty()))
@@ -49323,6 +49809,8 @@ mod fast_exec {
                 IC_CHECK_DIFF.load(std::sync::atomic::Ordering::Relaxed)
             );
         }
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        jit::jit_dep_audit_report();
     }
     fn pure_stats_enabled() -> bool {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -52311,7 +52799,7 @@ mod fast_exec {
         use super::*;
         use std::sync::atomic::{AtomicU64, Ordering};
 
-        const MAGIC: &[u8; 8] = b"TFWRPM10";
+        const MAGIC: &[u8; 8] = b"TFWRPM11";
         const HEADER_LEN: usize = 40; // MAGIC(8) + key(16) + toc_chk(16)
         // TOC: toc_end(4) file_len(4) blob_table_off(4) abi_sig(16) nfuncs(4) sem[nfuncs](16 each) ...
         const TOC_ABI_OFF: usize = 12;
@@ -52356,23 +52844,21 @@ mod fast_exec {
             dir.join(format!("{:016x}{:016x}.pure", k.0, k.1))
         }
 
-        /// Where the key of the file last written for a script (any version with this numbering of
-        /// functions and globals) is kept: the file a new version of the script inherits from.
-        fn latest_path(dir: &std::path::Path, name: &str, abi_sig: run_cache::Key) -> std::path::PathBuf {
+        /// Where the key of the file last written for a script (any version of it) is kept: the
+        /// file a new version of the script inherits from.
+        fn latest_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
             let src = run_cache::source_key();
             let mut h = run_cache::H::new();
             h.bytes(MAGIC);
             h.bytes(b"latest");
             h.u64(src.0);
             h.u64(src.1);
-            h.u64(abi_sig.0);
-            h.u64(abi_sig.1);
             h.str(name);
             let k = h.done();
             dir.join(format!("{:016x}{:016x}.purel", k.0, k.1))
         }
-        fn read_latest(dir: &std::path::Path, name: &str, abi_sig: run_cache::Key) -> Option<run_cache::Key> {
-            let b = std::fs::read(latest_path(dir, name, abi_sig)).ok()?;
+        fn read_latest(dir: &std::path::Path, name: &str) -> Option<run_cache::Key> {
+            let b = std::fs::read(latest_path(dir, name)).ok()?;
             if b.len() != 16 {
                 return None;
             }
@@ -52381,14 +52867,14 @@ mod fast_exec {
                 u64::from_le_bytes(b[8..16].try_into().unwrap()),
             ))
         }
-        fn write_latest(dir: &std::path::Path, name: &str, abi_sig: run_cache::Key, key: run_cache::Key) {
+        fn write_latest(dir: &std::path::Path, name: &str, key: run_cache::Key) {
             let mut b = [0u8; 16];
             b[0..8].copy_from_slice(&key.0.to_le_bytes());
             b[8..16].copy_from_slice(&key.1.to_le_bytes());
             let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
             let tmp = dir.join(format!(".tmp.{}.{}.l{:016x}", std::process::id(), seq, key.0));
             if std::fs::write(&tmp, b).is_ok() {
-                if std::fs::rename(&tmp, latest_path(dir, name, abi_sig)).is_err() {
+                if std::fs::rename(&tmp, latest_path(dir, name)).is_err() {
                     let _ = std::fs::remove_file(&tmp);
                 }
             }
@@ -53295,6 +53781,9 @@ mod fast_exec {
                 toc.u64(t.0);
                 toc.u64(t.1);
             }
+            for &nh in fh.name_h.iter() {
+                toc.u64(nh);
+            }
             toc.vu32(total_entries);
             toc.vu32(n_imm as u32);
             toc.vu32(n_chunks as u32);
@@ -53418,17 +53907,31 @@ mod fast_exec {
             let abi = run_cache::Key(r.u64()?, r.u64()?);
             let nf_stored = r.u32()? as usize;
             let sem_raw = r.take(nf_stored.checked_mul(16)?)?;
-            if nf_stored != nfuncs {
+            let name_raw = r.take(nf_stored.checked_mul(8)?)?;
+            if inherit.is_none() && nf_stored != nfuncs {
                 return None;
             }
+            // ids in the file are those of the program it was written for
+            let nfuncs_file = nf_stored;
             let changed: Option<std::sync::Arc<[bool]>> = match inherit {
                 None => None,
                 Some(fh) => {
-                    if abi != fh.abi_sig || fh.sem.len() != nfuncs {
+                    if fh.sem.len() != nfuncs || nf_stored > nfuncs {
                         return None;
                     }
+                    // Every function id of the file must stand for the same name now, or for
+                    // nothing (a dead slot, which no value of this program can hold): see `name_h`.
+                    if !ic_test_no_namecheck() {
+                        for fid in 0..nf_stored {
+                            let o = fid * 8;
+                            let nh = u64::from_le_bytes(name_raw[o..o + 8].try_into().unwrap());
+                            if fh.name_h[fid] != nh && fh.name_h[fid] != 0 {
+                                return None;
+                            }
+                        }
+                    }
                     let no_check = ic_test_no_depcheck();
-                    let v: Vec<bool> = (0..nfuncs)
+                    let v: Vec<bool> = (0..nf_stored)
                         .map(|fid| {
                             let o = fid * 16;
                             let t0 = u64::from_le_bytes(sem_raw[o..o + 8].try_into().unwrap());
@@ -53463,7 +53966,7 @@ mod fast_exec {
             let mut fid_sync_counts: FxMap<u32, u32> = FxMap::default();
             for _ in 0..n_fids {
                 let fid = r.vu32()?;
-                if (fid as usize) >= nfuncs { return None; }
+                if (fid as usize) >= nfuncs_file { return None; }
                 let sec_off = r.u32()?;
                 let sec_len = r.u32()?;
                 let sync_cnt = r.vu32()?;
@@ -53487,7 +53990,7 @@ mod fast_exec {
             let mut impure_pairs: FxMap<(u32, u64), u16> = FxMap::default();
             for _ in 0..nimp {
                 let fid = r.vu32()?;
-                if (fid as usize) >= nfuncs { return None; }
+                if (fid as usize) >= nfuncs_file { return None; }
                 let disc = r.u64()?;
                 let cnt = r.u16()?;
                 impure_pairs.insert((fid, disc), cnt);
@@ -53496,20 +53999,20 @@ mod fast_exec {
             let mut dead_fids: FxMap<u32, ()> = FxMap::default();
             for _ in 0..ndead {
                 let fid = r.vu32()?;
-                if (fid as usize) >= nfuncs { return None; }
+                if (fid as usize) >= nfuncs_file { return None; }
                 dead_fids.insert(fid, ());
             }
             let nhd = r.vu32()? as usize;
             let mut heur_deps: FxMap<u32, Vec<u32>> = FxMap::default();
             for _ in 0..nhd {
                 let fid = r.vu32()?;
-                if (fid as usize) >= nfuncs { return None; }
+                if (fid as usize) >= nfuncs_file { return None; }
                 let n = r.vu32()? as usize;
-                if n > nfuncs { return None; }
+                if n > nfuncs_file { return None; }
                 let mut deps = Vec::with_capacity(n);
                 for _ in 0..n {
                     let d = r.vu32()?;
-                    if (d as usize) >= nfuncs { return None; }
+                    if (d as usize) >= nfuncs_file { return None; }
                     deps.push(d);
                 }
                 heur_deps.insert(fid, deps);
@@ -53572,12 +54075,12 @@ mod fast_exec {
         fn rekey(data: &[u8], key: run_cache::Key, fh: &FnHashes) -> Option<Vec<u8>> {
             let n = fh.sem.len();
             let toc = HEADER_LEN;
-            if data.len() < toc + TOC_SEM_OFF + n * 16 {
+            if data.len() < toc + TOC_SEM_OFF + n * 24 {
                 return None;
             }
             let toc_end = u32::from_le_bytes(data[toc..toc + 4].try_into().unwrap()) as usize;
             let nf = u32::from_le_bytes(data[toc + TOC_ABI_OFF + 16..toc + TOC_SEM_OFF].try_into().unwrap()) as usize;
-            if nf != n || toc_end > data.len() || toc_end < toc + TOC_SEM_OFF + n * 16 {
+            if nf != n || toc_end > data.len() || toc_end < toc + TOC_SEM_OFF + n * 24 {
                 return None;
             }
             let mut out = data.to_vec();
@@ -53589,6 +54092,10 @@ mod fast_exec {
                 let o = toc + TOC_SEM_OFF + i * 16;
                 out[o..o + 8].copy_from_slice(&t.0.to_le_bytes());
                 out[o + 8..o + 16].copy_from_slice(&t.1.to_le_bytes());
+            }
+            for (i, &nh) in fh.name_h.iter().enumerate() {
+                let o = toc + TOC_SEM_OFF + n * 16 + i * 8;
+                out[o..o + 8].copy_from_slice(&nh.to_le_bytes());
             }
             let chk = run_cache::hash_bytes(&out[toc..toc_end]);
             out[24..32].copy_from_slice(&chk.0.to_le_bytes());
@@ -53642,27 +54149,31 @@ mod fast_exec {
                         prev_op += dop;
                         multi_ops.push((prev_op, cost));
                     }
+                    // a gid this program does not have: the entry is of an earlier version and
+                    // ran a function that named it, so that function has changed (dropped below)
+                    let mut gid_oob = false;
                     let Some(nrg) = r.vu32().map(|x| x as usize) else { return };
                     let mut read_gids = Vec::with_capacity(nrg);
                     for _ in 0..nrg {
                         let (Some(gid), Some(st)) = (r.vu32(), r.u8()) else { return };
-                        if (gid as usize) >= nglobals { return; }
+                        if (gid as usize) >= nglobals { gid_oob = true; }
                         read_gids.push((gid, st));
                     }
                     let Some(nwg) = r.vu32().map(|x| x as usize) else { return };
                     let mut written_gids = Vec::with_capacity(nwg);
                     for _ in 0..nwg {
                         let (Some(gid), Some(st)) = (r.vu32(), r.u8()) else { return };
-                        if (gid as usize) >= nglobals { return; }
+                        if (gid as usize) >= nglobals { gid_oob = true; }
                         written_gids.push((gid, st));
                     }
                     let Some(nsi) = r.vu32().map(|x| x as usize) else { return };
                     let mut g_setidx_gids = Vec::with_capacity(nsi);
                     for _ in 0..nsi {
                         let Some(gid) = r.vu32() else { return };
-                        if (gid as usize) >= nglobals { return; }
+                        if (gid as usize) >= nglobals { gid_oob = true; }
                         g_setidx_gids.push(gid);
                     }
+                    if gid_oob && changed.is_none() { return; }
                     let Some(ndq) = r.vu32().map(|x| x as usize) else { return };
                     let mut det_queries = Vec::with_capacity(ndq);
                     for _ in 0..ndq {
@@ -53696,7 +54207,7 @@ mod fast_exec {
                     }
                     if let Some(ch) = changed.as_deref() {
                         // from an earlier version of the script: only if nothing it ran has changed
-                        if dep_fids.is_empty() || dep_fids.iter().any(|&d| ch.get(d as usize).copied().unwrap_or(true)) {
+                        if gid_oob || dep_fids.is_empty() || dep_fids.iter().any(|&d| ch.get(d as usize).copied().unwrap_or(true)) {
                             continue;
                         }
                     }
@@ -53809,7 +54320,7 @@ mod fast_exec {
                     if let Some((name, _)) = prog.content_key.get() {
                         let _t = icdiag::start(icdiag::PURE_INHERIT);
                         let fh = prog.fn_hashes();
-                        if let Some(old_key) = read_latest(dir, name, fh.abi_sig) {
+                        if let Some(old_key) = read_latest(dir, name) {
                             if old_key != key {
                                 if let Some(backing) = map_file(&path_for(dir, old_key)) {
                                     match deserialize(old_key, backing, prog.funcs.len(), prog.global_names.len(), &mut l2, Some(fh)) {
@@ -53857,9 +54368,9 @@ mod fast_exec {
                 let Ok(mut l2) = prog.pure_l2.write() else { return };
                 if !(l2.dirty || l2.inherit_clean) || l2.total_entries == 0 {
                     // nothing to write; keep "the version run last" pointing at this one
-                    if let (Some(abi), Some(key), Some((name, _))) = (l2.exact_abi, l2.disk_key, prog.content_key.get()) {
-                        if inherit_enabled() && read_latest(dir, name, abi) != Some(key) {
-                            write_latest(dir, name, abi, key);
+                    if let (Some(_), Some(key), Some((name, _))) = (l2.exact_abi, l2.disk_key, prog.content_key.get()) {
+                        if inherit_enabled() && read_latest(dir, name) != Some(key) {
+                            write_latest(dir, name, key);
                         }
                     }
                     return;
@@ -53893,7 +54404,7 @@ mod fast_exec {
                 if std::fs::rename(&tmp, &final_path).is_err() {
                     let _ = std::fs::remove_file(&tmp);
                 } else if let Some((name, _)) = prog.content_key.get() {
-                    write_latest(dir, name, prog.fn_hashes().abi_sig, key);
+                    write_latest(dir, name, key);
                 }
             }
         }
@@ -68088,6 +68599,11 @@ mod fast_exec {
                 }
                 Some(run_cache::Key(r_u64(data, de + 8), r_u64(data, de + 16)))
             }
+            pub fn encoded(rec: &CachedFnRec) -> Vec<u8> {
+                let mut enc = Vec::new();
+                encode_rec(rec, &mut enc);
+                enc
+            }
             /// Is the record of `fid` in `dc` byte for byte what `rec` encodes to?
             pub fn rec_matches(dc: &JitDiskCache, fid: u32, rec: &CachedFnRec) -> bool {
                 let Some(raw) = raw_record_inner(dc, fid, true) else { return false };
@@ -68108,27 +68624,34 @@ mod fast_exec {
                 ])
             }
 
-            pub fn open(key: run_cache::Key, nfuncs: usize, n_stubs: usize) -> Option<JitDiskCache> {
+            /// `nfuncs`: the number of functions the file must be for; None takes the file's own
+            /// (the file of another version of the script, which may have fewer or more).
+            pub fn open(key: run_cache::Key, nfuncs: Option<usize>, n_stubs: usize) -> Option<JitDiskCache> {
                 use std::os::unix::io::AsRawFd;
                 let dir = cache_dir()?;
                 let f = std::fs::File::open(path_for(dir, key)).ok()?;
                 let len = f.metadata().ok()?.len() as usize;
-                let dir_bytes = nfuncs.checked_mul(DIR_ENT)?;
-                let min_len = HEADER_LEN.checked_add(dir_bytes)?;
-                if len < min_len {
+                if len < HEADER_LEN {
                     return None;
                 }
                 let ptr = unsafe { mmap(ptr::null_mut(), len, PROT_READ, MAP_PRIVATE, f.as_raw_fd(), 0) };
                 if ptr == MAP_FAILED || ptr.is_null() {
                     return None;
                 }
-                let dc = JitDiskCache {
+                let mut dc = JitDiskCache {
                     ptr: ptr as *const u8,
                     len,
-                    nfuncs,
+                    nfuncs: 0,
                     remaining_cached: std::sync::atomic::AtomicUsize::new(0),
                 };
                 let data = unsafe { std::slice::from_raw_parts(dc.ptr, dc.len) };
+                let nfuncs = nfuncs.unwrap_or(r_u32(data, 24) as usize);
+                let dir_bytes = nfuncs.checked_mul(DIR_ENT)?;
+                let min_len = HEADER_LEN.checked_add(dir_bytes)?;
+                if len < min_len {
+                    return None;
+                }
+                dc.nfuncs = nfuncs;
                 if &data[0..8] != MAGIC
                     || r_u64(data, 8) != key.0
                     || r_u64(data, 16) != key.1
@@ -68276,7 +68799,7 @@ mod fast_exec {
                 }
                 let Some(dir) = cache_dir() else { return false };
                 // Also union with any newer on-disk file if another process wrote one
-                let on_disk = if old.is_none() { open(key, nfuncs, n_stubs) } else { None };
+                let on_disk = if old.is_none() { open(key, Some(nfuncs), n_stubs) } else { None };
                 let base_dc = old.or(on_disk.as_ref());
 
                 let mut pending_map: Vec<Option<&CachedFnRec>> = vec![None; nfuncs];
@@ -89844,7 +90367,7 @@ mod fast_exec {
                 let cpu_features = (has_sse41 as u64) ^ (t2_sig.wrapping_mul(0x9e3779b97f4a7c15u64) << 1);
                 let opt_mask = jit_opt_mask() | ((pure_memo_enabled() as u32) << 16);
                 if let Some(k) = jit_cache::make_key(prog, cpu_features, opt_mask) {
-                    let dc = jit_cache::open(k, nfuncs, stub_labels.len());
+                    let dc = jit_cache::open(k, Some(nfuncs), stub_labels.len());
                     // Records of an earlier version of the script are reused only between programs
                     // without tier-2 regions (those change the code of the functions around them).
                     if tier2.is_none() && inherit_enabled() {
@@ -89852,7 +90375,7 @@ mod fast_exec {
                         if dc.is_none() {
                             if let Some(pk) = latest_path.as_deref().and_then(jit_cache::read_latest) {
                                 if pk != k {
-                                    inherit = jit_cache::open(pk, nfuncs, stub_labels.len());
+                                    inherit = jit_cache::open(pk, None, stub_labels.len());
                                 }
                             }
                         }
@@ -90753,55 +91276,72 @@ mod fast_exec {
 
         /// dep[fid]: everything the machine code of `fid` is made from. Equal hashes (under the same
         /// simulator build, CPU features and JIT options, which the file key covers) mean the same
-        /// bytes and relocations. Tables the code generator indexes by gid or by callee are hashed
-        /// whole, so this does not rely on knowing which rows one function looks at.
+        /// bytes and relocations.
+        ///
+        /// The code generator looks at the function itself (code, tables, its rows of the
+        /// per-function type tables) and at program-wide tables, which it only ever indexes with
+        ///   - a gid the function names (`FnHashes::gids`),
+        ///   - the function a named read-only global is known to hold (direct calls), or a
+        ///     function id that appears in the function,
+        /// so those rows are what is hashed. A table indexed by function is also hashed at every
+        /// named gid taken as an index (`compute_dom_in_caps` looks `fn_mut_mask` up that way).
+        /// TFWR_JIT_DEP_AUDIT=1 checks this claim function by function: see `dep_audit_types`.
+        /// TFWR_IC_TEST_NARROW_DEPS=1 (tests only): the dependency hash of a function leaves out the
+        /// rows of the globals it names. The dependency audit and the differential test are
+        /// expected to fail with it.
+        fn ic_test_narrow_deps() -> bool {
+            static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            *V.get_or_init(|| std::env::var("TFWR_IC_TEST_NARROW_DEPS").map_or(false, |v| !v.is_empty() && v != "0"))
+        }
+        /// The rows of the program-wide tables the machine code of `fid` can depend on: (gids,
+        /// function ids). Both the dependency hash and its audit are made from this one list.
+        fn jit_dep_rows(prog: &FProgram, ptypes: &ProgTypes, fid: usize) -> (Vec<u32>, Vec<u32>) {
+            let fh = prog.fn_hashes();
+            let mut gids: Vec<u32> = if ic_test_narrow_deps() { Vec::new() } else { fh.gids[fid].to_vec() };
+            gids.retain(|&g| (g as usize) < prog.global_names.len());
+            let mut fids: Vec<u32> = vec![fid as u32];
+            for &g in &gids {
+                let gu = g as usize;
+                // tables by function are also looked up with the gid as the index (`compute_dom_in_caps`)
+                fids.push(g);
+                // the function the global is known to hold
+                let fv = ptypes.ro_direct_fn.get(gu).copied().unwrap_or(0);
+                if fv > 0 {
+                    fids.push(fv - 1);
+                }
+                if let Some(v) = ptypes.ro_const_imm.get(gu).copied().flatten() {
+                    if (v & IMM_TAG_MASK) == IMM_FUNC {
+                        fids.push((v & 0xffff_ffff) as u32);
+                    }
+                }
+            }
+            fids.extend_from_slice(&fh.ref_fids[fid]);
+            fids.sort_unstable();
+            fids.dedup();
+            (gids, fids)
+        }
         fn compute_jit_dep_hashes(prog: &FProgram, ptypes: &ProgTypes, no_pass_reset: &[bool]) -> Box<[run_cache::Key]> {
             let _t = icdiag::start(icdiag::JIT_DEP_HASH);
             let fh = prog.fn_hashes();
             let nf = prog.funcs.len();
-            let shared = {
-                let mut h = run_cache::H::new();
-                h.u64(0x6a64_6570);
-                h.u64(nf as u64);
-                h.u64(prog.global_names.len() as u64);
-                h.u64(prog.n_ro_globals as u64);
-                h.u64(prog.name_gid as u64);
-                h.bytes(&prog.ro_static_known);
-                for f in &prog.funcs {
-                    h.u64(f.num_params as u64);
+            let n_ro = prog.n_ro_globals;
+            let fn_row = |h: &mut run_cache::H, c: usize| {
+                h.u64(c as u64);
+                match prog.funcs.get(c) {
+                    Some(f) => h.u64(1 + f.num_params as u64),
+                    None => h.u64(0),
                 }
-                h.bytes(&ptypes.global_kind);
-                h.bytes(&ptypes.call_ret_kind);
-                h.u64(ptypes.ro_direct_fn.len() as u64);
-                for &x in ptypes.ro_direct_fn.iter() { h.u64(x as u64); }
-                h.u64(ptypes.ro_const_dir_dict.len() as u64);
-                for x in ptypes.ro_const_dir_dict.iter() {
-                    match x {
-                        Some(a) => { h.u64(1); for &v in a { h.u64(v); } }
-                        None => h.u64(0),
-                    }
-                }
-                h.bytes(&ptypes.ro_const_dir_ret);
-                h.u64(ptypes.ro_const_imm.len() as u64);
-                for x in ptypes.ro_const_imm.iter() {
-                    match x {
-                        Some(v) => { h.u64(1); h.u64(*v); }
-                        None => h.u64(0),
-                    }
-                }
-                h.u64(ptypes.ro_immutable_container.len() as u64);
-                for &b in ptypes.ro_immutable_container.iter() { h.u64(b as u64); }
-                h.bytes(&ptypes.fn_mut_mask);
-                h.done()
+                h.u64(ptypes.fn_mut_mask.get(c).map_or(0x100, |&m| m as u64));
             };
             (0..nf)
                 .map(|fid| {
                     let mut h = run_cache::H::new();
+                    h.u64(0x6a64_6532);
                     h.u64(fid as u64);
                     h.u64(fh.own_raw[fid].0);
                     h.u64(fh.own_raw[fid].1);
-                    h.u64(shared.0);
-                    h.u64(shared.1);
+                    h.u64(n_ro as u64);
+                    h.u64(prog.name_gid as u64);
                     h.u64(no_pass_reset.get(fid).copied().unwrap_or(false) as u64);
                     h.bytes(&ptypes.param_kind[fid]);
                     h.u64(ptypes.cell_kind[fid].len() as u64);
@@ -90815,10 +91355,128 @@ mod fast_exec {
                     }
                     h.u64(ptypes.bm_append_pcs[fid].len() as u64);
                     for &pc in ptypes.bm_append_pcs[fid].iter() { h.u64(pc as u64); }
+                    let (gids, fids) = jit_dep_rows(prog, ptypes, fid);
+                    h.u64(gids.len() as u64);
+                    for &g in gids.iter() {
+                        let gu = g as usize;
+                        h.u64(g as u64);
+                        h.u64(ptypes.global_kind.get(gu).map_or(0x100, |&k| k as u64));
+                        h.u64(ptypes.call_ret_kind.get(gu).map_or(0x100, |&k| k as u64));
+                        h.u64(prog.ro_static_known.get(gu).map_or(0x100, |&k| k as u64));
+                        let fv = ptypes.ro_direct_fn.get(gu).copied().unwrap_or(0);
+                        h.u64(fv as u64);
+                        match ptypes.ro_const_dir_dict.get(gu).copied().flatten() {
+                            Some(a) => { h.u64(1); for &v in &a { h.u64(v); } }
+                            None => h.u64(0),
+                        }
+                        h.u64(ptypes.ro_const_dir_ret.get(gu).map_or(0x100, |&k| k as u64));
+                        let imm = ptypes.ro_const_imm.get(gu).copied().flatten();
+                        match imm {
+                            Some(v) => { h.u64(1); h.u64(v); }
+                            None => h.u64(0),
+                        }
+                        h.u64(ptypes.ro_immutable_container.get(gu).map_or(2, |&b| b as u64));
+                    }
+                    h.u64(fids.len() as u64);
+                    for &c in fids.iter() {
+                        fn_row(&mut h, c as usize);
+                    }
                     h.done()
                 })
                 .collect::<Vec<_>>()
                 .into_boxed_slice()
+        }
+
+        /// TFWR_JIT_DEP_AUDIT=1 (tests only): every function that is compiled is compiled a second
+        /// time with every row of the program-wide tables that its dependency hash does NOT cover
+        /// replaced by a different value. The two results must be the same bytes; if they are not,
+        /// the code generator looked at something the hash leaves out, and a record could be taken
+        /// over wrongly. Reported at exit as `[jit-dep-audit] same=N DIFFERENT=M`.
+        thread_local! {
+            static DEP_AUDIT_TABS: std::cell::Cell<*const (ProgTypes, Vec<u8>, Vec<u16>)> = const { std::cell::Cell::new(std::ptr::null()) };
+            static DEP_AUDIT_OUT: std::cell::RefCell<Option<Vec<u8>>> = const { std::cell::RefCell::new(None) };
+        }
+        fn jit_dep_audit() -> bool {
+            static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            *V.get_or_init(|| std::env::var("TFWR_JIT_DEP_AUDIT").map_or(false, |v| !v.is_empty() && v != "0"))
+        }
+        static DEP_AUDIT_SAME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        static DEP_AUDIT_DIFF: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        pub fn jit_dep_audit_report() {
+            if jit_dep_audit() {
+                eprintln!(
+                    "[jit-dep-audit] same={} DIFFERENT={}",
+                    DEP_AUDIT_SAME.load(std::sync::atomic::Ordering::Relaxed),
+                    DEP_AUDIT_DIFF.load(std::sync::atomic::Ordering::Relaxed)
+                );
+            }
+        }
+        /// The program-wide tables with every row that `compute_jit_dep_hashes` does not cover for
+        /// `fid` changed (`variant` picks one of two replacements), and `prog.ro_static_known`
+        /// and each function's parameter count likewise.
+        fn dep_audit_types(prog: &FProgram, pt: &ProgTypes, fid: u32, variant: u32) -> (ProgTypes, Vec<u8>, Vec<u16>) {
+            let ng = prog.global_names.len();
+            let nf = prog.funcs.len();
+            let mut g_cov = vec![false; ng.max(nf)];
+            let mut f_cov = vec![false; nf.max(ng)];
+            let (gids, fids) = jit_dep_rows(prog, pt, fid as usize);
+            for &g in &gids { g_cov[g as usize] = true; }
+            for &c in &fids { if (c as usize) < f_cov.len() { f_cov[c as usize] = true; } }
+            let kinds: [u8; 2] = if variant == 0 { [GK_UNK, GK_NUM] } else { [GK_DICT, GK_LIST] };
+            let flip_k = |k: u8| if k == kinds[0] { kinds[1] } else { kinds[0] };
+            let mut global_kind = pt.global_kind.to_vec();
+            for (g, k) in global_kind.iter_mut().enumerate() { if !g_cov[g] { *k = flip_k(*k); } }
+            let mut call_ret_kind = pt.call_ret_kind.to_vec();
+            for (g, k) in call_ret_kind.iter_mut().enumerate() { if !g_cov[g] { *k = flip_k(*k); } }
+            let mut ro_direct_fn = pt.ro_direct_fn.to_vec();
+            for (g, v) in ro_direct_fn.iter_mut().enumerate() {
+                if !g_cov[g] { *v = if *v == 0 && variant == 1 && nf > 1 { 2 } else { 0 }; }
+            }
+            let mut ro_const_dir_dict = pt.ro_const_dir_dict.to_vec();
+            for (g, v) in ro_const_dir_dict.iter_mut().enumerate() {
+                if !g_cov[g] { *v = if v.is_some() || variant == 0 { None } else { Some([val_dir(0), val_dir(1), val_dir(2), val_dir(3)]) }; }
+            }
+            let mut ro_const_dir_ret = pt.ro_const_dir_ret.to_vec();
+            for (g, k) in ro_const_dir_ret.iter_mut().enumerate() { if !g_cov[g] { *k = flip_k(*k); } }
+            let mut ro_const_imm = pt.ro_const_imm.to_vec();
+            for (g, v) in ro_const_imm.iter_mut().enumerate() {
+                if !g_cov[g] { *v = if v.is_some() || variant == 0 { None } else { Some(7.0f64.to_bits()) }; }
+            }
+            let mut ro_immutable_container = pt.ro_immutable_container.to_vec();
+            for (g, v) in ro_immutable_container.iter_mut().enumerate() { if !g_cov[g] { *v = !*v; } }
+            let mut fn_mut_mask = pt.fn_mut_mask.to_vec();
+            for (c, m) in fn_mut_mask.iter_mut().enumerate() { if !f_cov[c] { *m ^= MUT_ALL; } }
+            let mut ro_static_known = prog.ro_static_known.clone();
+            for (g, k) in ro_static_known.iter_mut().enumerate() { if !g_cov[g] { *k = if *k == 2 { variant as u8 } else { 2 }; } }
+            let num_params: Vec<u16> = prog
+                .funcs
+                .iter()
+                .enumerate()
+                .map(|(c, f)| if f_cov[c] { f.num_params } else { f.num_params ^ 1 })
+                .collect();
+            (
+                ProgTypes {
+                    global_kind: global_kind.into_boxed_slice(),
+                    param_kind: pt.param_kind.clone(),
+                    call_ret_kind: call_ret_kind.into_boxed_slice(),
+                    cell_kind: pt.cell_kind.clone(),
+                    cap_kind: pt.cap_kind.clone(),
+                    unpack_kinds: pt.unpack_kinds.clone(),
+                    for_next_kinds: pt.for_next_kinds.clone(),
+                    getidx_kinds: pt.getidx_kinds.clone(),
+                    pop_kinds: pt.pop_kinds.clone(),
+                    wait_for_kinds: pt.wait_for_kinds.clone(),
+                    bm_append_pcs: pt.bm_append_pcs.clone(),
+                    ro_direct_fn: ro_direct_fn.into_boxed_slice(),
+                    ro_const_dir_dict: ro_const_dir_dict.into_boxed_slice(),
+                    ro_const_dir_ret: ro_const_dir_ret.into_boxed_slice(),
+                    ro_const_imm: ro_const_imm.into_boxed_slice(),
+                    ro_immutable_container: ro_immutable_container.into_boxed_slice(),
+                    fn_mut_mask: fn_mut_mask.into_boxed_slice(),
+                },
+                ro_static_known,
+                num_params,
+            )
         }
 
         /// TFWR_IC_DUMP=<file>: one line per function with its content hashes (for measuring how much
@@ -95747,9 +96405,34 @@ mod fast_exec {
                 true
             }
 
+            /// TFWR_JIT_DEP_AUDIT: compiles `fid` again with every table row its dependency hash
+            /// does not cover changed, and compares with `rec`.
+            #[cold]
+            #[inline(never)]
+            fn dep_audit_fn(&self, prog: &FProgram, fid: u32, rec: &CachedFnRec) {
+                let want = jit_cache::encoded(rec);
+                let ptypes = self.prog_types.get_or_init(|| compute_program_types(prog));
+                for variant in 0..2u32 {
+                    let tabs = dep_audit_types(prog, ptypes, fid, variant);
+                    DEP_AUDIT_OUT.with(|o| *o.borrow_mut() = None);
+                    DEP_AUDIT_TABS.with(|c| c.set(&tabs as *const _));
+                    self.compile_fn_lazy(prog, fid);
+                    DEP_AUDIT_TABS.with(|c| c.set(std::ptr::null()));
+                    let got = DEP_AUDIT_OUT.with(|o| o.borrow_mut().take());
+                    if got.as_deref() == Some(&want[..]) {
+                        DEP_AUDIT_SAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    } else {
+                        DEP_AUDIT_DIFF.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        eprintln!("[jit-dep-audit] DIFFERENT: {} (fid {}, variant {})", prog.func_name(fid as usize), fid, variant);
+                    }
+                }
+            }
+
             #[inline(never)]
             fn compile_fn_lazy(&self, prog: &FProgram, fid: u32) {
                 let flag = &self.fn_compiled[fid as usize];
+                let auditing = jit_dep_audit() && DEP_AUDIT_TABS.with(|c| !c.get().is_null());
+                if !auditing {
                 match flag.compare_exchange(
                     0,
                     1,
@@ -95777,9 +96460,11 @@ mod fast_exec {
                         return;
                     }
                 }
+                }
                 // No record for this text of the script: the one of the version run before, when
                 // everything the code of this function is made from is the same as it was then.
                 let mut inherit_check = false;
+                if !auditing {
                 if let Some(ref ic) = self.inherit {
                     if self.inherit_valid(prog, fid, ic) {
                         if ic_inherit_check() {
@@ -95790,6 +96475,7 @@ mod fast_exec {
                             return;
                         }
                     }
+                }
                 }
                 let _t = icdiag::start(icdiag::JIT_COMPILE_FN);
                 let t2_loops: &[tier2_c::T2Entry] = self.tier2.as_ref().map_or(&[], |t2| t2.loops_for(fid));
@@ -96176,7 +96862,25 @@ mod fast_exec {
                 let has_dot_attr = finsts.iter().any(|i| matches!(i, FInst::DotAttr(..) | FInst::CallDyn(..)));
 
                 // --- Flow-sensitive static per-PC analysis (specialized Bits64 for nregs <= 64, Bits320 otherwise!) ---
-                let ptypes = self.prog_types.get_or_init(|| compute_program_types(prog));
+                // (TFWR_JIT_DEP_AUDIT: the second compilation of a function sees changed tables)
+                let audit_tabs: Option<&(ProgTypes, Vec<u8>, Vec<u16>)> = {
+                    let p = DEP_AUDIT_TABS.with(|c| c.get());
+                    if p.is_null() { None } else { Some(unsafe { &*p }) }
+                };
+                let ptypes: &ProgTypes = match audit_tabs {
+                    Some(t) => &t.0,
+                    None => self.prog_types.get_or_init(|| compute_program_types(prog)),
+                };
+                let ro_static_known: &[u8] = match audit_tabs {
+                    Some(t) => &t.1[..],
+                    None => &prog.ro_static_known[..],
+                };
+                let callee_num_params = |cfid: u32| -> u16 {
+                    match audit_tabs {
+                        Some(t) => t.2[cfid as usize],
+                        None => prog.funcs[cfid as usize].num_params,
+                    }
+                };
                 let global_kind = &ptypes.global_kind[..];
                 let param_kind = &ptypes.param_kind[fid as usize][..];
                 let call_ret_kind = &ptypes.call_ret_kind[..];
@@ -97171,7 +97875,7 @@ mod fast_exec {
                                     if chk_ok(None)
                                         && (1..=4).contains(&argc)
                                         && (gid as usize) < n_ro
-                                        && prog.ro_static_known[gid as usize] <= 1
+                                        && ro_static_known[gid as usize] <= 1
                                         && global_kind[gid as usize] != GK_PURE_FN =>
                                 {
                                     let va = resolve(arg_start);
@@ -98133,7 +98837,7 @@ mod fast_exec {
                                 a.cmp_rm(RAX, R15, OFF_UNASSIGNED);
                                 a.jcc(CC_E, slow);
                                 if has_dot_attr {
-                                    let sk = prog.ro_static_known[gid as usize];
+                                    let sk = ro_static_known[gid as usize];
                                     if sk <= 1 {
                                         a.mov_m8_i8(R15, OFF_LAST_STATIC, sk);
                                     } else {
@@ -102319,7 +103023,7 @@ mod fast_exec {
                                     ValSrc::GlobalRo(g)
                                         if fid != 0
                                             && (g as usize) < prog.n_ro_globals
-                                            && prog.ro_static_known[g as usize] == 1 =>
+                                            && ro_static_known[g as usize] == 1 =>
                                     {
                                         ro_const_imm.get(g as usize).copied().flatten()
                                     }
@@ -102458,7 +103162,7 @@ mod fast_exec {
                                     ValSrc::GlobalRo(g)
                                         if fid != 0
                                             && (g as usize) < prog.n_ro_globals
-                                            && prog.ro_static_known[g as usize] == 1 =>
+                                            && ro_static_known[g as usize] == 1 =>
                                     {
                                         ro_const_imm.get(g as usize).copied().flatten()
                                     }
@@ -102625,14 +103329,14 @@ mod fast_exec {
                         }
                         FInst::CallGlobal(dst, gid, arg_start, argc) => {
                             let ed = fs.unwrap_or(dst);
-                            let use_ro = (gid as usize) < prog.n_ro_globals && prog.ro_static_known[gid as usize] <= 1;
-                            let cost_bit = if use_ro { ((1 - prog.ro_static_known[gid as usize]) as u64) << 40 } else { 0 };
+                            let use_ro = (gid as usize) < prog.n_ro_globals && ro_static_known[gid as usize] <= 1;
+                            let cost_bit = if use_ro { ((1 - ro_static_known[gid as usize]) as u64) << 40 } else { 0 };
                             let packed = (ed as u64) | ((arg_start as u64) << 16) | ((argc as u64) << 32) | cost_bit;
-                            let direct_cfid: Option<u32> = if fid != 0 && use_ro && prog.ro_static_known[gid as usize] == 1 {
+                            let direct_cfid: Option<u32> = if fid != 0 && use_ro && ro_static_known[gid as usize] == 1 {
                                 let fv = ro_direct_fn.get(gid as usize).copied().unwrap_or(0);
                                 if fv > 0 {
                                     let cfid = fv - 1;
-                                    if prog.funcs[cfid as usize].num_params == argc as u16 {
+                                    if callee_num_params(cfid) == argc as u16 {
                                         Some(cfid)
                                     } else {
                                         None
@@ -104421,6 +105125,16 @@ mod fast_exec {
                     cold.jmp(lbl_yield_direct);
                 }
 
+                if audit_tabs.is_some() {
+                    // audit pass: only the bytes are wanted (see `dep_audit_fn`)
+                    let hsnap = a.resolve_fixups_and_snapshot(1, 0, 0, 0);
+                    let csnap = cold.resolve_fixups_and_snapshot(2, 0, 0, 0);
+                    if let (Some((hot_bytes, hot_relocs)), Some((cold_bytes, cold_relocs))) = (hsnap, csnap) {
+                        let rec = CachedFnRec { hot_bytes, cold_bytes, hot_relocs, cold_relocs, pc_offs: pc_offs.clone(), hregs: hregs.clone() };
+                        DEP_AUDIT_OUT.with(|o| *o.borrow_mut() = Some(jit_cache::encoded(&rec)));
+                    }
+                    return;
+                }
                 // Lock ONLY to reserve disjoint [hot_off, cold_off) slices in the executable arena!
                 let (hot_off, cold_off) = {
                     let mut cursors = self.compile_lock.lock().unwrap();
@@ -104452,6 +105166,9 @@ mod fast_exec {
                             // record could have been inherited; the two must be the same bytes.
                             let same = self.inherit.as_ref().map_or(false, |ic| jit_cache::rec_matches(ic, fid, &rec));
                             ic_inherit_check_note(same, func_name);
+                        }
+                        if jit_dep_audit() {
+                            self.dep_audit_fn(prog, fid, &rec);
                         }
                         if let Ok(mut g) = self.pending_cache.lock() {
                             g.push((fid, rec));
