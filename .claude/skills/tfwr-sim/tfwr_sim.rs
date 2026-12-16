@@ -52261,6 +52261,9 @@ mod fast_exec {
         pub heur_deps: FxMap<u32, Vec<u32>>,
         /// abi_sig of the file this was loaded from under its own key (None: nothing loaded so)
         pub exact_abi: Option<run_cache::Key>,
+        /// Every function that ran inside a recording in this process (kept or aborted): what
+        /// the JIT compiles at exit for the next run (`precompile_for_next_run`). Not saved.
+        pub rec_fids: Vec<u32>,
     }
     impl PureL2Cache {
         pub fn new() -> Self {
@@ -52278,6 +52281,7 @@ mod fast_exec {
                 inherit_clean: false,
                 heur_deps: FxMap::default(),
                 exact_abi: None,
+                rec_fids: Vec::new(),
             }
         }
         #[inline(always)]
@@ -55832,6 +55836,8 @@ mod fast_exec {
         /// Per fid: every function that ran in any recording of it on this thread (kept or
         /// aborted): the evidence `impure_pairs`/dead state of the fid was learned from.
         rec_deps: FxMap<u32, Vec<u32>>,
+        /// Every function that ran in any recording on this thread (already passed on to L2)
+        rec_seen: Vec<u32>,
         stats_hits: u64,
         stats_misses: u64,
         stats_ops_skipped: u64,
@@ -55846,6 +55852,7 @@ mod fast_exec {
                 fid_status: FxMap::default(),
                 seeded_from_l2: false,
                 rec_deps: FxMap::default(),
+                rec_seen: Vec::new(),
                 stats_hits: 0,
                 stats_misses: 0,
                 stats_ops_skipped: 0,
@@ -56280,6 +56287,25 @@ mod fast_exec {
         })
     }
 
+    /// A recording of `fid` has ended (kept or aborted) having run `deps`: remember them for
+    /// `precompile_for_next_run`. The shared lock is taken only when a function is new to this thread.
+    fn pure_note_rec_fids(prog: &FProgram, fid: u32, deps: &[u32]) {
+        let pkey = prog as *const FProgram as usize;
+        let new = PURE_CACHES.with(|m| {
+            let mut bm = m.borrow_mut();
+            let cache = bm.entry(pkey).or_insert_with(ProgPureCache::new);
+            let a = merge_fids(&mut cache.rec_seen, deps);
+            let b = merge_fids(&mut cache.rec_seen, &[fid]);
+            a || b
+        });
+        if new {
+            if let Ok(mut l2) = prog.pure_l2.write() {
+                merge_fids(&mut l2.rec_fids, deps);
+                merge_fids(&mut l2.rec_fids, &[fid]);
+            }
+        }
+    }
+
     #[inline]
     fn merge_fids(dst: &mut Vec<u32>, src: &[u32]) -> bool {
         let n0 = dst.len();
@@ -56295,6 +56321,7 @@ mod fast_exec {
         if pure_stats_enabled() {
             pure_stat_abort(prog, fid);
         }
+        pure_note_rec_fids(prog, fid, deps);
         let pkey = prog as *const FProgram as usize;
         let (pair_cnt, dead_now, all_deps) = PURE_CACHES.with(|m| {
             let mut bm = m.borrow_mut();
@@ -56424,6 +56451,7 @@ mod fast_exec {
             hits: Cell::new(0),
         });
         drop(rec);
+        pure_note_rec_fids(prog, fid, &entry.dep_fids);
         PURE_CACHES.with(|m| {
             let mut bm = m.borrow_mut();
             let cache = bm.entry(pkey).or_insert_with(ProgPureCache::new);
@@ -68342,6 +68370,11 @@ mod fast_exec {
                 }
             }
         }
+        /// TFWR_JIT_PRECOMPILE=0: do not compile at exit what the next run is expected to need.
+        fn jit_precompile_enabled() -> bool {
+            static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            *V.get_or_init(|| std::env::var("TFWR_JIT_PRECOMPILE").map_or(true, |v| v != "0"))
+        }
         impl JitModule {
             #[inline(always)]
             pub fn pc_ptr(&self, prog: &FProgram, fid: u32, pc: u32) -> *const u8 {
@@ -68382,9 +68415,41 @@ mod fast_exec {
                     None => false,
                 }
             }
+            /// Functions that ran only inside recordings of a memoized function ran in the
+            /// interpreter. The next run gets hits where this one recorded, and has given up on
+            /// what this one saw abort, so some of them run normally then and would be compiled
+            /// then: one or two functions, at the price of the program types (~30 ms) and of
+            /// writing the whole file again. Everything that ran in a recording is compiled here
+            /// instead, while the types are at hand.
+            fn precompile_for_next_run(&self, prog: &FProgram) {
+                if self.prog_types.get().is_none() || !jit_precompile_enabled() {
+                    return;
+                }
+                let mut fids: Vec<u32> = Vec::new();
+                match prog.pure_l2.try_read() {
+                    Ok(l2) => {
+                        for (&f, d) in l2.heur_deps.iter() {
+                            fids.push(f);
+                            fids.extend_from_slice(d);
+                        }
+                        fids.extend_from_slice(&l2.rec_fids);
+                    }
+                    Err(_) => return,
+                }
+                fids.sort_unstable();
+                fids.dedup();
+                for fid in fids {
+                    if (fid as usize) < self.fn_compiled.len()
+                        && self.fn_compiled[fid as usize].load(std::sync::atomic::Ordering::Acquire) == 0
+                    {
+                        self.compile_fn_lazy(prog, fid);
+                    }
+                }
+            }
             pub fn flush_disk_cache(&self, prog: &FProgram) {
                 let _t = icdiag::start(icdiag::JIT_FLUSH);
                 let Some(key) = self.cache_key else { return };
+                self.precompile_for_next_run(prog);
                 let pending = {
                     let Ok(mut g) = self.pending_cache.lock() else { return };
                     std::mem::take(&mut *g)
