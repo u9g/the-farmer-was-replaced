@@ -106,7 +106,7 @@ main() {
   fi
   # BOLT on top of the profile-guided build (post-link basic-block reordering, function clustering and
   # hot/cold splitting from the profile pgo_train.sh writes next to the PGO profile): about another
-  # 1% of cycles on run_reset, 2% on the maze leaderboard, identical output. Used only when llvm-bolt
+  # 1% of cycles on the reset and maze leaderboards, identical output. Used only when llvm-bolt
   # ($TFWR_BOLT, else <profile dir>/bolt/bin/llvm-bolt, else PATH) and a BOLT profile at least as new
   # as the PGO profile are both there; anything missing or failing leaves the plain profile-guided
   # binary. Functions a copy has changed since training are detected as stale by BOLT and left as the

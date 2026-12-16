@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Retrain the shared profiles that cargo_shim.sh builds every simulator copy against, from the
 # tfwr_sim.rs next to this file. Run it after large interpreter changes on main (functions changed
-# since the last training just go unprofiled until then: a ~100-commit-old profile measured no better
-# than no profile at all). Binaries already built keep their build.
+# since the last training just go unprofiled until then: a ~100-commit-old profile measured within 1%
+# of no profile at all, a fresh one 4-5% better). Binaries already built keep their build.
 #   bash .claude/skills/tfwr-sim/pgo_train.sh
 #
 # Writes two files (each replaced atomically):

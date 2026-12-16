@@ -20,9 +20,20 @@ Run the simulator with `cargo +nightly -Zscript .claude/skills/tfwr-sim/tfwr_sim
 
 ## Shared Build Cache & PGO (`cargo_shim.sh`)
 
-On this machine, `~/.local/bin/cargo` is a copy of `cargo_shim.sh` (first on `PATH`). It caches compiled simulator binaries by source content under `~/.cache/tfwr_bin` and builds with PGO (`~/.cache/tfwr_pgo/tfwr_sim.profdata`).
+On this machine, `~/.local/bin/cargo` is a copy of `cargo_shim.sh` (first on `PATH`). It caches compiled simulator binaries by source content under `~/.cache/tfwr_bin` and builds each content once, with the best recipe the machine can support:
 
-- Retrain the PGO profile with `bash .claude/skills/tfwr-sim/pgo_train.sh` after major interpreter changes.
+| What is present | Build | Cycles vs plain `-C opt-level=3 -C codegen-units=16` (reset / maze) |
+|---|---|---|
+| nothing | cargo's own build (fat LTO from the frontmatter) | 0 to -1% / -1% |
+| `~/.cache/tfwr_pgo/tfwr_sim.profdata` | fat LTO + `target-cpu=native` + PGO, text on 2 MB pages | -4.5% / -4.5% |
+| also `tfwr_sim.fdata` and `llvm-bolt` | the same, then BOLT (block reordering, function clustering, hot/cold splitting) | -5.5% / -6% |
+
+(Measured 2026-12-16 at 58bbb77 on the Xeon E-2274G: 61 interleaved rounds, one pinned core, `cycles:u`.)
+
+- **Retrain after major interpreter changes:** `bash .claude/skills/tfwr-sim/pgo_train.sh` (two fat-LTO builds, ~15 min idle). It writes both profiles; the training set is listed in the script. A stale profile is nearly worthless: one ~100 commits old measured within 1% of no profile at all. Functions a copy has changed since training simply go unprofiled (PGO) or are left in compiler order (BOLT), so output is never affected.
+- **BOLT is optional.** `llvm-bolt` is looked up as `$TFWR_BOLT`, then `~/.cache/tfwr_pgo/bolt/bin/llvm-bolt`, then `PATH`. `TFWR_BOLT_FETCH=1 bash .claude/skills/tfwr-sim/pgo_train.sh` fetches it without root from the LLVM release matching rustc's LLVM. Without it, or if it fails on a binary, the shim keeps the PGO binary. The BOLT profile is ignored when it is older than the PGO profile.
+- **Switches:** `TFWR_BOLT_OFF=1`, `TFWR_PGO_OFF=1`, `TFWR_NATIVE_OFF=1`, `TFWR_CARGO_SHIM_OFF=1` each drop one layer. Already-cached binaries are not rebuilt when a profile changes; delete `~/.cache/tfwr_bin/*.bin` to force it.
+- **What did not help** (measured on top of the recipe above, do not retry): `-split-machine-functions` with `-enable-ext-tsp-block-placement`, `-hot-cold-split`, JCC-erratum branch padding (`-x86-branches-within-32B-boundaries`), a linker `--symbol-ordering-file`, BOLT `-hugify` and its alignment options, LBR-sampled instead of instrumented BOLT profiles. `-enable-machine-outliner` is harmful (+14% cycles). More than half of the cycles and about three quarters of the decoded-uop-cache misses are in JIT-generated code, which no build flag reaches.
 - If you edit `cargo_shim.sh`, install it atomically (`cp cargo_shim.sh ~/.local/bin/cargo.new && mv ~/.local/bin/cargo.new ~/.local/bin/cargo`)—never edit `~/.local/bin/cargo` in place.
 
 ## Profiling the Simulator
