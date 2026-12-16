@@ -80827,6 +80827,7 @@ mod fast_exec {
 
             a.bind(lbl_call_read0_stub);
             a.pmark(|| "call_read0_stub".to_string());
+            a.pop(R10); // entered by `call`: the return address IS resume_ptr, and the inline `push r10; ..; ret` is RSB-paired
             {
                 let lbl_in = a.new_label();
                 let lbl_do = a.new_label();
@@ -81080,6 +81081,7 @@ mod fast_exec {
                 // Dedicated SE_GET_POS_X() stub (zero bidx dispatch!)
                 a.bind(lbl_read0_px_stub);
                 a.pmark(|| "read0_px_stub".to_string());
+                a.pop(R10); // entered by `call`: the return address IS resume_ptr, and the inline `push r10; ..; ret` is RSB-paired
                 emit_r0_sim_prologue!();
                 a.mov_rm(RAX, R9, off_drone_id);
                 a.cmp_ri(RAX, 64);
@@ -81092,6 +81094,7 @@ mod fast_exec {
                 // Dedicated SE_GET_POS_Y() stub (zero bidx dispatch!)
                 a.bind(lbl_read0_py_stub);
                 a.pmark(|| "read0_py_stub".to_string());
+                a.pop(R10); // entered by `call`: the return address IS resume_ptr, and the inline `push r10; ..; ret` is RSB-paired
                 emit_r0_sim_prologue!();
                 a.mov_rm(RAX, R9, off_drone_id);
                 a.cmp_ri(RAX, 64);
@@ -81104,6 +81107,7 @@ mod fast_exec {
                 // Dedicated SE_GET_WORLD_SIZE() stub (zero bidx dispatch!)
                 a.bind(lbl_read0_ws_stub);
                 a.pmark(|| "read0_ws_stub".to_string());
+                a.pop(R10); // entered by `call`: the return address IS resume_ptr, and the inline `push r10; ..; ret` is RSB-paired
                 emit_r0_sim_prologue!();
                 a.mov32_rm(RAX, RDI, off_sim_wy);
                 a.cvtsi2sd_xr32(0, RAX);
@@ -81113,6 +81117,7 @@ mod fast_exec {
                 // Dedicated SE_NUM_DRONES() stub (marks bad=1 & skips pass push directly!)
                 a.bind(lbl_read0_numd_stub);
                 a.pmark(|| "read0_numd_stub".to_string());
+                a.pop(R10); // entered by `call`: the return address IS resume_ptr, and the inline `push r10; ..; ret` is RSB-paired
                 emit_r0_sim_prologue!();
                 a.mov_rm(R11, R15, OFF_CELL_BAD_PTR);
                 a.mov_m8_i8(R11, 0, 1);
@@ -81124,6 +81129,7 @@ mod fast_exec {
                 // Dedicated SE_MAX_DRONES() stub (zero bidx dispatch!)
                 a.bind(lbl_read0_maxd_stub);
                 a.pmark(|| "read0_maxd_stub".to_string());
+                a.pop(R10); // entered by `call`: the return address IS resume_ptr, and the inline `push r10; ..; ret` is RSB-paired
                 emit_r0_sim_prologue!();
                 if can_fast_md {
                     a.cmp32_m_i32(RDI, off_sim_mdo_tag, mdo_none_tag as i32);
@@ -81195,6 +81201,7 @@ mod fast_exec {
                 // Dedicated SE_MEASURE() stub: ESI=ed (high16==0), ECX=next_pc, R10=resume_ptr (no RDX/R8 needed!)
                 a.bind(lbl_read0_measure_stub);
                 a.pmark(|| "read0_measure_stub".to_string());
+                a.pop(R10); // entered by `call`: the return address IS resume_ptr, and the inline `push r10; ..; ret` is RSB-paired
                 {
                     let lbl_meas_in = a.new_label();
                     let lbl_r0_meas_hedge = a.new_label();
@@ -81283,6 +81290,7 @@ mod fast_exec {
                 // Dedicated SE_CAN_HARVEST() stub
                 a.bind(lbl_read0_harv_stub);
                 a.pmark(|| "read0_harv_stub".to_string());
+                a.pop(R10); // entered by `call`: the return address IS resume_ptr, and the inline `push r10; ..; ret` is RSB-paired
                 emit_r0_cell_prologue!();
                 a.movzx32_m8(RAX, RAX, 23);
                 a.and32_ri(RAX, CELL_HARVESTABLE as u32);
@@ -81292,6 +81300,7 @@ mod fast_exec {
                 // Dedicated SE_GET_ENTITY() stub
                 a.bind(lbl_read0_ent_stub);
                 a.pmark(|| "read0_ent_stub".to_string());
+                a.pop(R10); // entered by `call`: the return address IS resume_ptr, and the inline `push r10; ..; ret` is RSB-paired
                 emit_r0_cell_prologue!();
                 a.movzx32_m8(RAX, RAX, 22);
                 a.test32_rr(RAX, RAX);
@@ -81307,6 +81316,7 @@ mod fast_exec {
                 // Dedicated SE_GET_WATER() stub
                 a.bind(lbl_read0_water_stub);
                 a.pmark(|| "read0_water_stub".to_string());
+                a.pop(R10); // entered by `call`: the return address IS resume_ptr, and the inline `push r10; ..; ret` is RSB-paired
                 emit_r0_cell_prologue!();
                 a.mov_rm(RAX, RAX, 8);
                 a.jmp(lbl_r1_commit);
@@ -81314,6 +81324,7 @@ mod fast_exec {
                 // Dedicated SE_GET_GROUND() stub (zero bidx dispatch!)
                 a.bind(lbl_read0_ground_stub);
                 a.pmark(|| "read0_ground_stub".to_string());
+                a.pop(R10); // entered by `call`: the return address IS resume_ptr, and the inline `push r10; ..; ret` is RSB-paired
                 emit_r0_cell_prologue!();
                 a.movzx32_m8(RAX, RAX, 20);
                 a.mov64_ri(R9, IMM_CONST | ((NS_GROUNDS as u64) << 16));
@@ -81323,6 +81334,7 @@ mod fast_exec {
                 // Dedicated SE_GET_COMPANION() stub (zero bidx dispatch, jumps directly to lbl_r1_no_pass!)
                 a.bind(lbl_read0_comp_stub);
                 a.pmark(|| "read0_comp_stub".to_string());
+                a.pop(R10); // entered by `call`: the return address IS resume_ptr, and the inline `push r10; ..; ret` is RSB-paired
                 if can_fast_opt_e {
                     let lbl_comp2_none = a.new_label();
                     emit_r0_cell_prologue!();
@@ -81372,6 +81384,7 @@ mod fast_exec {
                 // Dedicated SE_GET_TIME() stub (0-op clock read; peer_eq_lo is always 0)
                 a.bind(lbl_read0_time_stub);
                 a.pmark(|| "read0_time_stub".to_string());
+                a.pop(R10); // entered by `call`: the return address IS resume_ptr, and the inline `push r10; ..; ret` is RSB-paired
                 a.cmp8_m_i8(R15, OFF_CAN_INLINE, 0);
                 a.jcc(CC_E, lbl_se_exit);
                 a.cmp_rm(RBX, R15, OFF_PEER_MIN);
@@ -81958,6 +81971,7 @@ mod fast_exec {
                 let lbl_it_const_gate_c = a.new_label();
                 a.bind(lbl_call_read1_item_const_stub);
                 a.pmark(|| "call_read1_item_const_stub".to_string());
+                a.pop(R10); // entered by `call`: the return address IS resume_ptr, and the inline `push r10; ..; ret` is RSB-paired
                 a.cmp8_m_i8(R15, OFF_CAN_INLINE, 0);
                 a.jcc(CC_NE, lbl_it_const_in);
                 a.bind(lbl_it_const_nogate);
@@ -82026,6 +82040,7 @@ mod fast_exec {
                 // Input: ESI=ed (high16==0), ECX=next_pc, R8D=gate_tag, R10=resume_ptr, EDX=(item_id<<8)|SE_NUM_ITEMS
                 a.bind(lbl_call_read1_item_const_gate_stub);
                 a.pmark(|| "call_read1_item_const_gate_stub".to_string());
+                a.pop(R10); // entered by `call`: the return address IS resume_ptr, and the inline `push r10; ..; ret` is RSB-paired
                 a.cmp8_m_i8(R15, OFF_CAN_INLINE, 0);
                 a.jcc(CC_NE, lbl_it_const_gate_in);
                 a.bind(lbl_it_const_gate_exit);
@@ -82161,6 +82176,7 @@ mod fast_exec {
             //     act_c:    ESI=dst_bidx, RDX=arg0, RCX=arg1, R8D=next_pc
             a.bind(lbl_call_act0_stub);
             a.pmark(|| "call_act0_stub".to_string());
+            a.pop(R10); // entered by `call`: the return address IS resume_ptr, and the inline `push r10; ..; ret` is RSB-paired
             {
                 let lbl_in = a.new_label();
                 let lbl_a0_exit = a.new_label();
@@ -82255,6 +82271,7 @@ mod fast_exec {
                 // Input: ESI=ed (high16==0), EDX=se_tag|(dir<<8), R8D=next_pc, R10=resume_ptr
                 a.bind(lbl_call_act1_dir_const_stub);
                 a.pmark(|| "call_act1_dir_const_stub".to_string());
+                a.pop(R10); // entered by `call`: the return address IS resume_ptr, and the inline `push r10; ..; ret` is RSB-paired
                 a.cmp8_m_i8(R15, OFF_CAN_INLINE, 0);
                 a.jcc(CC_NE, lbl_act1_const_in);
                 a.bind(lbl_act1_const_se_exit);
@@ -82910,6 +82927,7 @@ mod fast_exec {
                 // Input: ESI=ed (high16==0), EDX=(ent_id<<16)|SE_PLANT, R8D=next_pc, R10=resume_ptr
                 a.bind(lbl_call_act1_ent_const_stub);
                 a.pmark(|| "call_act1_ent_const_stub".to_string());
+                a.pop(R10); // entered by `call`: the return address IS resume_ptr, and the inline `push r10; ..; ret` is RSB-paired
                 a.cmp8_m_i8(R15, OFF_CAN_INLINE, 0);
                 a.jcc(CC_NE, lbl_ae_const_in);
                 a.mov_m32_r32(R15, OFF_OUT_SE, RDX);
@@ -96985,6 +97003,9 @@ mod fast_exec {
                     }
                 };
                 let mut ipc = 0usize;
+                // (code position after a `call <SE stub>`, its next_pc): the stub resumes at the return address, so that
+                // instruction's label must be bound exactly there (checked at the bind below).
+                let mut call_ret_chk: Option<(usize, usize)> = None;
                 while ipc < n {
                     let mut inst = finsts[ipc];
                     if dead_cond_jump[ipc] {
@@ -97694,6 +97715,9 @@ mod fast_exec {
                             }
                         }
                     }
+                    if let Some((p, l)) = call_ret_chk.take() {
+                        assert!(p == a.pos() && l == entry_pc, "jit: SE stub call not followed by its resume label");
+                    }
                     let bail_pc = entry_pc;
                     if entry_pc != ipc {
                         a.bind(pc_labels[entry_pc]);
@@ -97774,6 +97798,20 @@ mod fast_exec {
                     }
                     if pm2 { a.pmark(|| format!("F{}:{}:{}:L{}", func_name, ipc, finst_kind_name(&inst), prog.line_at(fid, ipc as u32))); }
                     let next_pc = ipc + 1 + tail_len;
+                    // Call of a side-effect stub that continues at pc_labels[next_pc]. The stub pops the return address as its
+                    // resume pointer (stored for the scheduler when it yields) and, when it commits inline, pushes it back and
+                    // `ret`s: a real call/ret pair, so the return is predicted by the return stack. (The old
+                    // `lea r10, [resume]; jmp stub` form made every such `ret` unpaired: 60% of them mispredicted.)
+                    macro_rules! emit_se_stub_call {
+                        ($stub:expr) => {{
+                            a.call_lbl($stub);
+                            if next_pc < n && (dead_cond_jump[next_pc] || fused_cold_slow[next_pc]) {
+                                a.jmp(pc_labels[next_pc]); // that instruction lives in the cold section
+                            } else {
+                                call_ret_chk = Some((a.pos(), next_pc));
+                            }
+                        }};
+                    }
                     let b128_to_320 = |v: Bits128| -> Bits320 { Bits320([v.0 as u64, (v.0 >> 64) as u64, 0, 0, 0]) };
                     let cur_num = match df_tier { 0 => Bits320([in_num64[entry_pc].0, 0, 0, 0, 0]), 1 => b128_to_320(in_num128[entry_pc]), _ => in_num320[entry_pc] };
                     cur_nh = match df_tier { 0 => Bits320([in_nh64[entry_pc].0, 0, 0, 0, 0]), 1 => b128_to_320(in_nh128[entry_pc]), _ => in_nh320[entry_pc] };
@@ -102358,8 +102396,7 @@ mod fast_exec {
                                     if se_tag == SE_MEASURE {
                                         a.mov32_ri(RSI, ed as u32);
                                         a.mov32_ri(RCX, next_pc as u32);
-                                        a.lea_r_lbl(R10, pc_labels[next_pc]);
-                                        a.jmp(lbl_read0_measure_stub);
+                                        emit_se_stub_call!(lbl_read0_measure_stub);
                                     } else {
                                         a.mov32_ri(RSI, dst_bidx);
                                         a.mov32_ri(RCX, next_pc as u32);
@@ -102370,7 +102407,6 @@ mod fast_exec {
                                                 a.mov32_ri(R8, gate_tag);
                                             }
                                         }
-                                        a.lea_r_lbl(R10, pc_labels[next_pc]);
                                         let pack = (se_tag as u32) | ((mode as u32) << 8) | if need_no_pass { 0x8000_0000 } else { 0 };
                                         a.mov32_ri(RDX, pack);
                                         let r0_stub = match se_tag {
@@ -102387,7 +102423,7 @@ mod fast_exec {
                                             SE_GET_COMPANION => lbl_read0_comp_stub,
                                             _ => lbl_call_read0_stub,
                                         };
-                                        a.jmp(r0_stub);
+                                        emit_se_stub_call!(r0_stub);
                                     }
                                 } else {
                                     let vs_a = fwd_a.unwrap_or(ValSrc::Reg(arg_start));
@@ -102408,13 +102444,12 @@ mod fast_exec {
                                     if let Some(item_id) = const_item {
                                         a.mov32_ri(RSI, ed as u32);
                                         a.mov32_ri(RCX, next_pc as u32);
-                                        a.lea_r_lbl(R10, pc_labels[next_pc]);
                                         a.mov32_ri(RDX, (SE_NUM_ITEMS as u32) | (item_id << 8));
                                         if gate_tag == 0 {
-                                            a.jmp(lbl_call_read1_item_const_stub);
+                                            emit_se_stub_call!(lbl_call_read1_item_const_stub);
                                         } else {
                                             a.mov32_ri(R8, gate_tag);
-                                            a.jmp(lbl_call_read1_item_const_gate_stub);
+                                            emit_se_stub_call!(lbl_call_read1_item_const_gate_stub);
                                         }
                                     } else {
                                         let slow = mk_slow!(bail_pc);
@@ -102499,9 +102534,8 @@ mod fast_exec {
                                 if mode == 0 {
                                     a.mov32_ri(RSI, dst_bidx);
                                     a.mov32_ri(R8, next_pc as u32);
-                                    a.lea_r_lbl(R10, pc_labels[next_pc]);
                                     a.mov32_ri(RDX, se_tag as u32);
-                                    a.jmp(lbl_call_act0_stub);
+                                    emit_se_stub_call!(lbl_call_act0_stub);
                                 } else if mode == 1 {
                                     let vs_a = fwd_a.unwrap_or(ValSrc::Reg(arg_start));
                                     let const_dir = resolve_const_imm(vs_a).and_then(|v| {
@@ -102514,9 +102548,8 @@ mod fast_exec {
                                     if let Some(dir) = const_dir {
                                         a.mov32_ri(RSI, ed as u32);
                                         a.mov32_ri(R8, next_pc as u32);
-                                        a.lea_r_lbl(R10, pc_labels[next_pc]);
                                         a.mov32_ri(RDX, (se_tag as u32) | (dir << 8));
-                                        a.jmp(lbl_call_act1_dir_const_stub);
+                                        emit_se_stub_call!(lbl_call_act1_dir_const_stub);
                                     } else {
                                         let slow = mk_slow!(bail_pc);
                                         a.mov32_ri(RSI, dst_bidx);
@@ -102547,9 +102580,8 @@ mod fast_exec {
                                     if let Some(eid) = const_ent {
                                         a.mov32_ri(RSI, ed as u32);
                                         a.mov32_ri(R8, next_pc as u32);
-                                        a.lea_r_lbl(R10, pc_labels[next_pc]);
                                         a.mov32_ri(RDX, (eid << 16) | (SE_PLANT as u32));
-                                        a.jmp(lbl_call_act1_ent_const_stub);
+                                        emit_se_stub_call!(lbl_call_act1_ent_const_stub);
                                     } else {
                                         let slow = mk_slow!(bail_pc);
                                         a.mov32_ri(RSI, dst_bidx);
@@ -103105,6 +103137,9 @@ mod fast_exec {
                         all_cold_pc_slow.push((pc_labels[p], p as u32));
                     }
                     ipc = next_pc;
+                }
+                if let Some((p, l)) = call_ret_chk.take() {
+                    assert!(p == a.pos() && l == n, "jit: SE stub call not followed by its resume label");
                 }
                 a.bind(pc_labels[n]);
                 pc_offs[n] = a.pos() as u32;
