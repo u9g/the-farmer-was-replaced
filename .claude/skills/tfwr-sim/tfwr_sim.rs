@@ -67628,6 +67628,29 @@ mod fast_exec {
         const MAP_PRIVATE: i32 = 0x02;
         const MAP_ANONYMOUS: i32 = 0x20;
         const MAP_FAILED: *mut u8 = usize::MAX as *mut u8;
+        const MAP_FIXED_NOREPLACE: i32 = 0x10_0000;
+
+        /// Map `len` RWX bytes for a JIT arena, preferably just below the binary's text (within rel32 reach of every
+        /// helper). Falls back to an arbitrary address; `Asm::near_rel` then keeps the far `mov rax, imm64` forms.
+        unsafe fn jit_arena_map(len: usize) -> *mut u8 {
+            const STEP: usize = 2 << 20;
+            let anchor = (jit_arena_map as *const () as usize) & !(STEP - 1);
+            let span = (len + STEP - 1) & !(STEP - 1);
+            let mut gap = 64usize << 20;
+            // Every slot keeps the whole arena within ~1.8 GiB below the anchor (text is far smaller than the slack).
+            while gap + span <= 0x7000_0000 && anchor > gap + span + (1 << 20) {
+                let hint = (anchor - gap - span) as *mut u8;
+                let p = mmap(hint, len, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+                if p == hint {
+                    return p;
+                }
+                if p != MAP_FAILED && !p.is_null() {
+                    munmap(p, len); // kernel without MAP_FIXED_NOREPLACE treated the address as a hint
+                }
+                gap += span;
+            }
+            mmap(ptr::null_mut(), len, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)
+        }
 
         pub fn jit_enabled() -> bool {
             static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -75467,6 +75490,9 @@ mod fast_exec {
             labels: Vec<usize>,
             fixups: Vec<(usize, usize)>, // (patch_pos, label_id)
             abs_relocs: Vec<(u32, u8)>,  // (imm64_pos, helper_id) for relocatable .fjits cache
+            /// Final address of offset 0 of this buffer's arena, or 0 when unknown. Only the shared-stub
+            /// assembler sets it (stubs are never cached, so position-dependent rel32 to the binary is fine).
+            near_base: usize,
             /// perf-map symbol marks (abs_pos, name): Some only when TFWR_PERF_MAP is set (compile time only)
             pmarks: Option<Vec<(usize, String)>>,
         }
@@ -75511,15 +75537,15 @@ mod fast_exec {
         }
         impl Asm {
             fn new() -> Asm {
-                Asm { code: Vec::with_capacity(8192), base_off: 0, labels: Vec::new(), fixups: Vec::new(), abs_relocs: Vec::new(), pmarks: if perf_map_mode() != 0 { Some(Vec::new()) } else { None } }
+                Asm { code: Vec::with_capacity(8192), base_off: 0, labels: Vec::new(), fixups: Vec::new(), abs_relocs: Vec::new(), near_base: 0, pmarks: if perf_map_mode() != 0 { Some(Vec::new()) } else { None } }
             }
             fn new_with_stubs(base_off: usize, stub_labels: &[usize], cap: usize) -> Asm {
                 let mut labels = Vec::with_capacity(stub_labels.len() + 64);
                 labels.extend_from_slice(stub_labels);
-                Asm { code: Vec::with_capacity(cap), base_off, labels, fixups: Vec::new(), abs_relocs: Vec::new(), pmarks: if perf_map_mode() != 0 { Some(Vec::new()) } else { None } }
+                Asm { code: Vec::with_capacity(cap), base_off, labels, fixups: Vec::new(), abs_relocs: Vec::new(), near_base: 0, pmarks: if perf_map_mode() != 0 { Some(Vec::new()) } else { None } }
             }
             fn new_empty() -> Asm {
-                Asm { code: Vec::new(), base_off: 0, labels: Vec::new(), fixups: Vec::new(), abs_relocs: Vec::new(), pmarks: None }
+                Asm { code: Vec::new(), base_off: 0, labels: Vec::new(), fixups: Vec::new(), abs_relocs: Vec::new(), near_base: 0, pmarks: None }
             }
             fn reset_with_stubs(&mut self, base_off: usize, stub_labels: &[usize], min_cap: usize) {
                 self.code.clear();
@@ -76218,9 +76244,34 @@ mod fast_exec {
                 self.b(0x0F); self.b(0x40 | cc);
                 self.modrm_disp(dst, base, disp);
             }
+            /// rel32 displacement from the end of a 5-byte call/jmp emitted here to `addr`, if this buffer's final
+            /// address is known and the target is in range.
+            #[inline]
+            fn near_rel(&self, addr: usize) -> Option<i32> {
+                if self.near_base == 0 {
+                    return None;
+                }
+                let rel = addr as i64 - (self.near_base + self.base_off + self.code.len() + 5) as i64;
+                if rel == rel as i32 as i64 { Some(rel as i32) } else { None }
+            }
             fn call_abs(&mut self, addr: usize) {
+                if let Some(rel) = self.near_rel(addr) {
+                    self.b(0xE8);
+                    self.code.extend_from_slice(&rel.to_le_bytes());
+                    return;
+                }
                 self.mov64_ri(RAX, addr as u64);
                 self.call_r(RAX);
+            }
+            /// Tail jump to an absolute address (clobbers RAX in the far form).
+            fn jmp_abs(&mut self, addr: usize) {
+                if let Some(rel) = self.near_rel(addr) {
+                    self.b(0xE9);
+                    self.code.extend_from_slice(&rel.to_le_bytes());
+                    return;
+                }
+                self.mov64_ri(RAX, addr as u64);
+                self.jmp_r(RAX);
             }
             fn call_helper(&mut self, id: u8) {
                 let addr = jit_helper_addr(id);
@@ -77401,7 +77452,45 @@ mod fast_exec {
             let has_sse41 = std::arch::is_x86_feature_detected!("sse4.1");
             let has_avx2 = std::arch::is_x86_feature_detected!("avx2");
 
+            // Allocate demand-paged RWX arena (BEFORE emitting stubs: `Asm::call_abs` needs the final address): [0..cold_base) = stubs + hot functions in call order,
+            // [cold_base..arena_size) = cold charge/slow stubs (never polluting hot L1i/L2/iTLB!).
+            let nfuncs = prog.funcs.len();
+            let mut fn_base: Vec<u32> = Vec::with_capacity(nfuncs);
+            let mut total_pcs = 0usize;
+            let mut total_insts = 0usize;
+            for f in &prog.funcs {
+                fn_base.push(total_pcs as u32);
+                total_pcs += f.inst_len as usize + 1;
+                total_insts += f.inst_len as usize;
+            }
+            let half_raw = (total_insts.saturating_mul(160) + 65536).max(8 * 1024 * 1024);
+            const HUGE: usize = 2 << 20;
+            let cold_base = (half_raw + HUGE - 1) & !(HUGE - 1);
+            let arena_size = cold_base * 2;
+            let raw_size = arena_size + HUGE;
+            // Mapped within +-2 GiB of the binary's text when possible, so stubs reach Rust helpers with a direct
+            // `call/jmp rel32` instead of `mov rax, imm64; call rax` (a BTB miss on an indirect branch is a full
+            // mispredict; on a direct one it is only a decode-time resteer).
+            let raw_mem = unsafe { jit_arena_map(raw_size) };
+            if raw_mem == MAP_FAILED || raw_mem.is_null() {
+                return None;
+            }
+            let aligned_addr = ((raw_mem as usize) + HUGE - 1) & !(HUGE - 1);
+            let mem = aligned_addr as *mut u8;
+            unsafe {
+                let prefix = aligned_addr - (raw_mem as usize);
+                if prefix > 0 {
+                    munmap(raw_mem, prefix);
+                }
+                let suffix = (raw_mem as usize + raw_size) - (aligned_addr + arena_size);
+                if suffix > 0 {
+                    munmap(mem.add(arena_size), suffix);
+                }
+                madvise(mem, arena_size, MADV_HUGEPAGE);
+            }
+
             let mut a = Asm::new();
+            a.near_base = mem as usize;
 
             // Shared labels across the entire JitModule
             let lbl_epilogue_se = a.new_label();
@@ -79061,8 +79150,7 @@ mod fast_exec {
                 a.mov_rr(RDX, RDI); // restore b
                 a.bind(lbl_c_in);
                 a.mov_rr(RDI, R15);
-                a.mov64_ri(RAX, jit_in_fast as *const () as usize as u64);
-                a.jmp_r(RAX);
+                a.jmp_abs(jit_in_fast as *const () as usize);
             }
 
             // 7. Shared dict_get_stub:
@@ -79566,8 +79654,7 @@ mod fast_exec {
                 a.mov_rr(RSI, RDI);
                 a.bind(lbl_c_dget);
                 a.mov_rr(RDI, R15);
-                a.mov64_ri(RAX, jit_dict_get as *const () as usize as u64);
-                a.jmp_r(RAX);
+                a.jmp_abs(jit_dict_get as *const () as usize);
             }
 
             // 8. Shared mk_tuple2_stub:
@@ -79710,8 +79797,7 @@ mod fast_exec {
                 a.ret();
                 a.bind(lbl_fb_c);
                 a.mov_rm(RDX, R15, OFF_DRONE);
-                a.mov64_ri(RAX, jit_mk_tuple2 as *const () as usize as u64);
-                a.jmp_r(RAX);
+                a.jmp_abs(jit_mk_tuple2 as *const () as usize);
             }
 
             // 9. Shared eq_non_num_stub + eq_fast_stub:
@@ -79811,8 +79897,7 @@ mod fast_exec {
                 a.bind(lbl_c_eq);
                 a.mov_rr(RDI, RAX);
                 a.mov_rr(RSI, RCX);
-                a.mov64_ri(RAX, jit_eq_fast as *const () as usize as u64);
-                a.jmp_r(RAX);
+                a.jmp_abs(jit_eq_fast as *const () as usize);
             }
 
             // 10. Shared truth_non_num_stub:
@@ -80414,8 +80499,7 @@ mod fast_exec {
                 a.bind(lbl_cow_c);
                 a.mov_rr(RDI, R15);
                 a.mov_rr(RSI, RAX);
-                a.mov64_ri(RAX, jit_len_cow as *const () as usize as u64);
-                a.jmp_r(RAX);
+                a.jmp_abs(jit_len_cow as *const () as usize);
                 a.bind(lbl_fail);
                 a.mov_rm(RAX, R15, OFF_UNASSIGNED);
                 a.ret();
@@ -80527,8 +80611,7 @@ mod fast_exec {
                 a.jmp(lbl_store_inc);
                 a.bind(lbl_mcow);
                 a.mov_rr(RDI, R15);
-                a.mov64_ri(RAX, jit_for_next_map as *const () as usize as u64);
-                a.jmp_r(RAX);
+                a.jmp_abs(jit_for_next_map as *const () as usize);
 
                 // Case 2: FIter::List (mainly CoW lists)
                 a.bind(lbl_try_list);
@@ -80570,8 +80653,7 @@ mod fast_exec {
                 a.jmp(lbl_store_inc);
                 a.bind(lbl_lcow_c);
                 a.mov_rr(RDI, R15);
-                a.mov64_ri(RAX, jit_for_next_list_cow as *const () as usize as u64);
-                a.jmp_r(RAX);
+                a.jmp_abs(jit_for_next_list_cow as *const () as usize);
 
                 // Case 3: FIter::Tuple
                 let lbl_try_lslice = a.new_label();
@@ -80723,8 +80805,7 @@ mod fast_exec {
                 a.jmp(lbl_store_inc);
                 a.bind(lbl_str_utf8);
                 a.mov_rr(RDI, R15);
-                a.mov64_ri(RAX, jit_for_next_str as *const () as usize as u64);
-                a.jmp_r(RAX);
+                a.jmp_abs(jit_for_next_str as *const () as usize);
 
                 a.bind(lbl_slow);
                 a.mov32_ri(RAX, 2);
@@ -82919,8 +83000,7 @@ mod fast_exec {
             a.pmark(|| "builtin_list1_stub".to_string());
             {
                 a.mov_rr(RDI, R15);
-                a.mov64_ri(RAX, jit_builtin_list1 as *const () as usize as u64);
-                a.jmp_r(RAX);
+                a.jmp_abs(jit_builtin_list1 as *const () as usize);
             }
             //     builtin_handle_se_stub: ESI = dst | (is_wait << 16), RDX = arg, ECX = next_pc
             a.bind(lbl_builtin_handle_se_stub);
@@ -84233,8 +84313,7 @@ mod fast_exec {
                 a.and32_ri(RSI, 1023);
                 a.bind(lbl_c);
                 a.mov_rr(RDI, R15);
-                a.mov64_ri(RAX, jit_helper_pass_mark as *const () as usize as u64);
-                a.jmp_r(RAX);
+                a.jmp_abs(jit_helper_pass_mark as *const () as usize);
             }
 
             //     clear_wait_stub: clears ctx.has_wait, drone.has_wait_deadline, drone.spin_loop (clobbers ONLY R11!)
@@ -84315,8 +84394,7 @@ mod fast_exec {
                 a.ret();
                 a.bind(lbl_c);
                 a.mov_rr(RDI, R15);
-                a.mov64_ri(RAX, jit_unpack_n as *const () as usize as u64);
-                a.jmp_r(RAX);
+                a.jmp_abs(jit_unpack_n as *const () as usize);
             }
 
             //     Tail-call trampolines (called with `call`, RSP = 8 mod 16 => already SysV aligned!)
@@ -84324,8 +84402,7 @@ mod fast_exec {
                 ($lbl:expr, $cfn:expr) => {
                     a.bind($lbl);
                     a.mov_rr(RDI, R15);
-                    a.mov64_ri(RAX, $cfn as *const () as usize as u64);
-                    a.jmp_r(RAX);
+                    a.jmp_abs($cfn as *const () as usize);
                 };
             }
             //     Native pop_iter_stub (handles Range, Pair2, Tuple, List without C call; RSP = 8 mod 16):
@@ -84419,8 +84496,7 @@ mod fast_exec {
                 a.ret();
                 a.bind(lbl_c);
                 a.mov_rr(RDI, R15);
-                a.mov64_ri(RAX, jit_helper_pop_iter as *const () as usize as u64);
-                a.jmp_r(RAX);
+                a.jmp_abs(jit_helper_pop_iter as *const () as usize);
 
                 // Ultra-fast ForNext list/tuple exhaustion pop:
                 // Input: RAX = top_iter (guaranteed non-empty), R8 = unmasked *mut FList / *mut FTuple
@@ -84467,8 +84543,7 @@ mod fast_exec {
                 a.ret();
                 a.bind(lbl_c);
                 a.mov_rr(RDI, R15);
-                a.mov64_ri(RAX, jit_mk_list as *const () as usize as u64);
-                a.jmp_r(RAX);
+                a.jmp_abs(jit_mk_list as *const () as usize);
             }
             // Native mk_tuple_n_stub: zero-C-call pool alloc for 3..=8 tuples (both non-heap and heap/mut!)
             // Input: ESI = start, EDX = count, R15 = *mut JitCtx, R13 = regs_base; Output: RAX = tagged tuple
@@ -84696,8 +84771,7 @@ mod fast_exec {
 
                 a.bind(lbl_c);
                 a.mov_rr(RDI, R15);
-                a.mov64_ri(RAX, jit_mk_tuple_n as *const () as usize as u64);
-                a.jmp_r(RAX);
+                a.jmp_abs(jit_mk_tuple_n as *const () as usize);
             }
             // Register-passing mk_tuple3_reg_stub: RSI=v0, RDX=v1, RCX=v2, R15=ctx -> RAX=TAG_TUPLE
             a.bind(lbl_mk_tuple3_reg_stub);
@@ -84781,8 +84855,7 @@ mod fast_exec {
                 a.ret();
                 a.bind(lbl_c);
                 a.mov_rr(RDI, R15);
-                a.mov64_ri(RAX, jit_mk_tuple3_reg as *const () as usize as u64);
-                a.jmp_r(RAX);
+                a.jmp_abs(jit_mk_tuple3_reg as *const () as usize);
             }
             // Register-passing mk_tuple4_reg_stub: RSI=v0, RDX=v1, RCX=v2, R8=v3, R15=ctx -> RAX=TAG_TUPLE
             a.bind(lbl_mk_tuple4_reg_stub);
@@ -84843,8 +84916,7 @@ mod fast_exec {
                 a.ret();
                 a.bind(lbl_c);
                 a.mov_rr(RDI, R15);
-                a.mov64_ri(RAX, jit_mk_tuple4_reg as *const () as usize as u64);
-                a.jmp_r(RAX);
+                a.jmp_abs(jit_mk_tuple4_reg as *const () as usize);
             }
             //     Native range_prep_stub (handles nargs == 1, 2 when iters.len < iters.cap; RSP = 8 mod 16):
             //     Input: ESI = arg_start, EDX = nargs, R15 = *mut JitCtx; Output: EAX = 0 (ok) or 1 (slow)
@@ -84899,8 +84971,7 @@ mod fast_exec {
                 a.ret();
                 a.bind(lbl_c);
                 a.mov_rr(RDI, R15);
-                a.mov64_ri(RAX, jit_range_prep as *const () as usize as u64);
-                a.jmp_r(RAX);
+                a.jmp_abs(jit_range_prep as *const () as usize);
             }
             emit_tail_c!(lbl_wait_item_spin_stub, jit_wait_item_spin);
             //     Native for_init_stub (handles List, Tuple, Pair2 when iters.len < iters.cap):
@@ -84960,8 +85031,7 @@ mod fast_exec {
                 a.ret();
                 a.bind(lbl_c);
                 a.mov_rr(RDI, R15);
-                a.mov64_ri(RAX, jit_for_init as *const () as usize as u64);
-                a.jmp_r(RAX);
+                a.jmp_abs(jit_for_init as *const () as usize);
 
                 // Specialized for_init_list_stub (caller statically knows RSI is TAG_LIST!)
                 a.bind(lbl_for_init_list_stub);
@@ -85365,8 +85435,7 @@ mod fast_exec {
                 a.mov_rr(RSI, RDI);
                 a.bind(lbl_c);
                 a.mov_rr(RDI, R15);
-                a.mov64_ri(RAX, jit_dict_set_eq as *const () as usize as u64);
-                a.jmp_r(RAX);
+                a.jmp_abs(jit_dict_set_eq as *const () as usize);
             }
             //     Native setidx_dict_add_stub / setidx_dict_sub_stub:
             macro_rules! emit_dict_aug_stub {
@@ -85438,8 +85507,7 @@ mod fast_exec {
                     a.mov_rr(RSI, RDI);
                     a.bind(lbl_c);
                     a.mov_rr(RDI, R15);
-                    a.mov64_ri(RAX, $cfn as *const () as usize as u64);
-                    a.jmp_r(RAX);
+                    a.jmp_abs($cfn as *const () as usize);
                 }};
             }
             emit_dict_aug_stub!(lbl_setidx_dict_add_stub, false, jit_dict_set_add);
@@ -85523,8 +85591,7 @@ mod fast_exec {
                 a.ret();
                 a.bind(lbl_c);
                 a.mov_rr(RDI, R15);
-                a.mov64_ri(RAX, jit_list_append as *const () as usize as u64);
-                a.jmp_r(RAX);
+                a.jmp_abs(jit_list_append as *const () as usize);
             }
 
             // 18. Shared inc_rax stub (compact emit_val_inc when RAX >= HEAP_BASE; clobbers ONLY RDX!)
@@ -85648,8 +85715,7 @@ mod fast_exec {
 
                 a.bind(lbl_list_cow_c);
                 a.mov_rr(RDI, R15);
-                a.mov64_ri(RAX, jit_list_set_eq as *const () as usize as u64);
-                a.jmp_r(RAX);
+                a.jmp_abs(jit_list_set_eq as *const () as usize);
 
                 a.bind(lbl_fail);
                 a.xor32_rr(RAX, RAX);
@@ -85740,8 +85806,7 @@ mod fast_exec {
                 a.bind(lbl_fail);
                 a.mov_rr(RDI, R15);
                 a.mov32_rr(R8, R9);
-                a.mov64_ri(RAX, jit_setidx_aug_c as *const () as usize as u64);
-                a.jmp_r(RAX);
+                a.jmp_abs(jit_setidx_aug_c as *const () as usize);
             }
 
             // 22. Shared cmp_non_num_stub (called with `call`, RSP = 8 mod 16):
@@ -85789,8 +85854,7 @@ mod fast_exec {
                 a.bind(lbl_c);
                 a.mov_rr(RDI, RAX);
                 a.mov_rr(RSI, RCX);
-                a.mov64_ri(RAX, jit_cmp_fast as *const () as usize as u64);
-                a.jmp_r(RAX);
+                a.jmp_abs(jit_cmp_fast as *const () as usize);
             }
 
             // 23. Shared in_dict_get_stub (peephole fusion for `if k in d: dst = d[k]`):
@@ -86621,8 +86685,7 @@ mod fast_exec {
                 a.ret();
                 a.bind(lbl_c);
                 a.mov_rr(RDI, R15);
-                a.mov64_ri(RAX, jit_mk_dict1_slow as *const () as usize as u64);
-                a.jmp_r(RAX);
+                a.jmp_abs(jit_mk_dict1_slow as *const () as usize);
             }
 
             // 18. Ultra-Optimized In-JIT Multi-Drone Wave & Multi-Chunk Scheduler (`tramp_sched` v2)
@@ -89771,48 +89834,6 @@ mod fast_exec {
 
             a.resolve_fixups();
 
-            // Allocate demand-paged RWX arena: [0..cold_base) = stubs + hot functions in call order,
-            // [cold_base..arena_size) = cold charge/slow stubs (never polluting hot L1i/L2/iTLB!).
-            let nfuncs = prog.funcs.len();
-            let mut fn_base: Vec<u32> = Vec::with_capacity(nfuncs);
-            let mut total_pcs = 0usize;
-            let mut total_insts = 0usize;
-            for f in &prog.funcs {
-                fn_base.push(total_pcs as u32);
-                total_pcs += f.inst_len as usize + 1;
-                total_insts += f.inst_len as usize;
-            }
-            let half_raw = (total_insts.saturating_mul(160) + 65536).max(8 * 1024 * 1024);
-            const HUGE: usize = 2 << 20;
-            let cold_base = (half_raw + HUGE - 1) & !(HUGE - 1);
-            let arena_size = cold_base * 2;
-            let raw_size = arena_size + HUGE;
-            let raw_mem = unsafe {
-                mmap(
-                    ptr::null_mut(),
-                    raw_size,
-                    PROT_READ | PROT_WRITE | PROT_EXEC,
-                    MAP_PRIVATE | MAP_ANONYMOUS,
-                    -1,
-                    0,
-                )
-            };
-            if raw_mem == MAP_FAILED || raw_mem.is_null() {
-                return None;
-            }
-            let aligned_addr = ((raw_mem as usize) + HUGE - 1) & !(HUGE - 1);
-            let mem = aligned_addr as *mut u8;
-            unsafe {
-                let prefix = aligned_addr - (raw_mem as usize);
-                if prefix > 0 {
-                    munmap(raw_mem, prefix);
-                }
-                let suffix = (raw_mem as usize + raw_size) - (aligned_addr + arena_size);
-                if suffix > 0 {
-                    munmap(mem.add(arena_size), suffix);
-                }
-                madvise(mem, arena_size, MADV_HUGEPAGE);
-            }
             unsafe {
                 ptr::copy_nonoverlapping(a.code.as_ptr(), mem, a.code.len());
             }
