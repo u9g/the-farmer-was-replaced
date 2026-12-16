@@ -104,18 +104,46 @@ main() {
     front=$(awk 'NR==1{next} {print} /^---$/ && NR>2 {exit}' "$script" | sha256sum)
     [ "${front%% *}" = "$FRONT" ] && pgo_ok=1
   fi
+  # BOLT on top of the profile-guided build (post-link basic-block reordering, function clustering and
+  # hot/cold splitting from the profile pgo_train.sh writes next to the PGO profile): about another
+  # 1% of cycles on run_reset, 2% on the maze leaderboard, identical output. Used only when llvm-bolt
+  # ($TFWR_BOLT, else <profile dir>/bolt/bin/llvm-bolt, else PATH) and a BOLT profile at least as new
+  # as the PGO profile are both there; anything missing or failing leaves the plain profile-guided
+  # binary. Functions a copy has changed since training are detected as stale by BOLT and left as the
+  # compiler laid them out. TFWR_BOLT_OFF=1 skips it.
+  bolt_ok=0
+  if [ "$pgo_ok" = 1 ] && [ -z "${TFWR_BOLT_OFF-}" ]; then
+    bprof=${prof%.profdata}.fdata
+    bolt=${TFWR_BOLT-}
+    [ -n "$bolt" ] || bolt=${prof%/*}/bolt/bin/llvm-bolt
+    [ -x "$bolt" ] || bolt=$(command -v llvm-bolt 2>/dev/null)
+    [ -n "$bolt" ] && [ -x "$bolt" ] && [ -f "$bprof" ] && [ ! "$prof" -nt "$bprof" ] && bolt_ok=1
+  fi
   # pgo_build OUT [nice]: builds the script into OUT, true on success
   pgo_build() {
-    local d
+    local d relocs=()
     d=$(mktemp -d "$cache/pgo_build.XXXXXX") || return 1
     cp "$script" "$d/tfwr_sim.rs" || { rm -rf "$d"; return 1; }
+    # BOLT needs the link-time relocations kept in the binary; they change no code
+    [ "$bolt_ok" = 1 ] && relocs=(-C link-arg=-Wl,-q)
+    # Code generation flags are shared with pgo_train.sh (the BOLT profile only fits a binary generated
+    # by exactly these): change them in both places. The 2 MB segment alignment is what lets the
+    # simulator put its own text on huge pages at startup (enable_text_hugepages).
     if (cd "$d" && nice -n "${2:-0}" "${RUSTUP_HOME:-/data/.rustup}/toolchains/$tc-x86_64-unknown-linux-gnu/bin/rustc" \
         --edition=2021 tfwr_sim.rs --crate-name tfwr_sim --crate-type bin -C opt-level=3 -C panic=abort -C lto=fat \
         -C codegen-units=1 -C debuginfo=line-tables-only "${nat_flags[@]}" \
-        -C link-arg=-Wl,-z,max-page-size=2097152 -C link-arg=-Wl,-z,common-page-size=2097152 \
+        -C link-arg=-Wl,-z,max-page-size=2097152 -C link-arg=-Wl,-z,common-page-size=2097152 "${relocs[@]}" \
         -Z crate-attr='feature(frontmatter)' -Z crate-attr='allow(unused_features)' \
         -Cprofile-use="$prof" -Cllvm-args=-no-pgo-warn-mismatch -o out >/dev/null 2>&1) \
         && [ -x "$d/out" ] && cmp -s "$script" "$d/tfwr_sim.rs" && [ "$(sha256sum < "$script")" = "$sum" ]; then
+      built="profile-guided build"
+      # the rewritten binary replaces the compiler's only if llvm-bolt succeeds and the result starts
+      if [ "$bolt_ok" = 1 ] && nice -n "${2:-0}" "$bolt" "$d/out" -o "$d/out.bolt" -data="$bprof" \
+          -reorder-blocks=ext-tsp -reorder-functions=cdsort -split-functions -split-all-cold -split-eh -icf=safe \
+          -update-debug-sections >/dev/null 2>&1 \
+          && chmod +x "$d/out.bolt" && "$d/out.bolt" --help >/dev/null 2>&1 </dev/null; then
+        mv -f "$d/out.bolt" "$d/out" && built="profile-guided build + BOLT"
+      fi
       chmod +x "$d/out" && mv -f "$d/out" "$1"
       local ok=$?
       rm -rf "$d"
@@ -132,7 +160,7 @@ main() {
     flock 9
     if [ ! -x "$bin" ]; then
       if [ "$pgo_ok" = 1 ] && pgo_build "$cache/$key.tmp.$$"; then
-        [ ${#quiet[@]} -eq 0 ] && echo "    Finished tfwr_sim (profile-guided build, shared by content: $bin)" >&2
+        [ ${#quiet[@]} -eq 0 ] && echo "    Finished tfwr_sim ($built, shared by content: $bin)" >&2
         mv -f "$cache/$key.tmp.$$" "$bin" && : > "$cache/$key.pgo"
       fi
     fi
