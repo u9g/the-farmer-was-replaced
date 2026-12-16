@@ -77716,7 +77716,10 @@ mod fast_exec {
             a.pop(R12);
             a.pop(RBX);
             a.pop(RBP);
-            a.ret();
+            // Not `ret`: a stub that exits here was entered by a `call` whose return is abandoned, so the return stack is
+            // stale (80% of these rets mispredicted); see lbl_sched_exit.
+            a.pop(RCX);
+            a.jmp_r(RCX);
 
             // 3. Shared dec_rdx_stub: decrements rc of heap value in RDX; preserves ALL regs except RDX!
             let lbl_drop_rdx = a.new_label();
@@ -89318,7 +89321,10 @@ mod fast_exec {
                 a.pop(R12);
                 a.pop(RBX);
                 a.pop(RBP);
-                a.ret();
+                // Not `ret`: every drone yield inside the scheduler left a call without its ret, so the return stack is stale here
+                // (88% of these rets mispredicted). An indirect jump with a single target is predicted from the BTB instead.
+                a.pop(RCX);
+                a.jmp_r(RCX);
 
                 // Cold out-of-line scan-target & ro_globals cache init (runs <= 32x per simulation!)
                 a.bind(lbl_init_scans);
