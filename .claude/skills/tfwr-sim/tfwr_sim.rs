@@ -86936,34 +86936,30 @@ mod fast_exec {
                         a.modrm_disp(y, RDI, $disp);
                     }};
                 }
-                a.jmp_m(RSI, OFF_SC_SCAN_PM);
-                a.bind(lbl_pm_gt16);
-                a.pmark(|| "s:pm_gt16".to_string());
+                // n_drones <= 16 (also covers <= 8: unused ops_run lanes hold i32::MAX): the 16-lane scan runs inline, with no
+                // dispatch jump (the old `jmp [sched.scan_*]` + `jmp back` pair cost two BTB entries per scan and mispredicted
+                // 7-8% of the time). Only > 16 drones takes the out-of-line 32-lane scan.
+                a.cmp32_m_i32(RSI, OFF_SC_N_DRONES, 16);
+                a.jcc(CC_A, lbl_pm_gt16);
                 a.vmovdqu_ym(0, RDX, 0);
                 a.vmovdqu_ym(1, RDX, 32);
-                a.vmovdqu_ym(2, RDX, 64);
-                a.vmovdqu_ym(3, RDX, 96);
                 emit_vpmaxsd_rdi!(0, 0);
                 emit_vpmaxsd_rdi!(1, 32);
-                emit_vpmaxsd_rdi!(2, 64);
-                emit_vpmaxsd_rdi!(3, 96);
-                a.vpminsd_yyy(4, 0, 1);
-                a.vpminsd_yyy(5, 2, 3);
-                a.vpminsd_yyy(4, 4, 5);
-                a.vextracti128_xy(5, 4, 1);
-                a.vpminsd_xxx(5, 4, 5);
-                a.vpshufd_xxi(4, 5, 0x4E);
-                a.vpminsd_xxx(5, 5, 4);
-                a.vpshufd_xxi(4, 5, 0xB1);
-                a.vpminsd_xxx(5, 5, 4);
-                a.vmovd_rx(R8, 5);
-                a.vpbroadcastd_yx(4, 5);
+                a.vpminsd_yyy(2, 0, 1);
+                a.vextracti128_xy(3, 2, 1);
+                a.vpminsd_xxx(3, 2, 3);
+                a.vpshufd_xxi(4, 3, 0x4E);
+                a.vpminsd_xxx(3, 3, 4);
+                a.vpshufd_xxi(4, 3, 0xB1);
+                a.vpminsd_xxx(3, 3, 4);
+                a.vmovd_rx(R8, 3);
+                a.vpbroadcastd_yx(4, 3);
                 a.vpcmpeqd_yyy(0, 0, 4);
                 a.vpcmpeqd_yyy(1, 1, 4);
-                a.vpcmpeqd_yyy(2, 2, 4);
-                a.vpcmpeqd_yyy(3, 3, 4);
-                a.vmovdqu_y_lbl(6, lbl_pack32_perm);
-                emit_pack32_mask_y6!(R10);
+                a.vmovmskps_ry(R10, 0);
+                a.vmovmskps_ry(R11, 1);
+                a.shl32_ri(R11, 8);
+                a.or32_rr(R10, R11);
                 a.bind(lbl_pm_done);
                 a.pmark(|| "s:pm_done".to_string());
                 a.vzeroupper();
@@ -87544,31 +87540,28 @@ mod fast_exec {
                 a.jcc(CC_E, lbl_g_eq2);  // popcnt(m_in_win) == 2 -> 10 scalar insns, ZERO AVX2!
                 a.bind(lbl_g_avx);
                 a.pmark(|| "s:g_avx".to_string());
-                a.jmp_m(RSI, OFF_SC_SCAN_G);
-                a.bind(lbl_g_gt16);
-                a.pmark(|| "s:g_gt16".to_string());
+                // n_drones <= 16 (also covers <= 8: unused ops_run lanes hold i32::MAX): the 16-lane scan runs inline, with no
+                // dispatch jump (the old `jmp [sched.scan_*]` + `jmp back` pair cost two BTB entries per scan and mispredicted
+                // 7-8% of the time). Only > 16 drones takes the out-of-line 32-lane scan.
+                a.cmp32_m_i32(RSI, OFF_SC_N_DRONES, 16);
+                a.jcc(CC_A, lbl_g_gt16);
                 a.vmovdqu_ym(0, RDX, 0);
                 a.vmovdqu_ym(1, RDX, 32);
-                a.vmovdqu_ym(2, RDX, 64);
-                a.vmovdqu_ym(3, RDX, 96);
-                a.vpminsd_yyy(4, 0, 1);
-                a.vpminsd_yyy(5, 2, 3);
-                a.vpminsd_yyy(4, 4, 5);
-                a.vextracti128_xy(5, 4, 1);
-                a.vpminsd_xxx(5, 4, 5);
-                a.vpshufd_xxi(4, 5, 0x4E);
-                a.vpminsd_xxx(5, 5, 4);
-                a.vpshufd_xxi(4, 5, 0xB1);
-                a.vpminsd_xxx(5, 5, 4);
-                a.vmovd_rx(RAX, 5);
-                a.vpbroadcastd_yx(4, 5);
+                a.vpminsd_yyy(2, 0, 1);
+                a.vextracti128_xy(3, 2, 1);
+                a.vpminsd_xxx(3, 2, 3);
+                a.vpshufd_xxi(4, 3, 0x4E);
+                a.vpminsd_xxx(3, 3, 4);
+                a.vpshufd_xxi(4, 3, 0xB1);
+                a.vpminsd_xxx(3, 3, 4);
+                a.vmovd_rx(RAX, 3);
+                a.vpbroadcastd_yx(4, 3);
                 a.vpcmpeqd_yyy(0, 0, 4);
                 a.vpcmpeqd_yyy(1, 1, 4);
-                a.vpcmpeqd_yyy(2, 2, 4);
-                a.vpcmpeqd_yyy(3, 3, 4);
-                a.vmovdqu_y_lbl(6, lbl_pack32_perm);
-                emit_pack32_mask_y6!(R8);
-
+                a.vmovmskps_ry(R8, 0);
+                a.vmovmskps_ry(R9, 1);
+                a.shl32_ri(R9, 8);
+                a.or32_rr(R8, R9);
                 a.bind(lbl_g_ready);
                 a.pmark(|| "s:g_ready".to_string());
                 a.vzeroupper();
@@ -88378,19 +88371,19 @@ mod fast_exec {
                 a.mov_rm(RDX, RSI, OFF_SC_OPS_RUN);
                 a.vmovd_xr(4, R12);
                 a.vpbroadcastd_yx(4, 4);
-                a.jmp_m(RSI, OFF_SC_SCAN_WIN);
-                a.bind(lbl_win_gt16);
-                a.pmark(|| "s:win_gt16".to_string());
+                // n_drones <= 16 (also covers <= 8: unused ops_run lanes hold i32::MAX): the 16-lane scan runs inline, with no
+                // dispatch jump (the old `jmp [sched.scan_*]` + `jmp back` pair cost two BTB entries per scan and mispredicted
+                // 7-8% of the time). Only > 16 drones takes the out-of-line 32-lane scan.
+                a.cmp32_m_i32(RSI, OFF_SC_N_DRONES, 16);
+                a.jcc(CC_A, lbl_win_gt16);
                 a.vmovdqu_ym(0, RDX, 0);
                 a.vmovdqu_ym(1, RDX, 32);
-                a.vmovdqu_ym(2, RDX, 64);
-                a.vmovdqu_ym(3, RDX, 96);
                 a.vpcmpgtd_yyy(0, 0, 4);
                 a.vpcmpgtd_yyy(1, 1, 4);
-                a.vpcmpgtd_yyy(2, 2, 4);
-                a.vpcmpgtd_yyy(3, 3, 4);
-                a.vmovdqu_y_lbl(6, lbl_pack32_perm);
-                emit_pack32_mask_y6!(R8);
+                a.vmovmskps_ry(R8, 0);
+                a.vmovmskps_ry(R9, 1);
+                a.shl32_ri(R9, 8);
+                a.or32_rr(R8, R9);
                 a.bind(lbl_win_done);
                 a.pmark(|| "s:win_done".to_string());
                 a.vzeroupper();
@@ -89334,17 +89327,6 @@ mod fast_exec {
                 a.mov_rm(RDX, RSI, OFF_SC_JIT_SHARED);
                 a.mov_rm(RDX, RDX, OFF_SH_RO_GLOBALS);
                 a.mov_mr(RSI, OFF_SC_RO_GLOBALS, RDX);
-                a.xor32_rr(RCX, RCX);
-                a.cmp32_ri(RAX, 8);
-                a.setcc_r8(CC_A, RCX);
-                a.xor32_rr(RDX, RDX);
-                a.cmp32_ri(RAX, 16);
-                a.setcc_r8(CC_A, RDX);
-                a.add32_rr(RCX, RDX);
-                a.lea_r_lbl(RDX, lbl_scan_jtab);
-                a.movsxd_rm_sib(RAX, RDX, RCX, 2, 0);  a.add_rr(RAX, RDX); a.mov_mr(RSI, OFF_SC_SCAN_G, RAX);
-                a.movsxd_rm_sib(RAX, RDX, RCX, 2, 12); a.add_rr(RAX, RDX); a.mov_mr(RSI, OFF_SC_SCAN_PM, RAX);
-                a.movsxd_rm_sib(RAX, RDX, RCX, 2, 24); a.add_rr(RAX, RDX); a.mov_mr(RSI, OFF_SC_SCAN_WIN, RAX);
                 a.jmp(lbl_sched_wave);
 
                 // Out-of-line <= 1 peer / <= 1 in-window fast handlers (keeps hot AVX2 path fallthrough!)
@@ -89616,118 +89598,76 @@ mod fast_exec {
                     a.jmp(lbl_ret);
                 }
 
-                // Out-of-line <= 8 & 9..16 AVX2 scan handlers (dispatched directly via prologue-precomputed jump targets!)
-                a.bind(lbl_pm_le8);
-                a.pmark(|| "sched_scan_le16".to_string());
-                a.vmovdqu_ym(0, RDX, 0);
-                emit_vpmaxsd_rdi!(0, 0);
-                a.vextracti128_xy(1, 0, 1);
-                a.vpminsd_xxx(1, 0, 1);
-                a.vpshufd_xxi(2, 1, 0x4E);
-                a.vpminsd_xxx(1, 1, 2);
-                a.vpshufd_xxi(2, 1, 0xB1);
-                a.vpminsd_xxx(1, 1, 2);
-                a.vmovd_rx(R8, 1);
-                a.vpbroadcastd_yx(2, 1);
-                a.vpcmpeqd_yyy(3, 0, 2);
-                a.vmovmskps_ry(R10, 3);
-                a.jmp(lbl_pm_done);
-
-                a.bind(lbl_pm_le16);
-                a.pmark(|| "s:pm_le16".to_string());
+                // Out-of-line 32-lane (> 16 drones) AVX2 scan kernels
+                a.bind(lbl_pm_gt16);
+                a.pmark(|| "s:pm_gt16".to_string());
                 a.vmovdqu_ym(0, RDX, 0);
                 a.vmovdqu_ym(1, RDX, 32);
+                a.vmovdqu_ym(2, RDX, 64);
+                a.vmovdqu_ym(3, RDX, 96);
                 emit_vpmaxsd_rdi!(0, 0);
                 emit_vpmaxsd_rdi!(1, 32);
-                a.vpminsd_yyy(2, 0, 1);
-                a.vextracti128_xy(3, 2, 1);
-                a.vpminsd_xxx(3, 2, 3);
-                a.vpshufd_xxi(4, 3, 0x4E);
-                a.vpminsd_xxx(3, 3, 4);
-                a.vpshufd_xxi(4, 3, 0xB1);
-                a.vpminsd_xxx(3, 3, 4);
-                a.vmovd_rx(R8, 3);
-                a.vpbroadcastd_yx(4, 3);
+                emit_vpmaxsd_rdi!(2, 64);
+                emit_vpmaxsd_rdi!(3, 96);
+                a.vpminsd_yyy(4, 0, 1);
+                a.vpminsd_yyy(5, 2, 3);
+                a.vpminsd_yyy(4, 4, 5);
+                a.vextracti128_xy(5, 4, 1);
+                a.vpminsd_xxx(5, 4, 5);
+                a.vpshufd_xxi(4, 5, 0x4E);
+                a.vpminsd_xxx(5, 5, 4);
+                a.vpshufd_xxi(4, 5, 0xB1);
+                a.vpminsd_xxx(5, 5, 4);
+                a.vmovd_rx(R8, 5);
+                a.vpbroadcastd_yx(4, 5);
                 a.vpcmpeqd_yyy(0, 0, 4);
                 a.vpcmpeqd_yyy(1, 1, 4);
-                a.vmovmskps_ry(R10, 0);
-                a.vmovmskps_ry(R11, 1);
-                a.shl32_ri(R11, 8);
-                a.or32_rr(R10, R11);
+                a.vpcmpeqd_yyy(2, 2, 4);
+                a.vpcmpeqd_yyy(3, 3, 4);
+                a.vmovdqu_y_lbl(6, lbl_pack32_perm);
+                emit_pack32_mask_y6!(R10);
                 a.jmp(lbl_pm_done);
 
-                a.bind(lbl_g_le8);
-                a.pmark(|| "s:g_le8".to_string());
-                a.vmovdqu_ym(0, RDX, 0);
-                a.vextracti128_xy(1, 0, 1);
-                a.vpminsd_xxx(1, 0, 1);
-                a.vpshufd_xxi(2, 1, 0x4E);
-                a.vpminsd_xxx(1, 1, 2);
-                a.vpshufd_xxi(2, 1, 0xB1);
-                a.vpminsd_xxx(1, 1, 2);
-                a.vmovd_rx(RAX, 1);
-                a.vpbroadcastd_yx(2, 1);
-                a.vpcmpeqd_yyy(3, 0, 2);
-                a.vmovmskps_ry(R8, 3);
-                a.jmp(lbl_g_ready);
-
-                a.bind(lbl_g_le16);
-                a.pmark(|| "s:g_le16".to_string());
+                a.bind(lbl_g_gt16);
+                a.pmark(|| "s:g_gt16".to_string());
                 a.vmovdqu_ym(0, RDX, 0);
                 a.vmovdqu_ym(1, RDX, 32);
-                a.vpminsd_yyy(2, 0, 1);
-                a.vextracti128_xy(3, 2, 1);
-                a.vpminsd_xxx(3, 2, 3);
-                a.vpshufd_xxi(4, 3, 0x4E);
-                a.vpminsd_xxx(3, 3, 4);
-                a.vpshufd_xxi(4, 3, 0xB1);
-                a.vpminsd_xxx(3, 3, 4);
-                a.vmovd_rx(RAX, 3);
-                a.vpbroadcastd_yx(4, 3);
+                a.vmovdqu_ym(2, RDX, 64);
+                a.vmovdqu_ym(3, RDX, 96);
+                a.vpminsd_yyy(4, 0, 1);
+                a.vpminsd_yyy(5, 2, 3);
+                a.vpminsd_yyy(4, 4, 5);
+                a.vextracti128_xy(5, 4, 1);
+                a.vpminsd_xxx(5, 4, 5);
+                a.vpshufd_xxi(4, 5, 0x4E);
+                a.vpminsd_xxx(5, 5, 4);
+                a.vpshufd_xxi(4, 5, 0xB1);
+                a.vpminsd_xxx(5, 5, 4);
+                a.vmovd_rx(RAX, 5);
+                a.vpbroadcastd_yx(4, 5);
                 a.vpcmpeqd_yyy(0, 0, 4);
                 a.vpcmpeqd_yyy(1, 1, 4);
-                a.vmovmskps_ry(R8, 0);
-                a.vmovmskps_ry(R9, 1);
-                a.shl32_ri(R9, 8);
-                a.or32_rr(R8, R9);
+                a.vpcmpeqd_yyy(2, 2, 4);
+                a.vpcmpeqd_yyy(3, 3, 4);
+                a.vmovdqu_y_lbl(6, lbl_pack32_perm);
+                emit_pack32_mask_y6!(R8);
                 a.jmp(lbl_g_ready);
 
-                a.bind(lbl_win_le8);
-                a.pmark(|| "s:win_le8".to_string());
-                a.vmovdqu_ym(0, RDX, 0);
-                a.vpcmpgtd_yyy(0, 0, 4);
-                a.vmovmskps_ry(R8, 0);
-                a.jmp(lbl_win_done);
-
-                a.bind(lbl_win_le16);
-                a.pmark(|| "s:win_le16".to_string());
+                a.bind(lbl_win_gt16);
+                a.pmark(|| "s:win_gt16".to_string());
                 a.vmovdqu_ym(0, RDX, 0);
                 a.vmovdqu_ym(1, RDX, 32);
+                a.vmovdqu_ym(2, RDX, 64);
+                a.vmovdqu_ym(3, RDX, 96);
                 a.vpcmpgtd_yyy(0, 0, 4);
                 a.vpcmpgtd_yyy(1, 1, 4);
-                a.vmovmskps_ry(R8, 0);
-                a.vmovmskps_ry(R9, 1);
-                a.shl32_ri(R9, 8);
-                a.or32_rr(R8, R9);
+                a.vpcmpgtd_yyy(2, 2, 4);
+                a.vpcmpgtd_yyy(3, 3, 4);
+                a.vmovdqu_y_lbl(6, lbl_pack32_perm);
+                emit_pack32_mask_y6!(R8);
                 a.jmp(lbl_win_done);
 
-                // 3x3 relative jump table for cached n_drones scan dispatch
-                while (a.pos() & 3) != 0 {
-                    a.b(0x90);
-                }
-                a.bind(lbl_scan_jtab);
-                a.pmark(|| "s:data".to_string());
-                let scan_jtab_base = a.abs_pos();
-                let scan_jtab_targets: [usize; 9] = [
-                    lbl_g_le8, lbl_g_le16, lbl_g_gt16,
-                    lbl_pm_le8, lbl_pm_le16, lbl_pm_gt16,
-                    lbl_win_le8, lbl_win_le16, lbl_win_gt16,
-                ];
-                for &tlbl in &scan_jtab_targets {
-                    let tpos = a.labels[tlbl];
-                    debug_assert!(tpos != usize::MAX);
-                    a.i32((tpos as isize - scan_jtab_base as isize) as i32);
-                }
+                let _ = (lbl_pm_le8, lbl_pm_le16, lbl_g_le8, lbl_g_le16, lbl_win_le8, lbl_win_le16, lbl_scan_jtab);
 
                 // 32B-aligned VPERMD lane permutation for 32-lane AVX2 mask packing (d0..31 in order)
                 while (a.pos() & 31) != 0 { a.b(0); }
