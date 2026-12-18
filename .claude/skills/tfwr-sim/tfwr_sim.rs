@@ -74537,8 +74537,11 @@ mod fast_exec {
                         c.top_iter = drone.iters.last_mut().map_or(ptr::null_mut(), |x| x as *mut FIter as *mut u8);
                         drone.frames[fi].pc = pl.end_pc;
                         drone.frames[fi].local_static = c.local_static;
-                        let pw = sim.items[ITEM_POWER];
-                        if entry.total_ops <= 20_000 && !(pw > 0.0 && pw < 2.0) {
+                        // Lump only where the reference also stops at end_op (a multi-op straddling
+                        // target): ops past that point must run in later Execute calls, after any timer
+                        // due in between (use_power drains items[POWER] every 0.2 s), as the chunked replay does.
+                        let rel_next = entry.stop_after_chunk(target - op);
+                        if rel_next >= entry.total_ops {
                             for (i, &r) in pl.live_out.iter().enumerate() {
                                 val_set(&mut drone.regs[fp + r as usize], entry.outs[i]);
                             }
@@ -74550,7 +74553,6 @@ mod fast_exec {
                             c.stop_reason = STOP_YIELD_READY;
                             return 0;
                         }
-                        let rel_next = entry.stop_after_chunk(target - op);
                         c.op = op + rel_next;
                         c.resumes = resumes + 1;
                         c.out_resume_ptr = ptr::null();
@@ -74656,8 +74658,9 @@ mod fast_exec {
                 }
                 drone.frames[fi].pc = pl.end_pc;
                 drone.frames[fi].local_static = c.local_static;
-                let pw = sim.items[ITEM_POWER];
-                if total_ops <= 20_000 && !(pw > 0.0 && pw < 2.0) {
+                // Lump only where the reference also stops at end_op (see the loop-hit site above).
+                let rel_next = entry.stop_after_chunk(orig_target - start_op);
+                if rel_next >= total_ops {
                     c.op = end_op;
                     c.resumes += 1;
                     c.out_pc = pl.end_pc;
@@ -74665,7 +74668,6 @@ mod fast_exec {
                     c.stop_reason = STOP_YIELD_READY;
                     return 0;
                 }
-                let rel_next = entry.stop_after_chunk(orig_target - start_op);
                 c.op = start_op + rel_next;
                 c.resumes += 1;
                 c.out_resume_ptr = ptr::null();
@@ -74814,8 +74816,12 @@ mod fast_exec {
                                         if drone.pass_rec {
                                             drone.cell_cur.bad = true;
                                         }
-                                        let pw = sim.items[ITEM_POWER];
-                                        if entry.total_ops <= 20_000 && !(pw > 0.0 && pw < 2.0) {
+                                        // Lump only where the reference also stops at end_op (a multi-op
+                                        // straddling target). Otherwise its ops past target run in later
+                                        // Execute calls, after any timer due in between (use_power drains
+                                        // items[POWER] every 0.2 s), which the chunked replay reproduces.
+                                        let rel_next = entry.stop_after_chunk(target - op_after_call);
+                                        if rel_next >= entry.total_ops {
                                             let ret_v = entry.apply_effects_and_ret(prog, drone);
                                             if !entry.written_gids.is_empty() {
                                                 c.globals_ptr = drone.globals.vals.as_ptr() as *mut u64;
@@ -74832,7 +74838,6 @@ mod fast_exec {
                                             c.stop_reason = STOP_YIELD_READY;
                                             return ptr::null();
                                         }
-                                        let rel_next = entry.stop_after_chunk(target - op_after_call);
                                         c.op = op_after_call + rel_next;
                                         c.resumes = resumes + 1;
                                         c.out_resume_ptr = ptr::null();
