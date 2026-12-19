@@ -7,6 +7,8 @@ description: Run, profile, and benchmark The Farmer Was Replaced scripts offline
 
 Run the simulator with `cargo +nightly -Zscript .claude/skills/tfwr-sim/tfwr_sim.rs ...`.
 
+A plain-Rattle port, generated from `tfwr_sim.rs` with byte-identical output (JIT included, ~1.3x the Rust JIT's CPU time), lives in `rattle/`: see `rattle/README.md`.
+
 - Run `--help` for CLI flags.
 - Search `env::var` in `tfwr_sim.rs` for diagnostic and oracle environment variables.
 - Check the header docstring of each companion script in this folder (`mutsearch.py`, `cov_report.py`, `cov_time.py`, `cov_count.py`, `cov_set.py`, `unlock_var.py`, `unlock_dist.py`, `unlock_order_dp.py`, `flame_html.py`, `cactus_prof_ceil.py`, `snake_model.py`, `snake_free_ref.py`, `watch_save.py`, `sample_report.py`) for usage.
