@@ -11264,6 +11264,11 @@ def b3_pk_f3(r, rm1, gt, w0_r, wf_sh, rl, need_go, x0, y0):
 	t3 = gt + 0.028
 	while get_time() < t3:
 		continue
+	if r >= 20 and num_items(ITEM_CACTUS) < 2456100:
+		use_item(ITEM_WEIRD_SUBSTANCE)
+		c_pre = num_items(ITEM_CACTUS)
+		use_item(ITEM_WEIRD_SUBSTANCE)
+		return c_pre
 	return 0
 def b3_f2w(d_l1, d_l2, d_u1, d_u2, c, l1, l2, u1, u2):
 	if l1 > l2:
@@ -13777,6 +13782,12 @@ def b3_job16(i, d, a):
 					gt3 = gt + 0.028
 					while get_time() < gt3:
 						continue
+					if r >= 20 and num_items(ITEM_CACTUS) < 2456100:
+						w_lim = w0 - 30
+						while num_items(ITEM_WEIRD_SUBSTANCE) > w_lim:
+							continue
+						c_pre = 1
+						harvest()
 		elif rl == 1:
 			for r in range(1, R):
 				while num_items(ITEM_CACTUS) == c_pre:
@@ -13863,6 +13874,10 @@ def b3_job16(i, d, a):
 					b3_pk_wm(7, 7, x0, y0)
 				elif r == 4 or r == 20:
 					b3_pk_wm(8, 8, x0, y0)
+		if c_pre:
+			while num_items(ITEM_CACTUS) == c_pre:
+				continue
+			return b3_job16(i, d, (False, 1, True, cl0, wf_sh, 0.0))
 	return 0
 def b3_init():
 	global HEX_CHAR_TO_INT
