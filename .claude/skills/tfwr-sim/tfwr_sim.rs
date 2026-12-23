@@ -17979,6 +17979,8 @@ struct Sim {
     fork_hit: bool,
     /// --fork-at: game time the fork unlock was bought (the hand-over waits for main_alone)
     fork_hit_t: f64,
+    /// every unlock bought so far: index in UNLOCKS, level, game time (see RunResult::unlock_log)
+    unlock_log: Vec<(u8, i32, f64)>,
     /// GIVE_AT: not in the game, items added (or removed) right after buying an unlock
     give: Vec<(String, i32, Vec<(usize, f64)>)>,
     pcu_on: bool,
@@ -18378,6 +18380,7 @@ impl Sim {
             fork_hit: false,
             fork_hit_t: 0.0,
             give: Vec::new(),
+            unlock_log: Vec::new(),
             pcu_on: false,
             sun_grow: Vec::new(),
             prof: None,
@@ -19172,6 +19175,9 @@ impl Sim {
             }
         }
         let level = self.num_unlocked(so.name) + 1;
+        if let Some(i) = UNLOCKS.iter().position(|u| u.name == so.name) {
+            self.unlock_log.push((i as u8, level, t_now));
+        }
         if let Some(a) = &mut self.audit {
             let mut prod_since = empty_items();
             for i in 0..ITEM_NAMES.len() {
@@ -35460,7 +35466,7 @@ const LEADERBOARD_MAX_RUN_SECONDS: f64 = 7200.0;
 const LEADERBOARD_WALL_LIMIT_SECONDS: f64 = 120.0;
 /// LEADERBOARD_MAX_RUN_SECONDS, or TFWR_MAX_RUN_S game seconds when set (a search aid, not the
 /// game: mutation searches cap hung variants at a little over the baseline's time instead of
-/// simulating two hours of a stuck farm). Not part of the run-cache key: use TFWR_RUN_CACHE=0.
+/// simulating two hours of a stuck farm).
 fn lb_max_run_seconds() -> f64 {
     static V: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
     *V.get_or_init(|| {
@@ -35573,6 +35579,8 @@ struct RunResult {
     lb_success: bool,
     /// leaderboard runs: game seconds at which the success condition first held
     goal_at: Option<f64>,
+    /// every unlock bought: index in UNLOCKS, the level it reached, the game time (UNLOCK_TSV)
+    unlock_log: Vec<(u8, i32, f64)>,
     /// --profile
     prof: Option<Box<ProfOut>>,
     /// --audit
@@ -35680,7 +35688,7 @@ mod run_cache {
     const SOURCE_KEY: Key = hash_const_128(include_bytes!(file!()));
     pub static HITS: AtomicUsize = AtomicUsize::new(0);
     pub static LOOKUPS: AtomicUsize = AtomicUsize::new(0);
-    const MAGIC: &[u8] = b"TFWRRC3\n";
+    const MAGIC: &[u8] = b"TFWRRC4\n";
 
     thread_local! {
         /// the script files (as read_source was asked for them) the run under way has read
@@ -35891,6 +35899,12 @@ mod run_cache {
         "WHATIF_SET",
     ];
 
+    /// Variables that leave every run's result as it is: they choose what is reported about the
+    /// finished runs.
+    const REPORT_ONLY_VARS: &[&str] = &["LB_ALL_RUNS", "PHASE_DIFF", "STOCK_PRICE", "UNLOCK_TSV"];
+    /// Variables that change the run itself and are part of the run-cache key.
+    const KEYED_VARS: &[&str] = &["GIVE_AT", "GIVE_MODULE", "TFWR_MAX_RUN_S"];
+
     struct Global {
         on: bool,
         diag_env: bool,
@@ -35911,16 +35925,23 @@ mod run_cache {
                     continue;
                 }
                 if let Some(name) = k.to_str() {
+                    // only what is printed from the finished runs depends on these (PHASE_DIFF
+                    // turns --profile on, whose runs have no key): cached results serve them
+                    if REPORT_ONLY_VARS.contains(&name) {
+                        continue;
+                    }
+                    // these change the run (or cut it short) through code both executors share, and
+                    // are in the key
+                    if KEYED_VARS.contains(&name) {
+                        diag_env = true;
+                        continue;
+                    }
                     if SIM_ENV_VARS.binary_search(&name).is_ok() {
                         on = false;
                         // TFWR_PERF_MAP only writes JIT symbols: it must not leave the fast path
                         if name != "SAMPLE_PROF" && name != "TFWR_PERF_MAP" {
                             diag_env = true;
-                            // the run limit and the report-only switches leave the simulation itself
-                            // unchanged, so they keep the fast path (mutsearch sets them on every run)
-                            if !["TFWR_MAX_RUN_S", "STOCK_PRICE", "PHASE_DIFF", "LB_ALL_RUNS"].contains(&name) {
-                                diag_slow = true;
-                            }
+                            diag_slow = true;
                         }
                     }
                 }
@@ -36039,6 +36060,12 @@ mod run_cache {
                 h.u64((parent_of(b) == parent_of(&cfg.script)) as u64);
             }
             None => h.str("\u{0}"),
+        }
+        for v in KEYED_VARS {
+            if let Some(x) = std::env::var_os(v).filter(|x| !x.is_empty()) {
+                h.str(v);
+                h.str(&x.to_string_lossy());
+            }
         }
         Some(h.done())
     }
@@ -36170,6 +36197,27 @@ mod run_cache {
         }
     }
 
+    pub fn w_unlock_log(w: &mut W, x: &[(u8, i32, f64)]) {
+        w.u64(x.len() as u64);
+        for (i, l, t) in x {
+            w.u8(*i);
+            w.u32(*l as u32);
+            w.f64(*t);
+        }
+    }
+    pub fn r_unlock_log(r: &mut Rd) -> Option<Vec<(u8, i32, f64)>> {
+        let n = r.len()?;
+        let mut v = Vec::with_capacity(n);
+        for _ in 0..n {
+            let i = r.u8()?;
+            if i as usize >= UNLOCKS.len() {
+                return None;
+            }
+            v.push((i, r.u32()? as i32, r.f64()?));
+        }
+        Some(v)
+    }
+
     pub fn store(cfg: &Config, k: Key, deps: &[std::path::PathBuf], r: &RunResult) {
         if r.error.is_some() || r.prof.is_some() || r.audit.is_some() || r.cactus_lb.is_some() {
             return;
@@ -36215,6 +36263,7 @@ mod run_cache {
             }
             None => w.u64(0),
         }
+        w_unlock_log(&mut w, &r.unlock_log);
         w.0.extend_from_slice(b"END");
         let path = file_of(k);
         if let Some(par) = path.parent() {
@@ -36295,10 +36344,11 @@ mod run_cache {
             0 => None,
             _ => Some(r.f64()?),
         };
+        let unlock_log = r_unlock_log(&mut r)?;
         if !r.0.is_empty() {
             return None;
         }
-        Some(RunResult { elapsed, start_items, end_items, collected, finished, error: None, warnings, output, stat_best, world, max_drones, ticks_per_second, lb_success, goal_at, prof: None, audit: None, cactus_lb: None })
+        Some(RunResult { unlock_log, elapsed, start_items, end_items, collected, finished, error: None, warnings, output, stat_best, world, max_drones, ticks_per_second, lb_success, goal_at, prof: None, audit: None, cactus_lb: None })
     }
 }
 
@@ -36311,7 +36361,7 @@ mod fork_cache {
     use super::*;
     use std::sync::{Arc, Mutex, OnceLock};
 
-    const MAGIC: &[u8] = b"TFWRFK1\n";
+    const MAGIC: &[u8] = b"TFWRFK2\n";
     const MEM_CAP: usize = 1024;
 
     pub struct SimSnap {
@@ -36357,6 +36407,7 @@ mod fork_cache {
         world_size_override: (i32, i32),
         had_incorrect_sunflower_harvest: bool,
         last_unlock: String,
+        unlock_log: Vec<(u8, i32, f64)>,
         grid_version: u64,
         pumpkins: Vec<((i32, i32), E)>,
         groups: Vec<(u64, RectInt)>,
@@ -36555,6 +36606,7 @@ mod fork_cache {
                 world_size_override: sim.world_size_override,
                 had_incorrect_sunflower_harvest: sim.had_incorrect_sunflower_harvest,
                 last_unlock: sim.last_unlock.clone(),
+                unlock_log: sim.unlock_log.clone(),
                 grid_version: sim.maze_version,
                 pumpkins: sim.pumpkin_at.iter().enumerate().filter_map(|(i, &oe)| {
                     oe.map(|e| (((i as i32) % sim.wx, (i as i32) / sim.wx), e))
@@ -36762,6 +36814,7 @@ mod fork_cache {
             sim.world_size_override = self.world_size_override;
             sim.had_incorrect_sunflower_harvest = self.had_incorrect_sunflower_harvest;
             sim.last_unlock = self.last_unlock.clone();
+            sim.unlock_log = self.unlock_log.clone();
             sim.maze_version = self.grid_version;
             sim.maze_fast_ver.set(u64::MAX);
             sim.maze_fast_val.set(0);
@@ -37089,6 +37142,7 @@ mod fork_cache {
         w.u32(s.world_size_override.1 as u32);
         w.u8(s.had_incorrect_sunflower_harvest as u8);
         w.str(&s.last_unlock);
+        run_cache::w_unlock_log(&mut w, &s.unlock_log);
         w.u64(s.grid_version);
         w.u64(s.pumpkins.len() as u64);
         for &((px, py), e) in &s.pumpkins {
@@ -37385,6 +37439,7 @@ mod fork_cache {
         let world_size_override = (r.u32()? as i32, r.u32()? as i32);
         let had_incorrect_sunflower_harvest = r.u8()? != 0;
         let last_unlock = r.str()?;
+        let unlock_log = run_cache::r_unlock_log(&mut r)?;
         let grid_version = r.u64()?;
         let npk = r.len()?;
         let mut pumpkins = Vec::with_capacity(npk);
@@ -37427,7 +37482,7 @@ mod fork_cache {
             crn_delta, drones, main_drone_id, drone_generation, items, unlocks, unlock_fast,
             used_power, num_speed_upgrades, next_uid, max_drones_override, ents, grow_tid, free_ents, ent_extras, free_extras: Vec::new(), cells,
             wet_cells, wx, wy, size_limit, world_size_override, had_incorrect_sunflower_harvest,
-            last_unlock, grid_version, pumpkins, groups, collected, stat_window, stat_sum, stat_best,
+            last_unlock, unlock_log, grid_version, pumpkins, groups, collected, stat_window, stat_sum, stat_best,
             yield_carry, fork_hit_t, goal_at, sh_output, sh_warnings, sh_lb_nodes_delta, sh_lb_modules,
         })
     }
@@ -127815,6 +127870,7 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
         ticks_per_second,
         lb_success,
         goal_at,
+        unlock_log: std::mem::take(&mut sim.unlock_log),
         prof: sim.prof_finish(),
         audit: sim.audit_finish(sh.lb_nodes.get()),
         cactus_lb,
@@ -129226,6 +129282,20 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
             }
         }
         let n = runs.iter().filter(|(_, r)| r.lb_success).count();
+        // UNLOCK_TSV=<path>: the file --audit writes, from plain runs (no reference executor needed);
+        // further scripts of the command go to <path>.<script name>
+        if let Ok(p) = std::env::var("UNLOCK_TSV") {
+            let path = if ci == 0 { p } else { format!("{}.{}", p, run_cache::variant_name(&cfg.script)) };
+            let mut tsv = String::from("seed\tunlock\tlevel\ttime\n");
+            for (seed, r) in runs.iter().filter(|(_, r)| r.lb_success) {
+                for (u, level, t) in &r.unlock_log {
+                    tsv.push_str(&format!("{}\t{}\t{}\t{:.3}\n", seed, UNLOCKS[*u as usize].name, level, t));
+                }
+            }
+            if let Err(e) = std::fs::write(&path, tsv) {
+                eprintln!("UNLOCK_TSV: {}: {}", path, e);
+            }
+        }
         by_seed.push(runs.iter().filter(|(_, r)| r.lb_success).map(|(s, r)| (*s, r.elapsed)).collect());
         if !stock_price.is_empty() {
             stock_by_seed.push(runs.iter().filter(|(_, r)| r.lb_success).map(|(s, r)| (*s, stock_price.iter().map(|(id, _)| r.end_items[*id]).collect())).collect());
