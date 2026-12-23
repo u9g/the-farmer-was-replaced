@@ -35809,7 +35809,231 @@ thread_local! {
     static RUN_JOB: Cell<(usize, *const std::sync::atomic::AtomicU64)> = const { Cell::new((usize::MAX, std::ptr::null())) };
 }
 
+/// TFWR_CHECK_OUT / TFWR_CHECK_SEEDS / TFWR_PROBES: the runs of rarecheck.py (its docstring says what for).
+///   TFWR_CHECK_SEEDS=<file>  the seeds to run, one per line (instead of --seed/--seeds)
+///   TFWR_CHECK_OUT=<file>    one line per finished run: script, seed, status, times, result hash, probes hit.
+///                            A run that fails does not end the command: the next seed goes on.
+///   TFWR_PROBES=<file>       line numbers of the script: which of these statements began at least
+///                            once is part of a run's line. A probe takes no ticks and no yields.
+///   TFWR_CHECK_CPU_S=<s>     stop a run after this much CPU time of its own thread (default 60)
+/// Off (none set): nothing here runs, no program contains a probe.
+mod check {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    pub static PROBES_ON: AtomicBool = AtomicBool::new(false);
+    static OUT_ON: AtomicBool = AtomicBool::new(false);
+    static OUT: std::sync::Mutex<Option<std::fs::File>> = std::sync::Mutex::new(None);
+    static PROBES: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
+    pub static SEEDS: std::sync::OnceLock<Vec<i32>> = std::sync::OnceLock::new();
+    static CPU_S: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    thread_local! {
+        /// one bit per probe (index into PROBES) of the run under way
+        static HITS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+        static CPU0: Cell<f64> = const { Cell::new(0.0) };
+    }
+
+    fn numbers(var: &str) -> Option<Vec<i64>> {
+        let p = std::env::var(var).ok().filter(|p| !p.is_empty())?;
+        let bad = |why: String| -> ! {
+            eprintln!("{}={}: {}", var, p, why);
+            std::process::exit(2)
+        };
+        let t = std::fs::read_to_string(&p).unwrap_or_else(|e| bad(e.to_string()));
+        Some(t.split_whitespace().map(|x| x.parse().unwrap_or_else(|_| bad(format!("`{}` is not a number", x)))).collect())
+    }
+
+    pub fn init() {
+        if let Some(v) = numbers("TFWR_PROBES") {
+            let mut v: Vec<u32> = v.into_iter().map(|x| x as u32).collect();
+            v.sort_unstable();
+            v.dedup();
+            if v.len() > 60000 {
+                eprintln!("TFWR_PROBES: more than 60000 lines");
+                std::process::exit(2);
+            }
+            PROBES_ON.store(!v.is_empty(), Ordering::Relaxed);
+            let _ = PROBES.set(v);
+        }
+        if let Some(v) = numbers("TFWR_CHECK_SEEDS") {
+            let _ = SEEDS.set(v.into_iter().map(|x| x as i32).collect());
+        }
+        if let Some(p) = std::env::var_os("TFWR_CHECK_OUT").filter(|p| !p.is_empty()) {
+            match std::fs::File::options().create(true).append(true).open(&p) {
+                Ok(f) => *OUT.lock().unwrap() = Some(f),
+                Err(e) => {
+                    eprintln!("TFWR_CHECK_OUT={}: {}", p.to_string_lossy(), e);
+                    std::process::exit(2);
+                }
+            }
+            OUT_ON.store(true, Ordering::Relaxed);
+        }
+        let _ = CPU_S.set(std::env::var("TFWR_CHECK_CPU_S").ok().and_then(|x| x.parse().ok()).unwrap_or(60.0));
+    }
+    #[inline(always)]
+    pub fn probes_on() -> bool {
+        PROBES_ON.load(Ordering::Relaxed)
+    }
+    #[inline(always)]
+    pub fn on() -> bool {
+        OUT_ON.load(Ordering::Relaxed)
+    }
+    pub fn seed_of(first_seed: i32, job: usize) -> i32 {
+        match SEEDS.get() {
+            Some(v) if on() => v[job],
+            _ => first_seed.wrapping_add(job as i32),
+        }
+    }
+    pub fn probe_at(line: u32) -> Option<u16> {
+        PROBES.get()?.binary_search(&line).ok().map(|i| i as u16)
+    }
+    /// the probe set as part of a program's cache name
+    pub fn probes_sig() -> String {
+        let mut h = run_cache::H::new();
+        for l in PROBES.get().unwrap() {
+            h.u64(*l as u64);
+        }
+        let k = h.done();
+        format!("{:016x}{:016x}", k.0, k.1)
+    }
+    #[cold]
+    #[inline(never)]
+    pub fn hit(i: u16) {
+        HITS.with(|h| {
+            if let Some(w) = h.borrow_mut().get_mut(i as usize / 64) {
+                *w |= 1u64 << (i & 63);
+            }
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    fn thread_cpu() -> f64 {
+        #[repr(C)]
+        struct Ts(i64, i64);
+        extern "C" {
+            fn clock_gettime(id: i32, t: *mut Ts) -> i32;
+        }
+        let mut t = Ts(0, 0);
+        unsafe { clock_gettime(3, &mut t) }; // CLOCK_THREAD_CPUTIME_ID
+        t.0 as f64 + t.1 as f64 * 1e-9
+    }
+
+    /// Has this run used up its real-time limit? With TFWR_CHECK_OUT the limit is CPU time of the
+    /// run's own thread, which waiting for a busy machine does not use up.
+    pub fn over_limit(start: &std::time::Instant, limit: f64) -> bool {
+        #[cfg(target_os = "linux")]
+        if on() {
+            return thread_cpu() - CPU0.with(|c| c.get()) > *CPU_S.get().unwrap_or(&limit);
+        }
+        start.elapsed().as_secs_f64() > limit
+    }
+
+    pub fn begin() {
+        #[cfg(target_os = "linux")]
+        CPU0.with(|c| c.set(thread_cpu()));
+        let n = PROBES.get().map_or(0, |v| v.len()).div_ceil(64);
+        HITS.with(|h| {
+            let mut h = h.borrow_mut();
+            h.clear();
+            h.resize(n, 0);
+        });
+    }
+
+    /// Everything a run's report is made of, as one hash. Item counts to 1/1000 (cut at an
+    /// odd place, no count of the game sits there): the last bits of
+    /// power depend on how many ops were charged at once, which memo hits (so the runs before
+    /// this one on the thread) decide.
+    fn result_hash(r: &RunResult) -> u64 {
+        let r3 = |x: &Items| x.map(|v| (v * 1000.0 + 0.2371).floor());
+        let mut w = run_cache::W(Vec::new());
+        w.f64(r.elapsed);
+        w.items(&r3(&r.start_items));
+        w.items(&r3(&r.end_items));
+        for (t, it) in &r.collected {
+            w.u64(*t as u64);
+            w.items(&r3(it));
+        }
+        w.u8(r.finished as u8);
+        w.str(r.error.as_deref().unwrap_or(""));
+        for (s, n) in &r.warnings {
+            w.str(s);
+            w.u64(*n);
+        }
+        for s in &r.output {
+            w.str(s);
+        }
+        w.items(&r3(&r.stat_best));
+        w.u64(((r.world.0 as u32 as u64) << 32) | r.world.1 as u32 as u64);
+        w.u64(r.max_drones as u64);
+        w.f64(r.ticks_per_second);
+        w.u8(r.lb_success as u8);
+        w.f64(r.goal_at.unwrap_or(-1.0));
+        run_cache::w_unlock_log(&mut w, &r.unlock_log);
+        run_cache::hash_bytes(&w.0).0
+    }
+
+    pub fn note(cfg: &Config, seed: i32, r: &R<RunResult>) {
+        let (status, time, hash, why) = match r {
+            Ok(r) if r.lb_success => ("ok", r.elapsed, result_hash(r), String::new()),
+            Ok(r) => match &r.error {
+                Some(e) => (if e.contains("is taking too long") { "slow" } else { "error" }, r.elapsed, result_hash(r), e.clone()),
+                None => ("short", r.elapsed, result_hash(r), "the script ended without meeting the goal".to_string()),
+            },
+            Err(e) => ("error", 0.0, 0, e.clone()),
+        };
+        let mut l = format!("{}\t{}\t{}\t{:?}\t{:016x}\t", run_cache::variant_name(&cfg.script), seed, status, time, hash);
+        HITS.with(|h| {
+            let ps = PROBES.get().map_or(&[][..], |v| &v[..]);
+            let mut first = true;
+            for (wi, w) in h.borrow().iter().enumerate() {
+                let mut w = *w;
+                while w != 0 {
+                    let i = wi * 64 + w.trailing_zeros() as usize;
+                    w &= w - 1;
+                    if !first {
+                        l.push(',');
+                    }
+                    first = false;
+                    l.push_str(&ps[i].to_string());
+                }
+            }
+        });
+        l.push('\t');
+        l.push_str(&why.replace(['\n', '\t', '\r'], " | "));
+        l.push('\n');
+        if let Some(f) = OUT.lock().unwrap().as_mut() {
+            let _ = std::io::Write::write_all(f, l.as_bytes());
+        }
+    }
+
+    /// The runs of a command with TFWR_CHECK_OUT: every seed of every script, failed or not.
+    pub fn run_all(cfgs: &[Config], first_seed: i32, runs: usize, workers: usize) -> bool {
+        let n = SEEDS.get().map_or(runs, |v| v.len());
+        let mut failed = 0usize;
+        for cfg in cfgs {
+            let mut bad = 0usize;
+            if n > 0 {
+                run_stream(cfg, first_seed, workers, Some(n), None, |_, r| {
+                    if !matches!(&r, Ok(r) if r.lb_success) {
+                        bad += 1;
+                    }
+                    true
+                });
+            }
+            println!("{}: {} runs, {} failed", cfg.script.display(), n, bad);
+            failed += bad;
+        }
+        failed == 0
+    }
+}
+
 fn run_once(cfg: &Config, seed: i32) -> R<RunResult> {
+    if check::on() {
+        check::begin();
+        let r = run_once_inner(cfg, seed);
+        check::note(cfg, seed, &r);
+        return r;
+    }
     let key = run_cache::key(cfg, seed);
     if let Some(k) = key {
         if let Some(r) = run_cache::load(cfg, k) {
@@ -47362,6 +47586,14 @@ mod fast_exec {
             let npos = node.word_start();
             self.note_node(npos);
             let mark = self.temp_top;
+            // (last_line: note_node has just set it to this statement's line)
+            if check::probes_on() && self.fid != 0 && !matches!(node.kind(), NK::Seq) {
+                if let Some(i) = check::probe_at(self.last_line) {
+                    let t = self.alloc_temp();
+                    self.emit(FInst::CallBuiltin(t, B_TAP, i, 0, 0));
+                    self.temp_top = mark;
+                }
+            }
             match node.kind() {
                 NK::Seq => {
                     for i in 0..node.num_slots() {
@@ -49276,7 +49508,11 @@ mod fast_exec {
     /// the resulting `Arc<FProgram>` with zero redundant I/O or hashing.
     /// The name and hash a script's compiled program is kept under on disk: with COMPUTE_FN set the
     /// program has switch points (FnCompiler::cfn_switch), so it is another one.
+    /// The same for the probes of TFWR_PROBES.
     fn cfn_prog_key(name: &str, h: run_cache::Key) -> (String, run_cache::Key) {
+        if check::probes_on() {
+            return (format!("{}#probes", name), run_cache::hash_bytes(format!("{:016x}{:016x}|probes|{}", h.0, h.1, check::probes_sig()).as_bytes()));
+        }
         if !cfn_on() {
             return (name.to_string(), h);
         }
@@ -50470,8 +50706,8 @@ mod fast_exec {
                         FInst::CallBuiltin(d, bidx, s, ac, _) => {
                             if ac >= 2 && (s as usize) < nl { ok = false; break; }
                             // (COMPUTE_FN switches look at the frame they are in)
-                            if bidx == B_TAP { ok = false; break; }
-                            if !is_pure_value_builtin(bidx) && bidx != B_GET_TICK_COUNT {
+                            if bidx == B_TAP && !check::probes_on() { ok = false; break; }
+                            if !is_pure_value_builtin(bidx) && bidx != B_GET_TICK_COUNT && bidx != B_TAP {
                                 has_se = true;
                             }
                             let nh = matches!(
@@ -51101,8 +51337,8 @@ mod fast_exec {
                         has_loop[fi] = true;
                     }
                     FInst::CallBuiltin(_, bidx, _, _, _) => {
-                        if is_pure_value_builtin(bidx) {
-                            // pure
+                        if is_pure_value_builtin(bidx) || bidx == B_TAP && check::probes_on() {
+                            // pure (a probe that runs aborts the recording, see run_drone_vm_inner)
                         } else if is_det_world_builtin(bidx) {
                             has_det_world[fi] = true;
                         } else if is_orch_builtin(bidx) {
@@ -74540,6 +74776,10 @@ mod fast_exec {
                 let mut resumes = c.resumes;
                 let target = c.target;
 
+                if bidx == B_TAP && check::probes_on() {
+                    check::hit(arg_start);
+                    return 0;
+                }
                 if bidx == B_QUICK_PRINT {
                     if drone.pass_rec {
                         drone.cell_cur.bad = true;
@@ -115826,6 +116066,14 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                         drone.iters.pop();
                     }
                     FInst::CallBuiltin(dst, bidx, arg_start, argc, gate_tag) => {
+                        if bidx == B_TAP && check::probes_on() {
+                            // a memo entry would hide the probe from later runs: none is made
+                            check::hit(arg_start);
+                            if drone.pure_rec.is_some() {
+                                abort_pure_rec(prog, drone);
+                            }
+                            continue;
+                        }
                         if bidx == B_QUICK_PRINT {
                             if drone.pure_rec.is_some() {
                                 abort_pure_rec(prog, drone);
@@ -128538,7 +128786,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         }
         'outer: while sim.current_time < limit && sim.error.is_none() && !sim.finished && !sim.paused {
             *frame_ctr = frame_ctr.wrapping_add(1);
-            if (*frame_ctr & 255) == 0 && wall_start.elapsed().as_secs_f64() > wall_limit {
+            if (*frame_ctr & 255) == 0 && check::over_limit(&wall_start, wall_limit) {
                 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
                 if fe.m_sched_dirty != 0 { flush_sched_dirty_mask(&mut fe, &prog, !0u64); }
                 if !fe.cell_sleep_hot.is_empty() { fe.flush_all_cell_sleepers(); }
@@ -129088,7 +129336,7 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
                 )?;
             } else {
                 frame_ctr = frame_ctr.wrapping_add(1);
-                if frame_ctr & 255 == 0 && wall_start.elapsed().as_secs_f64() > wall_limit {
+                if frame_ctr & 255 == 0 && check::over_limit(&wall_start, wall_limit) {
                     sim.error = Some(format!(
                         "something in this run is taking too long, make an optimization that keeps this run under {}s for whatever code you are running and push it (stopped after {:.1}s of real time at {:.1}s game time){}",
                         wall_limit,
@@ -129547,7 +129795,7 @@ fn run_stream(cfg: &Config, first_seed: i32, workers: usize, limit: Option<usize
                     slot.store((job as u64) << PROGRESS_TIME_BITS, Ordering::Relaxed);
                     RUN_JOB.with(|j| j.set((job, slot as *const _)));
                 }
-                let r = run_once(&sh.cfg, first_seed.wrapping_add(job as i32));
+                let r = run_once(&sh.cfg, check::seed_of(first_seed, job));
                 if tracked {
                     RUN_JOB.with(|j| j.set((usize::MAX, std::ptr::null())));
                     slot.store(PROGRESS_IDLE, Ordering::Relaxed);
@@ -131494,6 +131742,11 @@ fn main() {
     let _pure_stats_guard = PureStatsGuard;
     sampler::start();
     cfn_init();
+    check::init();
+    if check::probes_on() && cfn_on() {
+        eprintln!("TFWR_PROBES does not work together with COMPUTE_FN");
+        std::process::exit(2);
+    }
     cln_init();
     ac_init();
     if let Ok(p) = std::env::var("COVERAGE") {
@@ -131851,7 +132104,11 @@ fn main() {
             fail("leaderboard runs and ordinary runs cannot be mixed in one command");
         }
         let fixed_runs = if seeds_given { Some(seeds) } else { None };
-        let ok = run_leaderboards(&cfgs, first_seed, fixed_runs, jobs.unwrap_or(cores).max(1), brief, stop_early.as_ref());
+        let ok = if check::on() {
+            check::run_all(&cfgs, first_seed, seeds as usize, jobs.unwrap_or(cores).max(1))
+        } else {
+            run_leaderboards(&cfgs, first_seed, fixed_runs, jobs.unwrap_or(cores).max(1), brief, stop_early.as_ref())
+        };
         act_waste_print();
         rf_print();
         tr_print();

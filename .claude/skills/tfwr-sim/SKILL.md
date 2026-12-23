@@ -11,14 +11,32 @@ A plain-Rattle port, generated from `tfwr_sim.rs` with byte-identical output (JI
 
 - Run `--help` for CLI flags.
 - Search `env::var` in `tfwr_sim.rs` for diagnostic and oracle environment variables.
-- Check the header docstring of each companion script in this folder (`mutsearch.py`, `cov_report.py`, `cov_time.py`, `cov_count.py`, `cov_set.py`, `unlock_var.py`, `unlock_dist.py`, `unlock_order_dp.py`, `flame_html.py`, `cactus_prof_ceil.py`, `snake_model.py`, `snake_free_ref.py`, `watch_save.py`, `sample_report.py`) for usage.
+- Check the header docstring of each companion script in this folder (`mutsearch.py`, `cov_report.py`, `cov_time.py`, `cov_count.py`, `cov_set.py`, `rarecheck.py`, `rarecheck_test.py`, `unlock_var.py`, `unlock_dist.py`, `unlock_order_dp.py`, `flame_html.py`, `cactus_prof_ceil.py`, `snake_model.py`, `snake_free_ref.py`, `watch_save.py`, `sample_report.py`) for usage.
 
 ## Benchmarking Workflow
 
 1. **Always pass the baseline and all candidates in one command** so seeds are paired and executed in parallel across CPU cores. Do not loop in the shell or spawn subagents to parallelize runs.
 2. **Profile and audit first** (`--profile --audit --whatif`) to find where time actually goes.
 3. **Check ceilings before big rewrites** using `--tweak` or an oracle env var to confirm the phase is not already floored by growth time, water, or downstream stock.
-4. **Screen fast, confirm once with `--sync`:** Screen on 16–32 `--crn` seeds (or with `--stop-early`), then confirm the final candidate once on fresh whole-run seeds with `--sync`. It restarts every random stream at each unlock, maze, treasure move, snake and apple from the seed and the event, so two versions that drifted apart see the same luck again; the distribution of times is the game's (12,288 seeds: mean 1105.80 vs 1105.77 s, sd 16.3 vs 16.1). Paired standard errors on 1024 seeds, plain vs `--sync`: 0.097 vs 0.033 s, 0.100 vs 0.020, 0.124 vs 0.040, 0.117 vs 0.043, 0.119 vs 0.070, 0.319 vs 0.126; a change to the snake's own path decisions gained nothing (0.090 vs 0.120). CPU time to the same error bar over 49 real one-line variants of 2026-12-23: median 6.8x lower, at least 10x for 12 of them, under 2x for 8 (snake path limits), 3.7x over the whole sweep; start with a sixth of the seeds and read the ±. For `COMPUTE_FN` and `GIVE_AT` what-ifs the gain is larger still: compare per-seed times (`LB_ALL_RUNS=1`) of a `--sync` run with and without the switch on the same seeds (22–55x smaller variance). It costs ~7% more CPU per run and switches the fork cache off. Rare failures (1 run in 8000) still need that many runs.
+4. **Screen fast, confirm once with `--sync`:** Screen on 16–32 `--crn` seeds (or with `--stop-early`), then confirm the final candidate once on fresh whole-run seeds with `--sync`. It restarts every random stream at each unlock, maze, treasure move, snake and apple from the seed and the event, so two versions that drifted apart see the same luck again; the distribution of times is the game's (12,288 seeds: mean 1105.80 vs 1105.77 s, sd 16.3 vs 16.1). Paired standard errors on 1024 seeds, plain vs `--sync`: 0.097 vs 0.033 s, 0.100 vs 0.020, 0.124 vs 0.040, 0.117 vs 0.043, 0.119 vs 0.070, 0.319 vs 0.126; a change to the snake's own path decisions gained nothing (0.090 vs 0.120). CPU time to the same error bar over 49 real one-line variants of 2026-12-23: median 6.8x lower, at least 10x for 12 of them, under 2x for 8 (snake path limits), 3.7x over the whole sweep; start with a sixth of the seeds and read the ±. For `COMPUTE_FN` and `GIVE_AT` what-ifs the gain is larger still: compare per-seed times (`LB_ALL_RUNS=1`) of a `--sync` run with and without the switch on the same seeds (22–55x smaller variance). It costs ~7% more CPU per run and switches the fork cache off. Rare failures (1 run in 8000) are a job for `rarecheck.py` (next section).
+
+## Rare Crashes and Hangs (`rarecheck.py`)
+
+`python3 .claude/skills/tfwr-sim/rarecheck.py OLD.py NEW.py` answers "would NEW fail on any of these 32,768 whole runs?" without simulating them all. It keeps a pool per version (`~/.cache/tfwr_rarecheck`): each seed's result, and which of the ~1,200 rarely run statement blocks the run entered (`TFWR_PROBES`, no ticks, no measurable time).
+
+| Edit | What runs | Answer |
+|---|---|---|
+| local: every changed statement sits in blocks many runs never enter | only the seeds whose OLD run got there | exact, including the mean time difference |
+| broad: most runs reach the change, or it touches module level, a signature or a variable's scope | ~10% of the seeds (`--sample`), those with rare blocks in their record first | an estimate; the `worth` line says how many seeds a full check would need to be as good (72% of the pool after two edits to the late game, 30% after one all over the script) |
+| no pool of OLD yet, or `--full` | every seed, NEW only | exact |
+
+- **A condition added to a line that every run reaches is a broad edit**, however rarely it is true: the test costs ticks. `--why` shows which kind an edit is and stops.
+- **Keep main's pool warm:** `rarecheck.py --record run_reset.py` fills what is missing. A local or full check leaves NEW's pool complete. After a sampled check most records are guesses from the older version; they get worse with every broad edit (the `worth` line shows it), so record again when it drops.
+- **The seeds stay the same from check to check.** After fixing a seed that failed here, check another block too (`--seed`).
+- Runs use `--sync` streams. A failing seed from a plain run needs `--plain`, where a broad edit needs `--full` (the records predict nothing once the streams have shifted).
+- A run may take 60 s of its own CPU time (`TFWR_CHECK_CPU_S`), so a loaded machine is not reported as a hang; a failed or crashed run does not stop the others.
+- `rarecheck_test.py SCRIPT.py` checks the shortcut for local edits on random mutants against full runs. Run it after changing the probes or the region logic.
+- Do not run tens of thousands of seeds in one simulator process: its memory grows by ~0.6 MB per run (`rarecheck.py` starts a new one every 1,024 seeds).
 
 ## Shared Build Cache & PGO (`cargo_shim.sh`)
 
