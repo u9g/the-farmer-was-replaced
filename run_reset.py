@@ -5658,7 +5658,8 @@ def sun_plant2(i, d, wet, b):
 							tv = t0 + (15 - v) * fd
 							while get_time() < tv:
 								continue
-							harvest()
+							if get_entity_type() == ENTITY_SUNFLOWER:
+								harvest()
 					t_mz = t0 + 6 * fd + act_p * 4.0
 					if b == 0:
 						t_mz = t_bar + act_p * 3
