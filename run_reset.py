@@ -11264,7 +11264,7 @@ def b3_pk_f3(r, rm1, gt, w0_r, wf_sh, rl, need_go, x0, y0):
 	t3 = gt + 0.028
 	while get_time() < t3:
 		continue
-	if r >= 20 and num_items(ITEM_CACTUS) < 2456100:
+	if r >= 20 and wf_sh != 2 and num_items(ITEM_CACTUS) < 2456100:
 		use_item(ITEM_WEIRD_SUBSTANCE)
 		c_pre = num_items(ITEM_CACTUS)
 		use_item(ITEM_WEIRD_SUBSTANCE)
@@ -13713,11 +13713,13 @@ def b3_job16(i, d, a):
 					continue
 				if r == 0:
 					R = min(R, 1 + num_items(ITEM_PUMPKIN) // 1560)
+					if num_items(ITEM_PUMPKIN) < R * 1560:
+						wf_sh = 2
 					rm1 = R - 1
 				harvest()
 				w0 = num_items(ITEM_WEIRD_SUBSTANCE)
 			else:
-				_sh_pk = r == 0 and num_items(ITEM_PUMPKIN) < R * 1560
+				_sh_pk = r == 0 and num_items(ITEM_PUMPKIN) < (R + 1) * 1560
 				if w_fast and not _sh_pk:
 					rl_f = 5
 					if rl == 1 or rl == 3:
@@ -13742,6 +13744,8 @@ def b3_job16(i, d, a):
 					while num_items(ITEM_CACTUS) == c_pre:
 						pk_s = num_items(ITEM_PUMPKIN)
 					R = min(R, 1 + pk_s // 1560)
+					if pk_s < R * 1560:
+						wf_sh = 2
 					rm1 = R - 1
 					if need_go:
 						go_n(x0, y0, n)
@@ -13782,7 +13786,7 @@ def b3_job16(i, d, a):
 					gt3 = gt + 0.028
 					while get_time() < gt3:
 						continue
-					if r >= 20 and num_items(ITEM_CACTUS) < 2456100:
+					if r >= 20 and wf_sh != 2 and num_items(ITEM_CACTUS) < 2456100:
 						w_lim = w0 - 30
 						while num_items(ITEM_WEIRD_SUBSTANCE) > w_lim:
 							continue
