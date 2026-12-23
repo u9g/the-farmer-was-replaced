@@ -8896,6 +8896,7 @@ fn purge_evicted() {
     }
     let recs: Vec<std::sync::Arc<Evicted>> = EVICTED.lock().unwrap_or_else(|e| e.into_inner())[seen..n].to_vec();
     EVICTED_SEEN.with(|s| s.set(n));
+    let _grave = fast_exec::MemoGrave::open();
     for r in recs {
         let code = SOURCES.with(|s| s.borrow_mut().remove(&r.path)).flatten();
         let key = code.as_ref().map(|c| Rc::as_ptr(c) as usize);
@@ -56046,7 +56047,44 @@ mod fast_exec {
                     }
                     off += 1 + len;
                 }
+                MEMO_GRAVE.with(|g| {
+                    let mut g = g.borrow_mut();
+                    if g.0 > 0 {
+                        if let Some(sl) = self.slabs.take() {
+                            g.1.push(sl);
+                        }
+                    }
+                });
             }
+        }
+    }
+    thread_local! {
+        /// (open graves, the memory held by them), see MemoGrave
+        static MEMO_GRAVE: RefCell<(u32, Vec<PureEntrySlabs>, Vec<TlsImmTuples>)> = const { RefCell::new((0, Vec::new(), Vec::new())) };
+    }
+    /// Memo entries are let go of only when their script is evicted, and then in hash order. A
+    /// list a run was handed from one entry, and stored into, can hold a tuple that lives in the
+    /// slab of another: while a grave is open, dropped entries give back their references but
+    /// their memory stays until it closes, so no entry counts down a tuple in freed memory (that
+    /// corrupted the allocator's free lists: comparisons crashed at the second script).
+    pub struct MemoGrave;
+    impl MemoGrave {
+        pub fn open() -> MemoGrave {
+            MEMO_GRAVE.with(|g| g.borrow_mut().0 += 1);
+            MemoGrave
+        }
+    }
+    impl Drop for MemoGrave {
+        fn drop(&mut self) {
+            let gone = MEMO_GRAVE.with(|g| {
+                let mut g = g.borrow_mut();
+                g.0 -= 1;
+                if g.0 > 0 {
+                    return None;
+                }
+                Some((std::mem::take(&mut g.1), std::mem::take(&mut g.2)))
+            });
+            drop(gone);
         }
     }
     impl PureEntry {
@@ -56505,6 +56543,7 @@ mod fast_exec {
                 sweep_cycles_now();
             }
         }
+        let _grave = MemoGrave::open();
         PURE_PTR_HASH.with(|m| m.borrow_mut().clear());
         let removed = PURE_CACHES.with(|m| m.borrow_mut().remove(&prog_ptr));
         if let Some(c) = removed {
@@ -56524,7 +56563,9 @@ mod fast_exec {
             }
             drop(c);
         }
-        TLS_IMM_TUPS.with(|m| m.borrow_mut().remove(&prog_ptr));
+        if let Some(t) = TLS_IMM_TUPS.with(|m| m.borrow_mut().remove(&prog_ptr)) {
+            MEMO_GRAVE.with(|g| g.borrow_mut().2.push(t));
+        }
         PURE_LOOP_CACHE.with(|c| {
             let mut lc = c.borrow_mut();
             if lc.prog_key == prog_ptr {
