@@ -13300,9 +13300,14 @@ impl Vm {
 // ---------------------------------------------------------------------------------------------
 // COMPUTE_FN=name:factor[:any][,name2:factor2[:any]...]: per-function compute what-if. Not in the
 // game. While the drone's innermost frame (or, with :any, any frame on its call stack) is the
-// function `name`, interpreter ops and 1-tick reads cost `factor` times their ticks (whole ticks,
-// the fraction carried); actions keep their 200 ticks. The first matching entry wins. Unset: no
-// change at all (cfn_scale stays 1). COMPUTE_FN_MODULE=mod limits it to functions defined in mod.py
+// function `name`, interpreter ops and num_items / num_unlocked / max_drones / num_drones /
+// get_companion / get_pos_z cost `factor` times their ticks (whole ticks, the fraction carried; the
+// factor is taken as a whole number of 2^-20ths); actions keep their 200 ticks, and so do the other
+// reads (can_harvest, get_entity_type, get_ground_type, get_pos_x/y, get_world_size, measure,
+// can_move, get_water) their 1: apply_side_effect's first branch does not scale them. The first
+// matching entry wins. Unset: no change at all (cfn_scale stays 1). Both executors do it (fast one:
+// CfnSched); a factor under 0.02 or over 1000, more than 32 entries, or a script that names
+// get_tick_count runs on the reference. COMPUTE_FN_MODULE=mod limits it to functions defined in mod.py
 // (a renamed copy of the script given next to the original, e.g. with --fork-at, scales only the
 // copy, so the run prints the paired ceiling of that window directly).
 // ---------------------------------------------------------------------------------------------
@@ -13357,6 +13362,8 @@ fn give_parse(script: &str) -> Vec<(String, i32, Vec<(usize, f64)>)> {
     v
 }
 
+/// a COMPUTE_FN factor of 1 in the fixed point the factors are rounded to
+const CFN_ONE: i64 = 1 << 20;
 static CFN: std::sync::OnceLock<Vec<(String, f64, bool)>> = std::sync::OnceLock::new();
 static CFN_MOD: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
 static CFN_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -13373,6 +13380,9 @@ fn cfn_init() {
                 eprintln!("COMPUTE_FN: {} is not a number", f[1]);
                 std::process::exit(2)
             });
+            // whole 2^-20ths: every charge and carry is then an exact number, and the fast executor's
+            // integer arithmetic (CfnSched) gives the same ticks as cfn_scaled's
+            let x = (x * CFN_ONE as f64).round() / CFN_ONE as f64;
             v.push((f[0].to_string(), x, f.len() == 3));
         }
     }
@@ -13400,14 +13410,28 @@ fn cfn_name(c: &Code) -> Option<Rc<str>> {
         None => None,
     }
 }
+/// TFWR_NOSKIP=1 (with COMPUTE_FN): the reference, which this forces, runs every pass of every wait,
+/// to check the shortcuts of both executors against
+fn cfn_noskip() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("TFWR_NOSKIP").map_or(false, |v| !v.is_empty() && v != "0"))
+}
+/// COMPUTE_FN, COMPUTE_FN_MODULE and COMPUTE_FN_MAIN as set (part of the compiled program's keys)
+fn cfn_env() -> String {
+    let g = |k: &str| std::env::var(k).map_or("-".to_string(), |v| format!("={}", v));
+    format!("{}|{}|{}", g("COMPUTE_FN"), g("COMPUTE_FN_MODULE"), g("COMPUTE_FN_MAIN"))
+}
+fn cfn_main_only() -> bool {
+    static CFN_MAIN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CFN_MAIN.get_or_init(|| std::env::var("COMPUTE_FN_MAIN").is_ok())
+}
 /// the factor for the drone's current call stack
 fn cfn_update(st: &StRef, vm: &Vm) {
     let mut scale = 1.0;
     let ents = CFN.get().unwrap();
     let inner = vm.frames.last().and_then(|f| cfn_name(&f.code));
     // COMPUTE_FN_MAIN=1: only the main drone (a run_plan frame on its stack)
-    static CFN_MAIN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *CFN_MAIN.get_or_init(|| std::env::var("COMPUTE_FN_MAIN").is_ok())
+    if cfn_main_only()
         && !vm.frames.iter().any(|f| cfn_name(&f.code).is_some_and(|n| &*n == "run_plan"))
     {
         stm(st).cfn_scale = 1.0;
@@ -17833,6 +17857,11 @@ struct Sim {
     /// skip_busy_waits' list of drones it moves on (index, ops per pass, own target or NaN),
     /// kept between calls
     waiting_scratch: Vec<(usize, f64, f64, f64)>,
+    /// COMPUTE_FN only: the op count the last apply round was at, and how many were at it before
+    cfn_tick: f64,
+    cfn_round: u32,
+    /// COMPUTE_FN only: per drone, where its last sleep began and the round its read there is in
+    cfn_start: Vec<(f64, u32)>,
     /// drones in `while num_items(i) <op> x: pass` that skip_busy_waits sent to the end of this
     /// Execute call because the count they read has not changed: (index, item id, ops per pass).
     /// The apply loop wakes one as soon as an applied side effect changes its item. Each has
@@ -18315,6 +18344,9 @@ impl Sim {
             unlock_fast: [0; 32],
             used_power: 0.0,
             power_mode: 0,
+            cfn_tick: f64::NAN,
+            cfn_round: 0,
+            cfn_start: Vec::new(),
             waiting_scratch: Vec::new(),
             sleepers: Vec::new(),
             cell_sleepers: Vec::new(),
@@ -29293,6 +29325,7 @@ impl Sim {
     /// the change (a read at g sees it if it comes later in the loop, i.e. a higher index). A
     /// sleeper put back at g after `at` is due in this same loop: its bit joins `due`.
     fn wake_sleepers(&mut self, g: f64, at: usize, due: &mut u64) {
+        let (cfn, round) = (cfn_on() && self.cfn_scaled_now(), self.cfn_round);
         let mut k = 0;
         while k < self.sleepers.len() {
             let (si, id, p) = self.sleepers[k];
@@ -29325,7 +29358,7 @@ impl Sim {
             }
             // the reads are at last_at + j * p
             let mut r = last_at + p * ((g - last_at) / p).ceil();
-            if r == g && si < at {
+            if r == g && if cfn { (self.cfn_ord0(si, r), si) < (round, at) } else { si < at } {
                 r += p;
             }
             if r < *b.op() {
@@ -29392,11 +29425,27 @@ impl Sim {
             let base = prev.reads[0].op;
             let p = anchor - base;
             let lead = prev.reads[n - 1].op - base;
-            let sees = |q: f64| q > g || (q == g && si > at);
+            // (a read at g comes in the apply round its place among the drone's reads at g gives; only
+            // a COMPUTE_FN run, where drones act many times at one op count, looks at that)
+            let (cfn, round) = (cfn_on() && self.cfn_scaled_now(), self.cfn_round);
+            let sees = |q: f64, i: usize| {
+                q > g
+                    || (q == g
+                        && if cfn {
+                            let mut k = 0;
+                            while k < i && prev.reads[i - 1 - k].op == prev.reads[i].op {
+                                k += 1;
+                            }
+                            let k = k as u32 + if k == i { self.cfn_ord0(si, q) } else { 0 };
+                            (k, si) > (round, at)
+                        } else {
+                            si > at
+                        })
+            };
             let mut j = ((g - c0 - lead) / p).floor().max(0.0);
             let (aj, i) = loop {
                 let aj = c0 + j * p;
-                if let Some(i) = (0..n).find(|&i| sees(aj + (prev.reads[i].op - base))) {
+                if let Some(i) = (0..n).find(|&i| sees(aj + (prev.reads[i].op - base), i)) {
                     break (aj, i);
                 }
                 j += 1.0;
@@ -29473,6 +29522,27 @@ impl Sim {
         }
     }
 
+    /// COMPUTE_FN: some drone runs at a factor other than 1 now. Only then do the wakes look at apply
+    /// rounds; else they decide as in a run without COMPUTE_FN.
+    fn cfn_scaled_now(&self) -> bool {
+        self.execution.as_ref().is_some_and(|ex| ex.states.iter().flatten().any(|s| s.borrow().cfn_scale != 1.0))
+    }
+    /// COMPUTE_FN: the apply round a drone's pending read at op count q comes in: the round after
+    /// the last one when it was put there at the op count of that one (cfn_start), else the first
+    fn cfn_ord0(&self, si: usize, q: f64) -> u32 {
+        match self.cfn_start.get(si) {
+            Some(&(t, r)) if t == q => r,
+            _ => 0,
+        }
+    }
+    /// COMPUTE_FN: drone si, whose pending read is at op count c, goes to sleep now
+    fn cfn_note_start(&mut self, si: usize, c: f64) {
+        if self.cfn_start.len() <= si {
+            self.cfn_start.resize(si + 1, (f64::NAN, 0));
+        }
+        self.cfn_start[si] = (c, if c == self.cfn_tick { self.cfn_round + 1 } else { 0 });
+    }
+
     /// empties Sim::sleepers (the start of an Execute call, or more than 64 drones)
     fn clear_sleepers(&mut self) {
         for (_, st, _, _) in self.cell_sleepers.iter() {
@@ -29510,7 +29580,7 @@ impl Sim {
     /// Returns min_op_count(num) when it can tell it at no cost: no drone is in a wait it could
     /// skip, so the least op count of the others is that of every running drone.
     fn skip_busy_waits(&mut self, num: f64, base: f64) -> Option<f64> {
-        if self.paused {
+        if self.paused || cfn_on() && cfn_noskip() {
             return None;
         }
         let mut limit = num - 1.0;
@@ -29572,6 +29642,12 @@ impl Sim {
                 continue;
             }
             let b = ex.states[si].as_ref().unwrap().borrow();
+            if b.cfn_scale != 1.0 {
+                // COMPUTE_FN: a pass of a scaled drone has no fixed op count; every one is run
+                limit = limit.min(*b.op());
+                write_flags(b.flagp, b.fbitp, si, f | F_LONLY);
+                continue;
+            }
             // `while num_items(i) < x: pass` that last read the count it would read now: every
             // pass until another drone's next side effect reads the same count and stays in the
             // loop. (The count changes only through side effects and timers, and timers run
@@ -29753,6 +29829,13 @@ impl Sim {
             ex.states[si].as_ref().unwrap().borrow_mut().wait_cache = (key.0, key.1, key.2, c + p * j, p);
             waiting.push((si, p, c + p * j, 0.0));
         }
+        if cfn_on() {
+            for (si, ..) in waiting.iter() {
+                let c = self.execution.as_ref().unwrap().ops[*si];
+                self.cfn_note_start(*si, c);
+            }
+        }
+        let ex = self.execution.as_ref().unwrap();
         for (si, p, own, lead) in waiting.iter() {
             let target = if own.is_nan() {
                 limit - lead
@@ -29844,6 +29927,14 @@ impl Sim {
                         }
                     }
                     num2 += consume_all(&ex.ops[..n], &mut ex.lasts[..n]);
+                }
+                if cfn_on() {
+                    if g == self.cfn_tick {
+                        self.cfn_round += 1;
+                    } else {
+                        self.cfn_tick = g;
+                        self.cfn_round = 0;
+                    }
                 }
                 let mut due_mask = 0u64;
                 let masked = {
@@ -36000,6 +36091,7 @@ mod run_cache {
         "STRETCH_POLL",
         "SUN_GROW",
         "TFWR_MAX_RUN_S",
+        "TFWR_NOSKIP",
         "TFWR_PERF_MAP",
         "TICK_TSV",
         "TRANSIT",
@@ -36019,7 +36111,8 @@ mod run_cache {
     /// finished runs.
     const REPORT_ONLY_VARS: &[&str] = &["LB_ALL_RUNS", "PHASE_DIFF", "STOCK_PRICE", "UNLOCK_TSV"];
     /// Variables that change the run itself and are part of the run-cache key.
-    const KEYED_VARS: &[&str] = &["GIVE_AT", "GIVE_MODULE", "TFWR_MAX_RUN_S"];
+    const KEYED_VARS: &[&str] =
+        &["COMPUTE_FN", "COMPUTE_FN_MAIN", "COMPUTE_FN_MODULE", "GIVE_AT", "GIVE_MODULE", "TFWR_MAX_RUN_S"];
 
     struct Global {
         on: bool,
@@ -37771,6 +37864,12 @@ mod fast_exec {
         }
     }
 
+    /// Factors so small that a drone can reach 1000 resumes at one op count (where the reference's
+    /// Execute pass ends for it) stay on the reference path.
+    fn cfn_fast_ok() -> bool {
+        CFN.get().is_some_and(|v| v.len() <= 32 && v.iter().all(|e| e.1 >= 0.02 && e.1 <= 1000.0))
+    }
+
     pub fn can_use(cfg: &Config, sim: &Sim) -> bool {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let enabled = *ON.get_or_init(|| {
@@ -37786,7 +37885,7 @@ mod fast_exec {
             && !cov_on()
             && !tick_on()
             && !crit_tick_on()
-            && !cfn_on()
+            && !(cfn_on() && !cfn_fast_ok())
             && !cln_on()
             && !ac_on()
             && !act_waste_on()
@@ -44793,6 +44892,8 @@ mod fast_exec {
         pub pure_disk_pending: std::sync::atomic::AtomicBool,
         pub pure_l2: std::sync::RwLock<PureL2Cache>,
         pub content_key: std::sync::OnceLock<(Box<str>, run_cache::Key)>,
+        /// COMPUTE_FN: per function, the entries that name it (bit 63: it is run_plan)
+        pub cfn_fns: std::sync::OnceLock<Box<[u64]>>,
         /// Which numbering of functions and globals this program has, when it is not the plain one
         /// (`Numbering::Stable`): (0, 0) for the plain one. One text of a script can be compiled
         /// with different numberings (it follows the version compiled before), and files that hold
@@ -45906,6 +46007,7 @@ mod fast_exec {
         builtin_by_key: FxMap<usize, u8>,
         tap_key: usize,
         qp_key: usize,
+        tc_key: usize,
         global_names: Vec<Rc<str>>,
         global_map: FxMap<usize, u32>,
         mutated_globals: HashSet<usize, std::hash::BuildHasherDefault<Fx>>,
@@ -45916,12 +46018,14 @@ mod fast_exec {
         node_count: usize,
         unsupported: bool,
         uses_quick_print: bool,
+        uses_tick_count: bool,
     }
 
     impl<'tree, N: AstNode> ProgBuilder<'tree, N> {
         fn new(root: &'tree N, file: &'tree FileInfo) -> ProgBuilder<'tree, N> {
             let tap_key = name_key(&intern("tap"));
             let qp_key = name_key(&intern("quick_print"));
+            let tc_key = name_key(&intern("get_tick_count"));
             let mut pb = ProgBuilder {
                 file,
                 metas: Vec::with_capacity(64),
@@ -45930,6 +46034,7 @@ mod fast_exec {
                 builtin_by_key: FxMap::with_capacity_and_hasher(FUNCTION_LIST.len() * 2, Default::default()),
                 tap_key,
                 qp_key,
+                tc_key,
                 global_names: Vec::with_capacity(256),
                 global_map: FxMap::with_capacity_and_hasher(512, Default::default()),
                 mutated_globals: HashSet::with_capacity_and_hasher(128, Default::default()),
@@ -45940,6 +46045,7 @@ mod fast_exec {
                 node_count: 0,
                 unsupported: false,
                 uses_quick_print: false,
+                uses_tick_count: false,
             };
             pb.const_str_map.insert("__main__".to_string(), 0);
             pb.intern_global(&intern("__name__"));
@@ -46099,6 +46205,9 @@ mod fast_exec {
                     if k == self.qp_key {
                         self.uses_quick_print = true;
                     }
+                    if k == self.tc_key {
+                        self.uses_tick_count = true;
+                    }
                     self.note_ref(cur_fid, v, false);
                 }
                 NK::Def(name, _) => {
@@ -46253,12 +46362,30 @@ mod fast_exec {
         last_line: u32,
         /// note_node's last line lookup: (its line's [start, end) positions, line)
         line_hint: (usize, usize, u32),
+        /// COMPUTE_FN: 0 = names no entry, 1 = only `:any` ones, 2 = one without `:any`
+        cfn: u8,
     }
 
     impl<'a, 'tree, N: AstNode> FnCompiler<'a, 'tree, N> {
         fn new(pb: &'a mut ProgBuilder<'tree, N>, fid: u32) -> FnCompiler<'a, 'tree, N> {
             let num_locals = pb.metas[fid as usize].local_names.len() as u16;
+            let mut cfn = 0u8;
+            if cfn_on() && fid != 0 {
+                if let NK::Function { name, .. } = pb.metas[fid as usize].node.kind() {
+                    if CFN_MOD.get().unwrap().as_ref().is_none_or(|m| &*pb.file.name == m.as_str()) {
+                        for (n, _, any) in CFN.get().unwrap() {
+                            if &**name == n.as_str() {
+                                cfn = cfn.max(if *any { 1 } else { 2 });
+                            }
+                        }
+                        if cfn == 0 && cfn_main_only() && &**name == "run_plan" {
+                            cfn = 1;
+                        }
+                    }
+                }
+            }
             FnCompiler {
+                cfn,
                 pb,
                 fid,
                 insts: Vec::new(),
@@ -46331,6 +46458,14 @@ mod fast_exec {
                 self.max_regs = self.temp_top;
             }
             r
+        }
+
+        /// COMPUTE_FN: a point where the drone's factor may change (see cfn_switch_now for the kinds)
+        fn cfn_switch(&mut self, kind: u16) {
+            let mark = self.temp_top;
+            let t = self.alloc_temp();
+            self.emit(FInst::CallBuiltin(t, B_TAP, kind, 0, 0));
+            self.temp_top = mark;
         }
 
         #[inline(always)]
@@ -46568,7 +46703,9 @@ mod fast_exec {
         /// Any OTHER read of `v` in the loop gets tagged in `taint_item_var_nodes` -> emits `ItemVarUse(v)`
         /// which downgrades kind 15 -> kind 10 if that branch actually runs on a pure pass (0 cost on steady path!).
         fn try_register_item_mod_loop(&mut self, node: &'tree N, loop_id: u32) {
-            if self.fid == 0 || node.num_slots() < 2 {
+            // (the log of a sleeper's counts, SleeperWatch.imod_log, knows no apply rounds, see CfnSched:
+            // with COMPUTE_FN such a read is an exact one)
+            if self.fid == 0 || cfn_on() || node.num_slots() < 2 {
                 return;
             }
             let is_ni = |n: &N| -> bool {
@@ -47461,9 +47598,11 @@ mod fast_exec {
                     if node.num_slots() > 0 {
                         let r = self.expr_reg(node.slot(0));
                         self.note_node(npos);
+                        if self.cfn != 0 { self.cfn_switch(CFN_SW_EXIT); }
                         self.emit(FInst::Return(r));
                     } else {
                         let r = self.alloc_temp();
+                        if self.cfn != 0 { self.cfn_switch(CFN_SW_EXIT); }
                         self.emit(FInst::LoadConst(r, VAL_NONE));
                         self.note_node(npos);
                         self.emit(FInst::Return(r));
@@ -48047,7 +48186,9 @@ mod fast_exec {
                                 s
                             };
                             self.note_node(npos);
+                            if self.cfn == 2 { self.cfn_switch(CFN_SW_CALL); }
                             self.emit(FInst::CallGlobal(dst, gid, arg_start, argc));
+                            if self.cfn == 2 { self.cfn_switch(CFN_SW_BACK); }
                             self.temp_top = mark;
                             return;
                         }
@@ -48073,7 +48214,9 @@ mod fast_exec {
                         s
                     };
                     self.note_node(npos);
+                    if self.cfn == 2 { self.cfn_switch(CFN_SW_CALL); }
                     self.emit(FInst::CallDyn(dst, r_fn, arg_start, argc, static_local));
+                    if self.cfn == 2 { self.cfn_switch(CFN_SW_BACK); }
                     self.temp_top = mark;
                 }
                 NK::List | NK::Tuple | NK::Dict | NK::Set => {
@@ -49051,6 +49194,7 @@ mod fast_exec {
                 pure_disk_pending: std::sync::atomic::AtomicBool::new(false),
                 pure_l2: std::sync::RwLock::new(PureL2Cache::new()),
                 content_key: std::sync::OnceLock::new(),
+                cfn_fns: std::sync::OnceLock::new(),
                 numbering_sig,
                 fn_hashes: std::sync::OnceLock::new(),
                 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
@@ -49130,6 +49274,15 @@ mod fast_exec {
     /// Fast warm-startup path: singleflight per (path, name) so on multi-worker runs only ONE
     /// thread reads & hashes the script file and loads `.fprog`, while peers wait once and reuse
     /// the resulting `Arc<FProgram>` with zero redundant I/O or hashing.
+    /// The name and hash a script's compiled program is kept under on disk: with COMPUTE_FN set the
+    /// program has switch points (FnCompiler::cfn_switch), so it is another one.
+    fn cfn_prog_key(name: &str, h: run_cache::Key) -> (String, run_cache::Key) {
+        if !cfn_on() {
+            return (name.to_string(), h);
+        }
+        (format!("{}#cfn", name), run_cache::hash_bytes(format!("{:016x}{:016x}|1|{}", h.0, h.1, cfn_env()).as_bytes()))
+    }
+
     pub fn get_or_load_fast_path(path: &std::path::Path, name: &str) -> R<Option<std::sync::Arc<FProgram>>> {
         run_cache::note_dep(path);
         if let Some(hit) = KEPT_FAST_PATHS.with(|m| m.borrow().get(path).cloned()) {
@@ -49149,8 +49302,9 @@ mod fast_exec {
                     Ok(b) => b,
                     Err(e) => return Err(format!("cannot read {}: {}", path.display(), e)),
                 };
-                let code_hash = run_cache::hash_bytes(&raw);
-                let key = (name.to_string(), code_hash.0);
+                let h0 = run_cache::hash_bytes(&raw);
+                let (pname, code_hash) = cfn_prog_key(name, h0);
+                let key = (name.to_string(), h0.0);
                 let cell = {
                     let map = SHARED_PROGS.get_or_init(|| std::sync::Mutex::new(FxMap::default()));
                     let mut g = map.lock().unwrap();
@@ -49160,10 +49314,10 @@ mod fast_exec {
                 };
                 cell.get_or_init(|| {
                     if raw.len() >= 1024 {
-                        if let Some(hit) = prog_cache::load(name, code_hash) {
-                            let ck = hit.set_content_key(name, code_hash);
+                        if let Some(hit) = prog_cache::load(&pname, code_hash) {
+                            let ck = hit.set_content_key(&pname, code_hash);
                             if pure_disk_enabled() {
-                                pure_disk::init_prog_key(name, ck, &hit);
+                                pure_disk::init_prog_key(&pname, ck, &hit);
                             }
                             return Ok(Some(hit));
                         }
@@ -49178,13 +49332,13 @@ mod fast_exec {
                     };
                     match parsed {
                         Ok((pn, file)) => {
-                            let compiled = compile_for_cache(name, code.len(), &pn, &file);
+                            let compiled = compile_for_cache(&pname, code.len(), &pn, &file);
                             if let Some(ref p) = compiled {
-                                let ck = p.set_content_key(name, code_hash);
+                                let ck = p.set_content_key(&pname, code_hash);
                                 if code.len() >= 1024 {
-                                    prog_cache::store(name, code_hash, p);
+                                    prog_cache::store(&pname, code_hash, p);
                                     if pure_disk_enabled() {
-                                        pure_disk::init_prog_key(name, ck, p);
+                                        pure_disk::init_prog_key(&pname, ck, p);
                                     }
                                 }
                                 if FORGOTTEN_TREES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 16 {
@@ -49220,8 +49374,9 @@ mod fast_exec {
     }
 
     pub fn get_or_compile_shared(name: &str, code: &str) -> R<Option<std::sync::Arc<FProgram>>> {
-        let code_hash = run_cache::hash_bytes(code.as_bytes());
-        let key = (name.to_string(), code_hash.0);
+        let h0 = run_cache::hash_bytes(code.as_bytes());
+        let (pname, code_hash) = cfn_prog_key(name, h0);
+        let key = (name.to_string(), h0.0);
         let cell = {
             let map = SHARED_PROGS.get_or_init(|| std::sync::Mutex::new(FxMap::default()));
             let mut g = map.lock().unwrap();
@@ -49233,10 +49388,10 @@ mod fast_exec {
         // wait without burning duplicate parse/compile CPU, while distinct scripts compile in parallel.
         cell.get_or_init(|| {
             if code.len() >= 1024 {
-                if let Some(hit) = prog_cache::load(name, code_hash) {
-                    let ck = hit.set_content_key(name, code_hash);
+                if let Some(hit) = prog_cache::load(&pname, code_hash) {
+                    let ck = hit.set_content_key(&pname, code_hash);
                     if pure_disk_enabled() {
-                        pure_disk::init_prog_key(name, ck, &hit);
+                        pure_disk::init_prog_key(&pname, ck, &hit);
                     }
                     return Ok(Some(hit));
                 }
@@ -49247,13 +49402,13 @@ mod fast_exec {
             };
             match parsed {
                 Ok((pn, file)) => {
-                    let compiled = compile_for_cache(name, code.len(), &pn, &file);
+                    let compiled = compile_for_cache(&pname, code.len(), &pn, &file);
                     if let Some(ref p) = compiled {
-                        let ck = p.set_content_key(name, code_hash);
+                        let ck = p.set_content_key(&pname, code_hash);
                         if code.len() >= 1024 {
-                            prog_cache::store(name, code_hash, p);
+                            prog_cache::store(&pname, code_hash, p);
                             if pure_disk_enabled() {
-                                pure_disk::init_prog_key(name, ck, p);
+                                pure_disk::init_prog_key(&pname, ck, p);
                             }
                         }
                         if FORGOTTEN_TREES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 16 {
@@ -49322,6 +49477,10 @@ mod fast_exec {
         {
             let _t = icdiag::start(icdiag::COMPILE_SCAN);
             pb.collect_and_scan(root, 0);
+        }
+        if cfn_on() && !pb.unsupported {
+            // (a scaled drone's op count is its own here: only the reference reads the real one)
+            pb.unsupported = pb.uses_tick_count;
         }
         if pb.unsupported {
             return None;
@@ -49400,6 +49559,7 @@ mod fast_exec {
                 let min_args = num_params - num_defaults;
                 for d in 0..num_defaults {
                     default_entry_pcs.push(fc.here());
+                    if fc.cfn != 0 { fc.cfn_switch(CFN_SW_ENTER); }
                     let param_lid = min_args + d;
                     let is_cell = fc.pb.metas[fid as usize].is_cell[param_lid as usize];
                     let mark = fc.temp_top;
@@ -49413,7 +49573,9 @@ mod fast_exec {
                     fc.temp_top = mark;
                 }
                 default_entry_pcs.push(fc.here());
+                if fc.cfn != 0 { fc.cfn_switch(CFN_SW_ENTER); }
                 fc.block(fnode.slot(0));
+                if fc.cfn != 0 { fc.cfn_switch(CFN_SW_EXIT); }
                 fc.emit(FInst::ReturnNone);
             }
             if fc.pb.unsupported {
@@ -49905,6 +50067,7 @@ mod fast_exec {
             pure_disk_pending: std::sync::atomic::AtomicBool::new(false),
             pure_l2: std::sync::RwLock::new(PureL2Cache::new()),
             content_key: std::sync::OnceLock::new(),
+            cfn_fns: std::sync::OnceLock::new(),
             numbering_sig,
             fn_hashes: std::sync::OnceLock::new(),
             #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
@@ -50306,6 +50469,8 @@ mod fast_exec {
                         }
                         FInst::CallBuiltin(d, bidx, s, ac, _) => {
                             if ac >= 2 && (s as usize) < nl { ok = false; break; }
+                            // (COMPUTE_FN switches look at the frame they are in)
+                            if bidx == B_TAP { ok = false; break; }
                             if !is_pure_value_builtin(bidx) && bidx != B_GET_TICK_COUNT {
                                 has_se = true;
                             }
@@ -50596,6 +50761,10 @@ mod fast_exec {
                 let old_nl = funcs[fid].num_locals;
                 let old_nr = funcs[fid].num_regs;
                 if old_n > 5600 || old_nr > 290 {
+                    continue;
+                }
+                // (a COMPUTE_FN entry without `:any` does not cover the functions it calls)
+                if cfn_on() && old_insts.iter().any(|i| matches!(i, FInst::CallBuiltin(_, B_TAP, CFN_SW_CALL, ..))) {
                     continue;
                 }
                 // Identify PCs inside any innermost PassMark busy-wait loop in caller
@@ -57929,6 +58098,8 @@ mod fast_exec {
         NotPorted(u8),
         Terminated,
         Error(Box<String>),
+        /// COMPUTE_FN: the factor may change here (FnCompiler::cfn_switch)
+        CfnSwitch,
     }
 
     // Compact Copy SE tags for the 20 hot SEs (0 = None, 1..=13 = pure reads, 14..=15 = non-pure reads, 16..=20 = hot actions, 255 = cold FastSE)
@@ -58094,6 +58265,13 @@ mod fast_exec {
         pub loop_rec_h1: u64,
         pub loop_rec_multi: Vec<(i64, i32)>,
         pub ov_cache: OvKeyCache,
+        // COMPUTE_FN (see CfnSched): the factor now, in 1/CFN_ONEths (CFN_ONE: not scaled); while
+        // scaled, the drone's own op count, and what makes (cfn_u * cfn_n + cfn_k) / CFN_ONE the
+        // real one; while not, the carry
+        pub cfn_n: i64,
+        pub cfn_k: i64,
+        pub cfn_u: i64,
+        pub cfn_c: i64,
     }
 
     #[derive(Clone, Copy)]
@@ -58450,6 +58628,10 @@ mod fast_exec {
                 loop_rec_h1: 0,
                 loop_rec_multi: Vec::new(),
                 ov_cache: OV_KEY_CACHE_EMPTY,
+                cfn_n: CFN_ONE,
+                cfn_k: 0,
+                cfn_u: 0,
+                cfn_c: 0,
             }
         }
 
@@ -58551,6 +58733,10 @@ mod fast_exec {
                 loop_rec_h1: 0,
                 loop_rec_multi: Vec::new(),
                 ov_cache: OV_KEY_CACHE_EMPTY,
+                cfn_n: CFN_ONE,
+                cfn_k: 0,
+                cfn_u: 0,
+                cfn_c: 0,
             }
         }
 
@@ -58647,6 +58833,10 @@ mod fast_exec {
                 loop_rec_h1: 0,
                 loop_rec_multi: Vec::new(),
                 ov_cache: OV_KEY_CACHE_EMPTY,
+                cfn_n: CFN_ONE,
+                cfn_k: 0,
+                cfn_u: 0,
+                cfn_c: 0,
             }
         }
 
@@ -67589,6 +67779,11 @@ mod fast_exec {
         let name = FUNCTION_LIST[bidx as usize].0;
         let ctx = &drone.cow_ctx;
         match bidx {
+            // (a script that names tap has no compiled program: only cfn_switch emits it)
+            B_TAP if cfn_on() => {
+                CFN_PEND.with(|p| p.set(p.get() | 1u64 << (drone.drone_id & 63)));
+                Ok(BuiltinOut::SE(FastSE::CfnSwitch))
+            }
             B_MIN | B_MAX => {
                 let is_max = bidx == B_MAX;
                 let key = if is_max { "error_wrong_use_of_max" } else { "error_wrong_use_of_min" };
@@ -117239,7 +117434,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                 }
             };
             let mut r = last_at + step;
-            if r == g && si < at {
+            if r == g && if cfn_on() { cfn_read_before(si, r, at) } else { si < at } {
                 r += p;
             }
             if r < d.op {
@@ -118664,10 +118859,13 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                 let p = a0 - base;
                 let lead = d.cell_prev.reads.get_unchecked(n - 1).op - raw0;
                 let w_ord = matches!(w_time_op, Some(t) if t == g) as u32;
+                let cfn_r = if cfn_on() { cfn_round_now() } else { None };
                 let sees = |q: i64, aj: i64, i: usize| {
                     q > g
                         || (q == g
-                            && if aj >= a0 {
+                            && if let Some(round) = cfn_r {
+                                (cfn_read_ord(&d.cell_prev, si, q, i), si) > (round, at)
+                            } else if aj >= a0 {
                                 let mut r_ord = 0u32;
                                 let ri_op = d.cell_prev.reads.get_unchecked(i).op;
                                 while (r_ord as usize) < i && d.cell_prev.reads.get_unchecked(i - 1 - r_ord as usize).op == ri_op {
@@ -118938,10 +119136,13 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                 let p = a0 - base;
                 let lead = unsafe { d.cell_prev.reads.get_unchecked(n - 1).op } - raw0;
                 let w_ord = matches!(w_time_op, Some(t) if t == g) as u32;
+                let cfn_r = if cfn_on() { cfn_round_now() } else { None };
                 let sees = |q: i64, aj: i64, i: usize| {
                     q > g
                         || (q == g
-                            && if aj >= a0 {
+                            && if let Some(round) = cfn_r {
+                                (cfn_read_ord(&d.cell_prev, si, q, i), si) > (round, at)
+                            } else if aj >= a0 {
                                 let mut r_ord = 0u32;
                                 let ri_op = unsafe { d.cell_prev.reads.get_unchecked(i).op };
                                 while (r_ord as usize) < i && unsafe { d.cell_prev.reads.get_unchecked(i - 1 - r_ord as usize).op } == ri_op {
@@ -124106,6 +124307,10 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         const_strs: &[u64],
         num: i64,
     ) -> bool {
+        if cfn_on() {
+            sim.error = Some("COMPUTE_FN: more than 64 drones (or 2^30 ops) run only with TFWR_FAST=0".into());
+            return true;
+        }
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
         if fe.m_sched_dirty != 0 {
             flush_sched_dirty_mask(fe, prog, !0u64);
@@ -124451,6 +124656,960 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         run_drone_vm(sim, prog, const_strs, d, jit_ctx, num, can_inline, num, peer_min, g_cur, active_count);
     }
 
+    // ---- COMPUTE_FN on the fast path --------------------------------------------------------
+    //
+    // A drone whose factor is not 1 runs the same compiled code as ever, in op counts of its own
+    // (`cfn_u`): every tick the reference scales (interpreter ops and 1-tick reads) is one there,
+    // and its real op count is `(cfn_u * cfn_n + cfn_k) >> 20`, the reference's cfn_scaled in
+    // integers (the low 20 bits are the carry). What costs real ticks (actions, reads of the farm,
+    // waking from wait_for) moves `cfn_k`. The compiler puts a switch point (FnCompiler::cfn_switch) wherever
+    // the factor can change; the drone stops there and cfn_switch_now sets it.
+    //
+    // While no drone is scaled the usual scheduler runs. From a switch on, and in every chunk that
+    // begins with a scaled drone, execute_one_chunk_cfn does. A drone may then act many times at one
+    // op count, once per apply round, so "who comes first" at an op count is (round, drone index).
+    const CFN_SW_ENTER: u16 = 0; // the function begins (one per default-argument entry)
+    const CFN_SW_EXIT: u16 = 1; // it is about to return
+    const CFN_SW_CALL: u16 = 2; // the next instruction calls (functions named without `:any`)
+    const CFN_SW_BACK: u16 = 3; // that call is back
+    const CFN_SHIFT: u32 = CFN_ONE.trailing_zeros();
+
+    /// A scaled drone moved over whole passes of a wait: from pass 0 at `u0` to pass `jn`, `p` of its
+    /// ops each. Lasts to the end of the chunk at most.
+    #[derive(Clone, Copy)]
+    struct CfnSleep {
+        u0: i64,
+        p: i64,
+        jn: i64,
+        /// its real op count, in 1/CFN_ONEths, at `u0`, and what a pass adds to it
+        f0: i64,
+        fp: i64,
+        /// the reads per pass that cost a whole tick (cfn_whole)
+        m: i64,
+        kind: u8, // 0 = get_time() < x, 1 = num_items spin, 2 = steady pass
+        clock: bool,
+        item: u8,
+        val: f64,
+    }
+
+    struct CfnSched {
+        /// execute_one_chunk_cfn is running: `tick`, `round` and the sleep starts hold
+        in_chunk: bool,
+        /// scaled drones; those with a side effect cfn_skip has not looked at; those moved ahead
+        m_cfn: u64,
+        m_chk: u64,
+        m_sl: u64,
+        /// the op count of the last apply round, and its number among those there
+        tick: i64,
+        round: u32,
+        /// per drone: where its last sleep began and the round its read there comes in
+        st_tick: [i64; 64],
+        st_rnd: [u32; 64],
+        sl: [CfnSleep; 64],
+    }
+
+    thread_local! {
+        /// drones stopped at a switch point
+        static CFN_PEND: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        static CFN_SCHED: std::cell::UnsafeCell<CfnSched> = const {
+            std::cell::UnsafeCell::new(CfnSched {
+                in_chunk: false,
+                m_cfn: 0,
+                m_chk: 0,
+                m_sl: 0,
+                tick: i64::MIN,
+                round: 0,
+                st_tick: [i64::MIN; 64],
+                st_rnd: [0; 64],
+                sl: [CfnSleep { u0: 0, p: 1, jn: 0, f0: 0, fp: 1, m: 0, kind: 0, clock: false, item: 0, val: 0.0 }; 64],
+            })
+        };
+    }
+
+    #[inline(always)]
+    fn cfn_sched() -> *mut CfnSched {
+        CFN_SCHED.with(|c| c.get())
+    }
+
+    /// a drone stands at a switch point, or is scaled
+    #[inline(never)]
+    fn cfn_need() -> bool {
+        CFN_PEND.with(|p| p.get()) != 0 || unsafe { (*cfn_sched()).m_cfn != 0 }
+    }
+    #[inline(never)]
+    fn cfn_pending() -> u64 {
+        CFN_PEND.with(|p| p.get())
+    }
+
+    /// The apply round now (None while no drone is scaled: Sim::cfn_scaled_now).
+    #[inline(never)]
+    fn cfn_round_now() -> Option<u32> {
+        let cs = unsafe { &*cfn_sched() };
+        if cs.in_chunk && cs.m_cfn != 0 { Some(cs.round) } else { None }
+    }
+    /// The round the read a sleeping drone had pending at op count q comes in (Sim::cfn_ord0).
+    fn cfn_ord0(si: usize, q: i64) -> u32 {
+        let cs = unsafe { &*cfn_sched() };
+        if cs.in_chunk && si < 64 && cs.st_tick[si] == q { cs.st_rnd[si] } else { 0 }
+    }
+
+    /// The apply round that read i of a sleeping drone's pass, at op count q, comes in.
+    #[cold]
+    fn cfn_read_ord(pass: &FCellPass, si: usize, q: i64, i: usize) -> u32 {
+        let mut k = 0;
+        while k < i && pass.reads[i - 1 - k].op == pass.reads[i].op {
+            k += 1;
+        }
+        k as u32 + if k == i { cfn_ord0(si, q) } else { 0 }
+    }
+
+    /// Whether the read sleeping drone si would have made at op count g came before drone `at` acts there.
+    #[cold]
+    fn cfn_read_before(si: usize, g: i64, at: usize) -> bool {
+        match cfn_round_now() {
+            Some(round) => (cfn_ord0(si, g), si) < (round, at),
+            None => si < at,
+        }
+    }
+
+    /// (re-)enters the fast loop: which drones are scaled now
+    #[cold]
+    #[inline(never)]
+    fn cfn_begin(fe: &FastExec) {
+        CFN_PEND.with(|p| p.set(0));
+        let cs = unsafe { &mut *cfn_sched() };
+        cs.in_chunk = false;
+        cs.m_sl = 0;
+        cs.m_chk = 0;
+        cs.sync(fe);
+        for d in fe.drones.iter().flatten() {
+            if d.se_tag == SE_COLD && matches!(d.pending_se, FastSE::CfnSwitch) {
+                CFN_PEND.with(|p| p.set(p.get() | 1u64 << (d.drone_id & 63)));
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn cfn_real(d: &FastDrone) -> i64 {
+        (d.cfn_u * d.cfn_n + d.cfn_k) >> CFN_SHIFT
+    }
+    /// the last own op count of scaled drone d that is at real op count t or before
+    #[inline(always)]
+    fn cfn_vt(d: &FastDrone, t: i64) -> i64 {
+        (((t + 1) << CFN_SHIFT) - 1 - d.cfn_k).div_euclid(d.cfn_n)
+    }
+    /// whether a pass's read of this kind costs a whole tick, whatever the factor (the reads of the
+    /// farm: apply_side_effect does not scale them; it does scale num_items, num_unlocked, ...)
+    #[inline(always)]
+    fn cfn_whole(kind: u8) -> bool {
+        kind <= 8
+    }
+    /// how far read r of a scaled drone's recorded pass is from the first: own ops, whole ticks
+    fn cfn_rel(pass: &FCellPass, r: usize) -> (i64, i64) {
+        let whole = pass.reads[..r].iter().filter(|x| cfn_whole(x.kind)).count() as i64;
+        (pass.reads[r].op - pass.reads[0].op, whole)
+    }
+    /// takes in what moved the scaled drone's real op count from outside (whole ticks)
+    #[inline(always)]
+    fn cfn_take_shift(d: &mut FastDrone) {
+        d.cfn_k += (d.op - cfn_real(d)) << CFN_SHIFT;
+    }
+
+    /// FProgram::cfn_fns
+    fn cfn_fns(prog: &FProgram) -> &[u64] {
+        prog.cfn_fns.get_or_init(|| {
+            let ents = CFN.get().unwrap();
+            let in_mod = CFN_MOD.get().unwrap().as_ref().is_none_or(|m| &*prog.file_name == m.as_str());
+            let bits = |fid: usize| {
+                if fid == 0 || !in_mod {
+                    return 0u64;
+                }
+                let name = prog.func_name(fid);
+                let of = |b: u64, (e, x): (usize, &(String, f64, bool))| b | ((x.0 == name) as u64) << e;
+                ents.iter().enumerate().fold(((name == "run_plan") as u64) << 63, of)
+            };
+            (0..prog.funcs.len()).map(bits).collect()
+        })
+    }
+
+    /// cfn_update for the first `len` frames of d; `inner`: the last of them is the innermost
+    /// (else a function no entry names is on top of it)
+    fn cfn_factor(fns: &[u64], d: &FastDrone, len: usize, inner: bool) -> i64 {
+        let all = d.frames[..len].iter().fold(0u64, |a, f| a | fns[f.fid as usize]);
+        if cfn_main_only() && all >> 63 == 0 {
+            return CFN_ONE;
+        }
+        let top = if inner && len > 0 { fns[d.frames[len - 1].fid as usize] } else { 0 };
+        for (e, (_, x, any)) in CFN.get().unwrap().iter().enumerate() {
+            if (if *any { all } else { top }) >> e & 1 != 0 {
+                return (*x * CFN_ONE as f64).round() as i64;
+            }
+        }
+        CFN_ONE
+    }
+
+    impl CfnSched {
+        fn sync(&mut self, fe: &FastExec) {
+            let mut m = 0u64;
+            for (i, d) in fe.drones.iter().enumerate().take(64) {
+                if d.as_ref().is_some_and(|d| d.cfn_n != CFN_ONE) {
+                    m |= 1 << i;
+                }
+            }
+            self.m_cfn = m;
+            self.m_sl &= m;
+        }
+
+        /// notes where drone si, about to sleep with its read pending at op count c, starts
+        #[inline(always)]
+        fn note_start(&mut self, si: usize, c: i64) {
+            self.st_tick[si] = c;
+            self.st_rnd[si] = if c == self.tick { self.round + 1 } else { 0 };
+        }
+    }
+
+    /// Drone d stands at a switch point: sets its factor and lets it go on.
+    #[inline(never)]
+    fn cfn_switch_now(prog: &FProgram, d: &mut FastDrone) {
+        d.clear_se();
+        d.has_pending_ret = false;
+        d.ctx_dirty = true;
+        d.resume_ptr = ptr::null();
+        let len = d.frames.len();
+        let (fid, pc, fp, local_static) = {
+            let f = &d.frames[len - 1];
+            (f.fid, f.pc as usize, f.fp, f.local_static)
+        };
+        let insts = prog.func_insts(&prog.funcs[fid as usize]);
+        let FInst::CallBuiltin(_, B_TAP, kind, ..) = insts[pc - 1] else {
+            panic!("COMPUTE_FN: drone {} is at no switch point (function {}, pc {})", d.drone_id, fid, pc);
+        };
+        let mut cost = 0i64;
+        let n2 = match kind {
+            CFN_SW_EXIT => cfn_factor(cfn_fns(prog), d, len - 1, true),
+            CFN_SW_CALL => {
+                // a user function runs unscaled; the call itself is charged here, scaled, and taken
+                // off what the call instruction is about to charge unscaled
+                let (callee, is_static) = match insts[pc] {
+                    FInst::CallGlobal(_, gid, ..) => (d.get_global(gid as usize), d.get_global_static(gid as usize)),
+                    FInst::CallDyn(_, r_fn, _, _, sl) => {
+                        (d.regs[fp + r_fn as usize], sl >= 0 && sl < 64 && (local_static >> sl) & 1 != 0)
+                    }
+                    _ => unreachable!(),
+                };
+                let user = (callee & IMM_TAG_MASK) == IMM_FUNC
+                    || (callee & TAG_MASK) == TAG_OTHER && !matches!(as_other(callee).kind, FOtherKind::Cell(_));
+                if !user {
+                    return;
+                }
+                cost = !is_static as i64;
+                cfn_factor(cfn_fns(prog), d, len, false)
+            }
+            _ => cfn_factor(cfn_fns(prog), d, len, true),
+        };
+        if n2 == d.cfn_n {
+            return;
+        }
+        let f0 = if d.cfn_n == CFN_ONE {
+            (d.op << CFN_SHIFT) + d.cfn_c
+        } else {
+            cfn_take_shift(d);
+            d.cfn_u * d.cfn_n + d.cfn_k
+        };
+        let f = f0 + cost * d.cfn_n - cost * n2;
+        d.cfn_n = n2;
+        d.op = f >> CFN_SHIFT;
+        if n2 == CFN_ONE {
+            d.cfn_c = f & (CFN_ONE - 1);
+        } else {
+            d.cfn_u = d.op;
+            d.cfn_k = f - d.cfn_u * n2;
+        }
+    }
+
+    /// Runs drone i (no side effect pending, or at a switch point) to its next side effect or past `num`.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn cfn_run(
+        sim: &mut Sim,
+        fe: &mut FastExec,
+        cs: &mut CfnSched,
+        prog: &FProgram,
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        jm: Option<&jit::JitModule>,
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        jit_shared: *const jit::JitShared,
+        const_strs: &[u64],
+        i: usize,
+        num: i64,
+    ) {
+        let bit = 1u64 << i;
+        let active = fe.active_count.max(2);
+        let d = unsafe { &mut *fe.drone_ptrs[i] };
+        let ctx = unsafe { &mut *(fe.ctxs.as_mut_ptr().add(i)) };
+        let mut dummy = fe.global_op_count;
+        loop {
+            let pend = CFN_PEND.with(|p| {
+                let v = p.get();
+                p.set(v & !bit);
+                v & bit != 0
+            });
+            if pend {
+                cfn_switch_now(prog, d);
+            } else if d.pure_active == 0 && d.spawn_init.is_some() && !init_spawned_drone(prog, d) {
+                break;
+            }
+            let scaled = d.cfn_n != CFN_ONE;
+            let t = if scaled {
+                cfn_take_shift(d);
+                d.op = d.cfn_u;
+                cfn_vt(d, num)
+            } else {
+                num
+            };
+            resume_drone_slot(
+                sim, prog,
+                #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                jm,
+                #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                jit_shared,
+                const_strs, d, ctx, t, false, t + 1, &mut dummy, active, 0,
+            );
+            if scaled {
+                d.cfn_u = d.op;
+                d.op = cfn_real(d);
+            }
+            if cfn_pending() & bit == 0 {
+                break;
+            }
+        }
+        if d.cfn_n != CFN_ONE {
+            cs.m_cfn |= bit;
+            cs.m_chk |= bit;
+        } else {
+            cs.m_cfn &= !bit;
+        }
+    }
+
+    /// the scheduler's masks for drone i after cfn_run or a move by cfn_skip / cfn_wake
+    #[inline(always)]
+    fn cfn_bits(fe: &mut FastExec, cs: &CfnSched, i: usize, num: i64) {
+        let bit = 1u64 << i;
+        let nb = !bit;
+        let d = unsafe { &*fe.drone_ptrs[i] };
+        fe.ops_run.0[i] = d.op as i32;
+        fe.m_in_win = (fe.m_in_win & nb) | ((d.op <= num) as u64) << i;
+        fe.m_se = (fe.m_se & nb) | ((d.se_tag != SE_NONE) as u64) << i;
+        fe.m_lonly &= nb;
+        fe.m_lonly_world &= nb;
+        fe.m_anchor &= nb;
+        let sp = (cs.m_cfn & bit) == 0 && d.is_special_now();
+        fe.m_special = (fe.m_special & nb) | (sp as u64) << i;
+    }
+
+    /// whether every read of the scaled drone's steady pass would read now what it read then (clock
+    /// reads aside); an item count whose value the pass may have kept has to be the very same
+    fn cfn_pass_same(sim: &Sim, d: &FastDrone) -> bool {
+        let di = d.drone_id;
+        let prev = &d.cell_prev;
+        let (x, y) = unsafe { *sim.drone_xy.get_unchecked(di) };
+        for r in &prev.reads[..prev.n as usize] {
+            let ok = match r.kind {
+                9 => true,
+                13 => false,
+                0 => {
+                    let c = unsafe { sim.cells.get_unchecked((x + sim.wx * y) as usize) };
+                    r.val[1] == val_bool((c.ent_flags & CELL_HARVESTABLE) != 0)
+                }
+                10 => r.val[1] == val_num(sim.items[r.arg as usize]),
+                14 => {
+                    let cur = sim.items[r.arg as usize];
+                    cur.to_bits() == r.val[1] || {
+                        let want = ((r.val[0] >> 16) & 1) != 0;
+                        cmp_num_op((r.val[0] >> 8) as u8, cur, f64::from_bits(r.val[2])) == want
+                    }
+                }
+                15 => {
+                    let cur = sim.items[r.arg as usize];
+                    cur.to_bits() == r.val[1] || (r.val[0] >> 32) as u16 == u16::MAX && {
+                        let want = ((r.val[0] >> 16) & 1) != 0;
+                        cmp_num_op((r.val[0] >> 8) as u8, py_modulo(cur, r.adj), f64::from_bits(r.val[2])) == want
+                    }
+                }
+                _ => read_matches_fast(sim, di, x, y, r.kind, r.arg, &r.val),
+            };
+            if !ok {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Scaled drone i has a read pending: if it is in a wait, moves it over the passes that end
+    /// before the chunk does and read nothing new (as skip_busy_waits; another drone's action that
+    /// changes a read of theirs brings it back, see cfn_wake). It stops at a pass that begins at an
+    /// op count of its own, so its reads from there on come in the rounds they would have.
+    /// `base` is the op count sim.current_time stands for.
+    fn cfn_skip(sim: &Sim, fe: &mut FastExec, cs: &mut CfnSched, i: usize, num: i64, base: i64) -> bool {
+        let d = unsafe { &mut *fe.drone_ptrs[i] };
+        let tag = d.se_tag;
+        if tag == SE_NONE || tag > SE_NUM_UNLOCKED {
+            return false;
+        }
+        cfn_take_shift(d);
+        let c = d.cfn_u;
+        // (f..: real op counts in 1/CFN_ONEths)
+        let n = d.cfn_n;
+        let f0 = c * n + d.cfn_k;
+        let time = |f: i64| dur_seconds(sim.current_time + dur_mul_i64(sim.op_duration, (f >> CFN_SHIFT) - base));
+        // passes of fp that end in the window (the drone runs the one that does not: the ops past the
+        // window are the next chunk's, after the timers between)
+        let passes = |fp: i64| (((num + 1) << CFN_SHIFT) - 1 - f0).div_euclid(fp);
+        let (p, m, fl, fp, kind, clock, mut j);
+        let (mut item, mut val) = (0u8, 0.0f64);
+        // the first of lo..hi that is not ok (ok(j) holds up to some j and not after it)
+        let first_not = |hi: i64, ok: &dyn Fn(i64) -> bool| -> i64 {
+            if hi <= 0 || ok(hi - 1) {
+                return hi;
+            }
+            let (mut a, mut b) = (0i64, hi - 1); // ok below a, not at b
+            while a < b {
+                let m = (a + b) / 2;
+                if ok(m) { a = m + 1 } else { b = m }
+            }
+            a
+        };
+        if tag == SE_GET_TIME && d.has_wait_deadline {
+            p = d.wait_period;
+            if p <= 0 {
+                return false;
+            }
+            (m, fl, fp, kind, clock) = (0, 0, p * n, 0u8, true);
+            let dl = d.wait_deadline_val;
+            j = first_not(passes(fp), &|j| time(f0 + fp * j) < dl);
+        } else if tag == SE_NUM_ITEMS && d.spin_loop {
+            let (Some((_, v)), Some(sp)) = (d.spin_read, d.spin_period) else { return false };
+            if sp <= 0 || sim.items[d.se_a as usize] != v {
+                return false;
+            }
+            (p, m, fl, fp, kind, clock) = (sp, 0, 0, sp * n, 1u8, false);
+            (item, val) = (d.se_a, v);
+            j = passes(fp);
+        } else {
+            let prev = &d.cell_prev;
+            if !d.pass_rec || d.cell_cur.n != 0 || d.cell_cur.bad || prev.bad || prev.n == 0 || prev.n13 != 0 {
+                return false;
+            }
+            if d.frames.len() != d.pass_depth || d.pos() != prev.pos {
+                return false;
+            }
+            let Some((rk, ra)) = d.se_pure_read_code() else { return false };
+            let r0 = &prev.reads[0];
+            if r0.kind == 9 || rk == 9 {
+                if !(r0.kind == 9 && rk == 9) { return false; }
+            } else if r0.arg != ra || !(r0.kind == rk || rk == 10 && (r0.kind == 14 || r0.kind == 15)) {
+                return false;
+            }
+            p = c - prev.first_op();
+            let pn = prev.n as usize;
+            let at = |r: usize| {
+                let (u, w) = cfn_rel(prev, r);
+                u * n + (w << CFN_SHIFT)
+            };
+            m = prev.reads[..pn].iter().filter(|x| cfn_whole(x.kind)).count() as i64;
+            fl = at(pn - 1);
+            fp = p * n + (m << CFN_SHIFT);
+            if p <= 0 || passes(fp) <= 0 || !cfn_pass_same(sim, d) {
+                return false;
+            }
+            kind = 2u8;
+            clock = (prev.flags & PASS_HAS_CLOCK) != 0;
+            j = passes(fp);
+            if clock {
+                j = first_not(j, &|j| {
+                    (0..pn).filter(|&i| prev.reads[i].kind == 9).all(|i| {
+                        let r = &prev.reads[i];
+                        let t = time(f0 + fp * j + at(i));
+                        clock_outcome_adj(r.arg, (r.val[0] >> 16) as i8, t, r.adj, f64::from_bits(r.val[2]))
+                            == ((r.val[0] >> 8) & 1 != 0)
+                    })
+                });
+            }
+        }
+        while j > 0 && (f0 + (j - 1) * fp + fl) >> CFN_SHIFT == (f0 + j * fp) >> CFN_SHIFT {
+            j -= 1;
+        }
+        if j <= 0 {
+            return false;
+        }
+        let u = c + j * p;
+        let c_real = d.op;
+        cs.note_start(i, c_real);
+        cs.sl[i] = CfnSleep { u0: c, p, jn: j, f0, fp, m, kind, clock, item, val };
+        cs.m_sl |= 1 << i;
+        d.cfn_u = u;
+        d.cfn_k += (j * m) << CFN_SHIFT;
+        d.op = cfn_real(d);
+        d.cell_prev.op_shift += j * p;
+        if let Some((at, _)) = d.spin_read.as_mut() {
+            *at = u - p;
+        }
+        fe.unflushed_ops += d.op - c_real;
+        cfn_bits(fe, cs, i, num);
+        true
+    }
+
+    /// Drone `at` just acted at op count g (in round cs.round): every moved-ahead drone with a skipped
+    /// read that this changes goes back to the first such read that comes after it.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn cfn_wake(
+        sim: &mut Sim,
+        fe: &mut FastExec,
+        cs: &mut CfnSched,
+        prog: &FProgram,
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        jm: Option<&jit::JitModule>,
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        jit_shared: *const jit::JitShared,
+        const_strs: &[u64],
+        g: i64,
+        at: usize,
+        num: i64,
+        od_changed: bool,
+    ) -> bool {
+        let mut any = false;
+        let mut m = cs.m_sl & !(1u64 << at);
+        while m != 0 {
+            let si = m.trailing_zeros() as usize;
+            m &= m - 1;
+            let d = unsafe { &mut *fe.drone_ptrs[si] };
+            let s = cs.sl[si];
+            let same = !(s.clock && od_changed)
+                && match s.kind {
+                    0 => true,
+                    1 => sim.items[s.item as usize] == s.val,
+                    _ => cfn_pass_same(sim, d),
+                };
+            if same {
+                continue;
+            }
+            cs.m_sl &= !(1u64 << si);
+            let n = if s.kind == 2 { d.cell_prev.n as usize } else { 1 };
+            let rel = |d: &FastDrone, r: usize| if r == 0 { (0, 0) } else { cfn_rel(&d.cell_prev, r) };
+            let at_f = |d: &FastDrone, r: usize| {
+                let (u, w) = rel(d, r);
+                u * d.cfn_n + (w << CFN_SHIFT)
+            };
+            // the first pass with a read at g or later
+            let mut j = ((g << CFN_SHIFT) - at_f(d, n - 1) - s.f0 + s.fp - 1).div_euclid(s.fp).max(0);
+            let mut r = 0usize;
+            let mut k = None::<u32>;
+            while j < s.jn {
+                let t = (s.f0 + j * s.fp + at_f(d, r)) >> CFN_SHIFT;
+                if t > g {
+                    break;
+                }
+                if t == g {
+                    let ord = match k {
+                        Some(x) => x + 1,
+                        None if cs.st_tick[si] == g => cs.st_rnd[si],
+                        None => 0,
+                    };
+                    k = Some(ord);
+                    if (ord, si) > (cs.round, at) {
+                        break;
+                    }
+                }
+                r += 1;
+                if r == n {
+                    r = 0;
+                    j += 1;
+                }
+            }
+            if j >= s.jn {
+                // (the read it stands at is the first to see it)
+                continue;
+            }
+            any = true;
+            let old_op = d.op;
+            d.cfn_u = s.u0 + j * s.p;
+            d.cfn_k -= ((s.jn - j) * s.m) << CFN_SHIFT;
+            d.op = cfn_real(d);
+            d.cell_prev.op_shift -= (s.jn - j) * s.p;
+            if let Some((x, _)) = d.spin_read.as_mut() {
+                *x = d.cfn_u - s.p;
+            }
+            // the reads before it in its pass, with the values they read
+            for q in 0..r {
+                let rd = d.cell_prev.reads[q];
+                let u = d.cfn_u;
+                let pos = d.pos();
+                d.cell_cur.push_adj(rd.kind, rd.arg, u, rd.val, rd.adj, pos);
+                let v = if rd.kind == 14 || rd.kind == 15 || rd.kind == 9 {
+                    val_num(f64::from_bits(rd.val[1]))
+                } else if rd.val[0] == 0 {
+                    rd.val[1]
+                } else {
+                    decode_read64(&rd.val)
+                };
+                if d.has_pending_ret {
+                    let fp = d.frames.last().unwrap().fp;
+                    val_set(&mut d.regs[fp + d.pending_ret_reg as usize], v);
+                    d.has_pending_ret = false;
+                } else {
+                    val_dec(v);
+                }
+                if cfn_whole(rd.kind) {
+                    d.cfn_k += CFN_ONE;
+                } else if rd.kind != 9 {
+                    d.cfn_u += 1;
+                }
+                d.op = cfn_real(d);
+                d.clear_se();
+                cfn_run(
+                    sim, fe, cs, prog,
+                    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                    jm,
+                    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                    jit_shared,
+                    const_strs, si, num,
+                );
+            }
+            let want = s.u0 + j * s.p + rel(d, r).0;
+            if d.cfn_u != want || d.se_tag == SE_NONE {
+                panic!("COMPUTE_FN: a pass replay of drone {} ended at {} (wanted {}), side effect {}", si, d.cfn_u, want, d.se_tag);
+            }
+            let delta = d.op - old_op;
+            if d.op == g && si > at {
+                add_power_ops(sim, delta);
+            } else {
+                fe.unflushed_ops += delta;
+            }
+            cs.m_chk &= !(1u64 << si);
+            cfn_bits(fe, cs, si, num);
+        }
+        any
+    }
+
+    /// The rest of a chunk (op counts up to `num`) once a drone is scaled: Sim::execute's loop over
+    /// the fast executor's drones. `first`: the drones the pass it starts in may still run.
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn execute_one_chunk_cfn<const AVX2: bool>(
+        sim: &mut Sim,
+        fe: &mut FastExec,
+        prog: &FProgram,
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        jm: Option<&jit::JitModule>,
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        jit_shared: *const jit::JitShared,
+        const_strs: &[u64],
+        num: i64,
+        first: u64,
+    ) -> bool {
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        if fe.m_sched_dirty != 0 {
+            flush_sched_dirty_mask(fe, prog, !0u64);
+        }
+        fe.m_sched_synced = 0;
+        fe.m_sched_se = 0;
+        if fe.m_lazy_sleep != 0 {
+            fe.materialize_all_lazy_no_sim(num);
+        }
+        let cs = unsafe { &mut *cfn_sched() };
+        cs.in_chunk = true;
+        cs.tick = i64::MIN;
+        cs.round = 0;
+        cs.m_sl = 0;
+        cs.m_chk = cs.m_cfn;
+        cs.st_tick = [i64::MIN; 64];
+        let done = execute_one_chunk_cfn_loop::<AVX2>(
+            sim, fe, cs, prog,
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            jm,
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            jit_shared,
+            const_strs, num, first,
+        );
+        cs.in_chunk = false;
+        cs.m_sl = 0;
+        done
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn execute_one_chunk_cfn_loop<const AVX2: bool>(
+        sim: &mut Sim,
+        fe: &mut FastExec,
+        cs: &mut CfnSched,
+        prog: &FProgram,
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        jm: Option<&jit::JitModule>,
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        jit_shared: *const jit::JitShared,
+        const_strs: &[u64],
+        num: i64,
+        mut first: u64,
+    ) -> bool {
+        loop {
+            if fe.drones.len() > 64 || num >= 0x7000_0000 {
+                sim.error = Some("COMPUTE_FN: more than 64 drones (or 2^30 ops) run only with TFWR_FAST=0".into());
+                return true;
+            }
+            let global_op_count = fe.global_op_count;
+            let running = fe.m_present & !fe.m_await;
+            let mut rm = running & (!fe.m_se | cfn_pending()) & fe.m_in_win & first;
+            first = !0;
+            while rm != 0 {
+                let i = rm.trailing_zeros() as usize;
+                rm &= rm - 1;
+                cfn_run(
+                    sim, fe, cs, prog,
+                    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                    jm,
+                    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                    jit_shared,
+                    const_strs, i, num,
+                );
+                fe.unflushed_ops += unsafe { (*fe.drone_ptrs[i]).op } - fe.ops_run.0[i] as i64;
+                cfn_bits(fe, cs, i, num);
+            }
+
+            // the waits (not when the script names quick_print, which stamps its line with the op count
+            // of the last apply round: the reference steps scaled drones through their waits)
+            if !sim.paused && !prog.uses_quick_print {
+                let mut chk = cs.m_chk & cs.m_cfn & running & fe.m_se & fe.m_in_win & !cs.m_sl;
+                cs.m_chk &= !chk;
+                if chk != 0 && (sim.items[ITEM_POWER] != 0.0 || sim.unlock_fast[UNLOCK_SUNFLOWERS] == 0) {
+                    while chk != 0 {
+                        let i = chk.trailing_zeros() as usize;
+                        chk &= chk - 1;
+                        cfn_skip(sim, fe, cs, i, num, global_op_count);
+                    }
+                }
+                fe.m_special &= !cs.m_cfn;
+                let spec = running & fe.m_special & !fe.m_lonly & !fe.m_lonly_world & !fe.m_anchor & !fe.m_sleep;
+                if spec != 0 {
+                    let ops = fe.ops_run.0;
+                    let _ = skip_busy_waits_fast::<AVX2>(sim, fe, num, global_op_count);
+                    let mut m = spec & (fe.m_anchor | fe.m_sleep);
+                    while m != 0 {
+                        let i = m.trailing_zeros() as usize;
+                        m &= m - 1;
+                        cs.note_start(i, ops[i] as i64);
+                    }
+                }
+            }
+            let (g, eq) = unsafe { min_and_eq_fast::<AVX2>(&fe.ops_run.0, running, fe.m_in_win, fe.drones.len(), num) };
+            fe.global_op_count = g;
+            let num3 = num.min(g);
+            if num3 != global_op_count {
+                sim.add_ops_i64(num3 - global_op_count);
+            }
+            if !sim.paused {
+                if g == cs.tick {
+                    cs.round += 1;
+                } else {
+                    cs.tick = g;
+                    cs.round = 0;
+                }
+                let mut num2: i64 = fe.unflushed_ops;
+                fe.unflushed_ops = 0;
+                let mut di_mask = if g <= num { fe.m_present & !fe.m_await & fe.m_se & fe.m_in_win & eq } else { 0 };
+                let mut remasked = false;
+                while di_mask != 0 && fe.global_op_count <= num {
+                    let di = di_mask.trailing_zeros() as usize;
+                    let bit = 1u64 << di;
+                    di_mask &= di_mask - 1;
+                    if remasked && fe.ops_run.0[di] as i64 > g {
+                        continue;
+                    }
+                    let dp = fe.drone_ptrs[di];
+                    let d = unsafe { &mut *dp };
+                    let tag = d.se_tag;
+                    if tag == SE_NONE {
+                        continue;
+                    }
+                    let scaled = cs.m_cfn & bit != 0;
+                    // (a drone moved ahead is at the read it stands at now)
+                    cs.m_sl &= !bit;
+                    if tag != SE_COLD {
+                        let rb = if !d.ctx_dirty { unsafe { fe.ctxs.get_unchecked(di) }.regs_base() } else { ptr::null_mut() };
+                        let op0 = d.op;
+                        if tag < SE_MOVE {
+                            if scaled {
+                                cfn_take_shift(d);
+                                d.op = d.cfn_u;
+                                apply_pure_read_body(sim, d, di, fe.active_count, rb);
+                                if tag <= SE_GET_WATER {
+                                    d.cfn_k += (d.op - d.cfn_u) << CFN_SHIFT;
+                                } else {
+                                    d.cfn_u = d.op;
+                                }
+                                d.op = cfn_real(d);
+                                if tag == SE_GET_TIME {
+                                    d.time_op = op0;
+                                }
+                            } else {
+                                apply_pure_read_body(sim, d, di, fe.active_count, rb);
+                            }
+                            num2 += d.op - op0;
+                            let nb = !bit;
+                            fe.m_se &= nb;
+                            fe.m_special &= nb;
+                            fe.m_lonly &= nb;
+                            fe.m_lonly_world &= nb;
+                            fe.m_anchor &= nb;
+                            fe.ops_run.0[di] = d.op as i32;
+                            if d.op > num { fe.m_in_win &= nb; }
+                            continue;
+                        }
+                        let (may_wake_spin, may_wake_cell, mut_cell, mut_items, mut_flags) = if fe.watch.has_cell_sleepers || fe.watch.has_spin_sleepers {
+                            fe.watch.hot_action_may_wake(sim, di, tag, d.se_a, d.se_b)
+                        } else {
+                            (false, false, 0xFFFF, 0, 0)
+                        };
+                        let plain_move = tag == SE_MOVE && (sim.fast_move_ok || sim.fast_maze_ok);
+                        let old_od = sim.op_duration;
+                        let ops_res: R<i64> = apply_hot_se::<AVX2>(sim, d, di, fe.active_count, rb);
+                        match ops_res {
+                            Ok(ops_i) => {
+                                if scaled {
+                                    if ops_i <= 1 {
+                                        d.op = op0;
+                                        cfn_take_shift(d);
+                                        d.cfn_u += ops_i;
+                                        d.op = cfn_real(d);
+                                    } else {
+                                        cfn_take_shift(d);
+                                    }
+                                }
+                                num2 += d.op - op0;
+                                let nb = !bit;
+                                fe.m_se &= nb;
+                                fe.m_special &= nb;
+                                fe.m_lonly &= nb;
+                                fe.m_anchor &= nb;
+                                if !(tag == SE_MOVE && sim.fast_move_ok) {
+                                    fe.m_lonly_world = 0;
+                                } else {
+                                    fe.m_lonly_world &= nb;
+                                }
+                                fe.ops_run.0[di] = d.op as i32;
+                                if d.op > num { fe.m_in_win &= nb; }
+                            }
+                            Err(e) => {
+                                remasked = true;
+                                apply_hot_se_err(sim, fe, di, e);
+                            }
+                        }
+                        let od_changed = sim.op_duration != old_od;
+                        let mut need_remask = false;
+                        if (may_wake_spin || od_changed) && !fe.sleepers.is_empty() {
+                            wake_sleepers_fast(sim, fe, g, di);
+                            need_remask = true;
+                        }
+                        if (may_wake_cell || od_changed) && !fe.cell_sleepers.is_empty() {
+                            let eff_mi = if od_changed { u32::MAX } else { fe.watch.item_mask_triggered(sim, mut_items, g, di as i32) };
+                            let need_cell = od_changed
+                                || eff_mi != 0
+                                || (fe.watch.flags & mut_flags) != 0
+                                || (mut_cell == 0xFFFE && fe.watch.cells_any)
+                                || (mut_cell < 1024 && fe.watch.cell_is_watched(mut_cell as usize));
+                            if need_cell {
+                                let (mc, mi, mf) = if od_changed { (0xFFFE, u32::MAX, 0xFF) } else { (mut_cell, eff_mi, mut_flags) };
+                                wake_cell_sleepers_fast(sim, fe, const_strs, g, di, mc, mi, mf);
+                                need_remask = true;
+                            }
+                        }
+                        if cs.m_sl != 0 && (!plain_move || od_changed) {
+                            need_remask |= cfn_wake(
+                                sim, fe, cs, prog,
+                                #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                                jm,
+                                #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                                jit_shared,
+                                const_strs, g, di, num, od_changed,
+                            );
+                        }
+                        if need_remask {
+                            remasked = true;
+                            let after_di = if di < 63 { !0u64 << (di + 1) } else { 0u64 };
+                            di_mask = (fe.m_present & !fe.m_await & fe.m_se & fe.m_in_win) & after_di;
+                        }
+                        continue;
+                    }
+                    let (may_wake_spin, may_wake_cell, mut_cell, mut_items, mut_flags) = if fe.watch.has_cell_sleepers || fe.watch.has_spin_sleepers {
+                        fe.watch.cold_se_may_wake(sim, di, &d.pending_se)
+                    } else {
+                        (false, false, 0xFFFF, 0, 0)
+                    };
+                    remasked = true;
+                    if matches!(d.pending_se, FastSE::Clear) {
+                        cs.m_sl = 0; // (the other drones go)
+                    }
+                    let op0 = d.op;
+                    let old_od = sim.op_duration;
+                    match apply_cold_se_multi(sim, fe, const_strs, di, g, may_wake_spin, may_wake_cell, mut_cell, mut_items, mut_flags, &mut num2, &mut di_mask) {
+                        Ok(true) => return true,
+                        Ok(false) => {
+                            if scaled && !fe.drone_ptrs[di].is_null() {
+                                let d = unsafe { &mut *fe.drone_ptrs[di] };
+                                let ops = d.op - op0;
+                                if ops == 1 {
+                                    d.op = op0;
+                                    cfn_take_shift(d);
+                                    d.cfn_u += 1;
+                                    d.op = cfn_real(d);
+                                    num2 += d.op - op0 - ops;
+                                    fe.sync_bits(di);
+                                }
+                            }
+                            cs.sync(fe);
+                            if cs.m_sl != 0 {
+                                cfn_wake(
+                                    sim, fe, cs, prog,
+                                    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                                    jm,
+                                    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                                    jit_shared,
+                                    const_strs, g, di, num, sim.op_duration != old_od,
+                                );
+                            }
+                            let after_di = if di < 63 { !0u64 << (di + 1) } else { 0u64 };
+                            di_mask = (fe.m_present & !fe.m_await & fe.m_se & fe.m_in_win) & after_di;
+                        }
+                        Err(()) => {
+                            cs.sync(fe);
+                            break;
+                        }
+                    }
+                }
+                if num2 != 0 {
+                    add_power_ops(sim, num2);
+                }
+            }
+            let running = fe.m_present & !fe.m_await;
+            let (g_after, _) = unsafe { min_and_eq_fast::<AVX2>(&fe.ops_run.0, running, fe.m_in_win, fe.drones.len().min(64), num) };
+            fe.global_op_count = g_after;
+            let adv = g_after.min(num) - num3;
+            fe.next_execution_time = sim.current_time + dur_mul_i64(sim.op_duration, g_after - num3);
+            if adv != 0 {
+                sim.add_ops_i64(adv);
+            }
+            if g_after > num || sim.paused {
+                if fe.unflushed_ops != 0 {
+                    let u = fe.unflushed_ops;
+                    fe.unflushed_ops = 0;
+                    add_power_ops(sim, u);
+                }
+                return false;
+            }
+        }
+    }
+
     // ---- Single-Chunk Executor + Persistent Full-Run Fast Loop ------------------------------
     /// Runs one <= 199-op chunk on `fe` (keeping persistent sleepers alive when valid).
     /// Returns `true` if all drones terminated (`stop_program_execution` needed).
@@ -124624,6 +125783,13 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                         fe.win_num = num;
                     }
                     fe.global_op_count = global_op_count;
+                    if cfn_on() && cfn_need() {
+                        // (execute_one_chunk_cfn goes on)
+                        fe.unflushed_ops = d.op - d.last;
+                        d.last = d.op;
+                        fe.sync_bits(di);
+                        return None;
+                    }
                 }
             }
             let need_skip = {
@@ -126140,7 +127306,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         let lut_ok = sim.tweak.compute == 1.0;
 
         // Dedicated single-drone fast loop (outlined to keep multi-drone hot loop tiny in L1i)
-        if fe.active_count == 1 {
+        if fe.active_count == 1 && !(cfn_on() && cfn_need()) {
             if let Some(stop) = execute_one_chunk_single::<AVX2>(
                 sim, fe, prog,
                 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
@@ -126153,6 +127319,8 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                     return true;
                 }
                 chunk_done = true;
+            } else if cfn_on() {
+                num = fe.win_num;
             }
         }
 
@@ -126235,6 +127403,19 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
                         jit_shared,
                         const_strs, num,
+                    );
+                }
+                if cfn_on() && cfn_need() {
+                    // (a held drone's program ended in the pass the others are still in)
+                    let first = !fe.m_hold;
+                    fe.m_hold = 0;
+                    return execute_one_chunk_cfn::<AVX2>(
+                        sim, fe, prog,
+                        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                        jm,
+                        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                        jit_shared,
+                        const_strs, num, first,
                     );
                 }
                 let mut global_op_count = fe.global_op_count;
@@ -126511,6 +127692,18 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                             }
                         }
                     }
+                }
+
+                if cfn_on() && cfn_need() {
+                    fe.m_hold = 0;
+                    return execute_one_chunk_cfn::<AVX2>(
+                        sim, fe, prog,
+                        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                        jm,
+                        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                        jit_shared,
+                        const_strs, num, cfn_pending(),
+                    );
                 }
 
                 // Single-pass (g, eq_mask): skips BOTH min_ops_fast and le_mask_fast on run1 & run0 waves!
@@ -126855,6 +128048,9 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         let mut fe = sim.fast_exec.take().unwrap();
         let prog = fe.prog.clone();
         let const_strs = std::mem::take(&mut fe.const_strs);
+        if cfn_on() {
+            cfn_begin(&fe);
+        }
         fe.clear_sleepers();
         fe.next_use_power_time = i64::MIN;
         for d in fe.drones.iter_mut().flatten() {
@@ -127271,6 +128467,9 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         let const_strs = std::mem::take(&mut fe.const_strs);
         for d in fe.drones.iter_mut().flatten() {
             d.ctx_dirty = true;
+        }
+        if cfn_on() {
+            cfn_begin(&fe);
         }
         fe.m_sched_synced = 0;
         fe.m_sched_se = 0;
@@ -130064,7 +131263,7 @@ item's yield) and reports what each would save. --tweak applies such a change to
 speed=1.2 (every tick), compute=0.8 (everything but actions), grow=0.8 (growth times),
 cost.gold=0.8 (every unlock's cost in that item), yield.hay=1.5 (every harvest of that item; a
 script that infers state from exact counts, such as gold per treasure, can stall).
-Per function: COMPUTE_FN=mixed_ham:0.5 scales interpreter work (not actions) only while that
+Per function: COMPUTE_FN=mixed_ham:0.5 scales interpreter work (not actions or farm reads) only while that
 function is the drone's innermost frame (name:0.5:any: anywhere on its call stack; several
 entries comma-separated); with COMPUTE_FN_MODULE=run_reset_cf it applies only to a renamed copy
 run_reset_cf.py given after the original, so the paired line is that function's compute ceiling.
