@@ -9039,7 +9039,7 @@ def mz_wait_md(goal, per, cost, g0):
 					if c in paths:
 						pk, crp, lpk, _f = paths[c]
 						has_crp = True
-						if lpk <= 7:
+						if lpk <= 6:
 							for d in pk:
 								move(d)
 							cur = c
@@ -9057,7 +9057,7 @@ def mz_wait_md(goal, per, cost, g0):
 						mz_walk(cur, c, 9999)
 						cur = c
 				else:
-					cur, has_crp, crp, oab, oat = mz_walk_off(cur, c, t, 7, ap_p, dmv, paths)
+					cur, has_crp, crp, oab, oat = mz_walk_off(cur, c, t, 6, ap_p, dmv, paths)
 					if oab:
 						cur, ow0, med_st = e_4_d3_w(get_pos_x() + get_pos_y() * 16, home, oat, own_t, own_s, prb, tm, paths, pend_wk, med_st, can_med, 16, 15, 240)
 						if ow0:
