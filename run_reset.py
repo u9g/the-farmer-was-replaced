@@ -15238,10 +15238,10 @@ def cyc_tables(a, b):
 			base_r += cyc_tables(-1, (lo, hi, arg))
 	h3s = []
 	h4s = []
-	for _a0 in (1, 2, 3, 4, 5):
-		h4s.append((_a0, spawn_drone(cyc_tables, 4, (_a0, 1, base_r, z0))))
-	for _a0 in (1, 2, 3, 4, 5):
+	for _a0 in (1, 2, 3, 4, 5, 6):
 		h3s.append((_a0, spawn_drone(cyc_tables, 3, (_a0, 1, base_r, z0))))
+	for _a0 in (1, 2, 3, 4, 5, 6):
+		h4s.append((_a0, spawn_drone(cyc_tables, 4, (_a0, 1, base_r, z0))))
 	for c in cs[1:]:
 		ed += c[5]
 	nx_m = [nx[255]] + nx[:255]
@@ -15249,18 +15249,26 @@ def cyc_tables(a, b):
 	nx_m += nx_m
 	nx_m += nx_m
 	nx_m.append(nx[255])
+	_fb3 = {}
+	_fb4 = {}
+	for _a0, _h in h3s:
+		if not _h:
+			_fb3[_a0] = cyc_tables(3, (_a0, 1, base_r, z0))
+	for _a0, _h in h4s:
+		if not _h:
+			_fb4[_a0] = cyc_tables(4, (_a0, 1, base_r, z0))
 	u3 = z0 + []
 	for _a0, _h in h3s:
 		if _h:
 			u3 += wait_for(_h)
 		else:
-			u3 += cyc_tables(3, (_a0, 1, base_r, z0))
+			u3 += _fb3[_a0]
 	u4 = z0 + []
 	for _a0, _h in h4s:
 		if _h:
 			u4 += wait_for(_h)
 		else:
-			u4 += cyc_tables(4, (_a0, 1, base_r, z0))
+			u4 += _fb4[_a0]
 	ut = [u3, u4]
 	if h_dch:
 		_dch = wait_for(h_dch)
@@ -17458,10 +17466,10 @@ def play():
 					loc_ax, loc_ay = SNAKE_TILE_COORDS_PAIR[ca]
 				while True:
 					n_ch = len(ch_h)
-					if u >= 1280:
-						u -= 1024
+					if u >= 1536:
+						u -= 1280
 						for loc_q in range(n_ch - k - 1, n_ch):
-							ch_h[loc_q] -= 1024
+							ch_h[loc_q] -= 1280
 					ub = u - ch
 					if ca < ch:
 						ca_m = ub + ca
