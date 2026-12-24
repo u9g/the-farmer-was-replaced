@@ -7317,7 +7317,7 @@ def maze_round(requested_size, gold_goal):
 	MAZE_STARTING_GOLD = num_items(ITEM_GOLD)
 	MAZE_START_TIME = get_time()
 	mz_after_exp_live(mz_explore_edges(0, start_tile_owners, maze_size, substance_cost, gold_goal, True), worker_handles, gold_goal, stop_time, drone_count, should_park)
-SNAKE_FREE_PATH_MAX_LEN = 30
+SNAKE_FREE_PATH_MAX_LEN = 28
 SNAKE_LINEAR_CHECK_STEP = 64
 SNAKE_EXTRA_SAFE_TILES = 1
 SNAKE_BOARD_SIZE = 0
@@ -17424,7 +17424,7 @@ def play():
 								sm2_k = sm2 - k
 								t_hs, low, low_hs, hs_ap, l_oc, m, room, p3f, qb1, ax, ay = k, t + 1 - k, 1, l_hs.append, p4_oc, 0, sm2_k, False, -1, loc_ax, loc_ay
 							break
-						if ca_m >= ch_h[tt + 3]:
+						if ca_m >= ch_h[tt + 10]:
 							found = dino_find_dip(ch, ca, ca_m, ub, tail, tt, n_ch, ch_h, k, dch, dca, g_pr)
 							if found:
 								legs, rejoin_u, u_min = found
@@ -17537,28 +17537,6 @@ def play():
 											e = e1
 										ap(u)
 									tt = t8
-								if ca_m >= ch_h[tt + 3]:
-									t4 = tt + 4
-									for tail in ch_h[tt:t4]:
-										nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
-										if k_sd2 >= tail:
-											move(d_nx)
-											u = k_u1
-											e = e1
-										elif tail <= k_sw2m:
-											move(d_sw2)
-											u = k_st2
-											e = e2
-										elif k_sd1 < tail:
-											move(d_sw1)
-											u = k_st1
-											e = e3
-										else:
-											move(d_nx)
-											u = k_u1
-											e = e1
-										ap(u)
-									tt = t4
 							tail = ch_h[tt]
 						else:
 							nd = n_ch < dip_exp
