@@ -8141,7 +8141,7 @@ def dm_worker(wid, w_hi):
 					harvest()
 				plant(ENTITY_BUSH)
 			pf_w = max(160, 655 - min(num_items(ITEM_FERTILIZER) + 6, 74) * 7)
-			if num_items(ITEM_WEIRD_SUBSTANCE) % 16 != st or num_items(ITEM_WATER) <= w_hi - 14 or num_items(ITEM_POWER) < pf_w or num_items(ITEM_WEIRD_SUBSTANCE) <= (1000000 - num_items(ITEM_GOLD)) // 16 + 1536 or not use_item(ITEM_WEIRD_SUBSTANCE, 80):
+			if num_items(ITEM_WEIRD_SUBSTANCE) % 16 != st or num_items(ITEM_WATER) <= w_hi - 14 or num_items(ITEM_POWER) < pf_w or num_items(ITEM_WEIRD_SUBSTANCE) <= (1000000 - num_items(ITEM_GOLD)) // 16 + 640 or not use_item(ITEM_WEIRD_SUBSTANCE, 80):
 				continue
 		else:
 			first_spawn = False
@@ -8171,11 +8171,11 @@ def dm_worker(wid, w_hi):
 					break
 			tr = measure()
 			if tr == home:
-				if num_items(ITEM_POWER) >= pf_w and (ws > 65000 or ws > (1000000 - num_items(ITEM_GOLD)) // 16 + 1536):
+				if num_items(ITEM_POWER) >= pf_w and (ws > 65000 or ws > (1000000 - num_items(ITEM_GOLD)) // 16 + 616):
 					use_item(ITEM_WEIRD_SUBSTANCE, 80)
 			elif tr in adj:
 				d, rd = adj[tr]
-				if can_move(d) and num_items(ITEM_POWER) >= pf_w and (ws > 65000 or ws > (1000000 - num_items(ITEM_GOLD)) // 16 + 1536):
+				if can_move(d) and num_items(ITEM_POWER) >= pf_w and (ws > 65000 or ws > (1000000 - num_items(ITEM_GOLD)) // 16 + 616):
 					move(d)
 					if num_items(ITEM_WEIRD_SUBSTANCE) % 16 == st and measure() == tr:
 						use_item(ITEM_WEIRD_SUBSTANCE, 80)
@@ -8410,7 +8410,7 @@ def dm_check_leg(cells, h_segs, ch, k):
 			dm_shutdown(0)
 			return False
 	g = num_items(ITEM_GOLD)
-	if g >= 1000000 or num_items(ITEM_WEIRD_SUBSTANCE) * 16 + g <= 1028672:
+	if g >= 1000000 or num_items(ITEM_WEIRD_SUBSTANCE) * 16 + g <= 1014336:
 		dm_shutdown(0)
 		return False
 	if h_dm:
@@ -8954,22 +8954,32 @@ def mz16_su(m, c, t, fp):
 						return 1
 		return 0
 	xy = MIXED_GRID_ROUTE_CACHE[16]
-	for _u in (sec, (c,))[m > 9]:
+	if m > 9:
+		if c not in own:
+			if c in sec or len(own) < 22:
+				_kt = xy[c]
+				own[c] = True
+				ot[_kt] = c
+				os[_kt] = c
+				if fp:
+					if c in ps:
+						_p = ps[c]
+						if _p[2] <= 7:
+							fp[_kt] = c, _p[0], _p[1]
+				return 1
+		return 0
+	for _u in sec:
 		if _u not in own:
-			if _u in sec or (m > 9 and len(own) < 22):
-				_in_p = _u in ps
-				if m > 9 or (_in_p and ps[_u][2] <= m):
+			if _u in ps:
+				_p = ps[_u]
+				if _p[2] <= m:
 					_kt = xy[_u]
 					own[_u] = True
 					ot[_kt] = _u
 					os[_kt] = _u
 					if fp:
-						if _in_p:
-							if ps[_u][2] <= 7:
-								_p = ps[_u]
-								fp[_kt] = _u, _p[0], _p[1]
-					if m > 9:
-						return 1
+						if _p[2] <= 7:
+							fp[_kt] = _u, _p[0], _p[1]
 	return 0
 def mz_wait_md(goal, per, cost, g0):
 	global MAZE_CURRENT_TILE
@@ -15442,15 +15452,28 @@ def m6_blk_worker(worker_tasks):
 		r0_c = []
 		r1_c = []
 		x_lt8 = x < 8
-		cx = (x - 8, 7 - x)[x_lt8]
+		if x_lt8:
+			cx = 7 - x
+		else:
+			cx = x - 8
 		cx4, cx8_0, cx12_0, x4, x8, r4b, r8b = cx * 4, cx * 8, cx * 12, x * 4, x * 8, (15 - x) * 4 + 3, (15 - x) * 8 + 7
 		cx8, cx12 = cx8_0 + 4, cx12_0 + 8
 		for y in range(16):
 			sb = y // 4
-			ab, cy = ((7 - sb, 4 * sb + 3 - y), (sb, y - 4 * sb))[x_lt8]
+			if x_lt8:
+				ab = sb
+				cy = y - 4 * sb
+			else:
+				ab = 7 - sb
+				cy = 4 * sb + 3 - y
 			l0 = cx4 + cy
 			bm = bm0_l[l0]
-			c4, c8 = ((r4b - y, r8b - y), (x4 + y - 12, x8 + y - 8))[y >= 8]
+			if y >= 8:
+				c4 = x4 + y - 12
+				c8 = x8 + y - 8
+			else:
+				c4 = r4b - y
+				c8 = r8b - y
 			la1 = cx8 + cy
 			la2 = cx12 + cy
 			pt0 = [None, None, None, None, None, None, None, None]
@@ -15460,42 +15483,58 @@ def m6_blk_worker(worker_tasks):
 				if not pv:
 					dt = r0[loc_sg][bm]
 					ia = rp0_l[bm][l0]
-					s0 = (0, 1)[ia >= 2]
+					if ia >= 2:
+						s0 = 1
+					else:
+						s0 = 0
 					pe = 0, s0, 0, dt, ia, dt[0][:ia], SNAKE_EMPTY_DIR_LIST, _b1, _b2, _sg4, _bt1, _bt2
 					pt0[loc_sg] = pe
 					pt1[loc_sg] = pe
-				elif pv <= 2:
-					_la, _bm, _rp = ((la2, bm2_l, rp2_l), (la1, bm1_l, rp1_l))[pv == 1]
-					bk = _bm[_la]
-					ia = _rp[bk][_la]
-					_p0, _p1 = ((_r2b1[bk], _r2b2[bk]), (_r1b[bk], max(0, ia - 1)))[pv == 1]
-					dt = rby[loc_sg][pv][bk]
-					pe = 1, _p0, _p1, dt, ia, dt[0][:ia], g8t[loc_sg][pv + 1], _b1, _b2, _sg4, _bt1, _bt2
-					pt0[loc_sg] = pe
-					if pv == 1:
-						pt1[loc_sg] = pe
+				elif pv == 1:
+					bk = bm1_l[la1]
+					ia = rp1_l[bk][la1]
+					if ia > 1:
+						_p1 = ia - 1
 					else:
-						pt1[loc_sg] = _dm
+						_p1 = 0
+					dt = rby[loc_sg][1][bk]
+					pe = 1, _r1b[bk], _p1, dt, ia, dt[0][:ia], g8t[loc_sg][2], _b1, _b2, _sg4, _bt1, _bt2
+					pt0[loc_sg] = pe
+					pt1[loc_sg] = pe
+				elif pv == 2:
+					bk = bm2_l[la2]
+					ia = rp2_l[bk][la2]
+					dt = rby[loc_sg][2][bk]
+					pt0[loc_sg] = 1, _r2b1[bk], _r2b2[bk], dt, ia, dt[0][:ia], g8t[loc_sg][3], _b1, _b2, _sg4, _bt1, _bt2
+					pt1[loc_sg] = _dm
 				else:
 					ck = pv - 9
-					loc_ct = (ck - 1) // 2
-					cla = (c4, c8)[ck > 2]
-					bc = bcm[loc_ct][cla]
-					if bc >= 0:
-						dt = cby[ck - 1][bc]
-						ia = cpos[loc_ct][bc][cla]
-						cln = 2 + (ck > 2)
-						_p0 = _cb1[loc_ct][bc]
-						_p1 = (max(0, ia - 1), _cb2[loc_ct][bc])[ck > 2]
-						pe = 1, _p0, _p1, dt, ia, dt[0][:ia], g8t[loc_sg][cln], _b1, _b2, _sg4, _bt1, _bt2
-						pt0[loc_sg] = pe
-						if ck <= 2:
+					if ck <= 2:
+						bc = bcm[0][c4]
+						if bc >= 0:
+							dt = cby[ck - 1][bc]
+							ia = cpos[0][bc][c4]
+							if ia > 1:
+								_p1 = ia - 1
+							else:
+								_p1 = 0
+							pe = 1, _c0b[bc], _p1, dt, ia, dt[0][:ia], g8t[loc_sg][2], _b1, _b2, _sg4, _bt1, _bt2
+							pt0[loc_sg] = pe
 							pt1[loc_sg] = pe
 						else:
+							pt0[loc_sg] = _dm
 							pt1[loc_sg] = _dm
 					else:
-						pt0[loc_sg] = _dm
-						pt1[loc_sg] = _dm
+						loc_ct = (ck - 1) // 2
+						bc = bcm[loc_ct][c8]
+						if bc >= 0:
+							dt = cby[ck - 1][bc]
+							ia = cpos[loc_ct][bc][c8]
+							pt0[loc_sg] = 1, _cb1[loc_ct][bc], _cb2[loc_ct][bc], dt, ia, dt[0][:ia], g8t[loc_sg][3], _b1, _b2, _sg4, _bt1, _bt2
+							pt1[loc_sg] = _dm
+						else:
+							pt0[loc_sg] = _dm
+							pt1[loc_sg] = _dm
 			ab4 = 4 * ab + cy
 			r0_c.append((ab, l0, c4, c8, cx8_0 + ab4, cx12_0 + ab4, pt0))
 			r1_c.append((ab, l0, c4, c8, cx8_0 + ab4, cx12_0 + ab4, pt1))
