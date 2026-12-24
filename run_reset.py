@@ -7318,11 +7318,11 @@ def maze_round(requested_size, gold_goal):
 	MAZE_START_TIME = get_time()
 	mz_after_exp_live(mz_explore_edges(0, start_tile_owners, maze_size, substance_cost, gold_goal, True), worker_handles, gold_goal, stop_time, drone_count, should_park)
 SNAKE_FREE_PATH_MAX_LEN = 30
-SNAKE_LINEAR_CHECK_STEP = 32
+SNAKE_LINEAR_CHECK_STEP = 64
 SNAKE_EXTRA_SAFE_TILES = 1
 SNAKE_BOARD_SIZE = 0
 SNAKE_TOTAL_TILES = 0
-SNAKE_BLOCK_MODE_MIN_LEN = 86
+SNAKE_BLOCK_MODE_MIN_LEN = 88
 SNAKE_LOOP_INDEX_GRID = []
 SNAKE_TILE_X_LIST = []
 SNAKE_TILE_Y_LIST = []
@@ -16197,78 +16197,57 @@ def plan(head_tile, apple_x, apple_y, step_count, tail_free_step, needed_free_ti
 			append_tile = path_tiles.append
 			saved_body_steps = None
 			route_clear = True
-			if neighbors_by_dir:
-				if part1_steps > 1:
-					dir_or_dead_tiles = neighbors_by_dir[part1_dir]
-					part_end_limit = tail_free_step + part1_steps
-					for step_tail_limit in range(sim_tail_limit, part_end_limit):
-						sim_tile = dir_or_dead_tiles[sim_tile]
-						tile_body_step = body_step_table[sim_tile]
-						if tile_body_step >= tail_free_step:
-							if tile_body_step >= step_tail_limit:
-								route_clear = False
-								break
-							if not saved_body_steps:
-								saved_body_steps = []
-							saved_body_steps.append((sim_tile, tile_body_step))
-						append_tile(sim_tile)
-					if not route_clear:
-						continue
-					sim_tail_limit = part_end_limit
-				if part2_steps:
-					dir_or_dead_tiles = neighbors_by_dir[part2_dir]
-					part_end_limit = sim_tail_limit + part2_steps
-					for step_tail_limit in range(sim_tail_limit, part_end_limit):
-						sim_tile = dir_or_dead_tiles[sim_tile]
-						tile_body_step = body_step_table[sim_tile]
-						if tile_body_step >= tail_free_step:
-							if tile_body_step >= step_tail_limit:
-								route_clear = False
-								break
-							if not saved_body_steps:
-								saved_body_steps = []
-							saved_body_steps.append((sim_tile, tile_body_step))
-						append_tile(sim_tile)
-					if not route_clear:
-						continue
-					sim_tail_limit = part_end_limit
-				if part3_steps:
-					dir_or_dead_tiles = neighbors_by_dir[part3_dir]
-					part_end_limit = sim_tail_limit + part3_steps
-					for step_tail_limit in range(sim_tail_limit, part_end_limit):
-						sim_tile = dir_or_dead_tiles[sim_tile]
-						tile_body_step = body_step_table[sim_tile]
-						if tile_body_step >= tail_free_step:
-							if tile_body_step >= step_tail_limit:
-								route_clear = False
-								break
-							if not saved_body_steps:
-								saved_body_steps = []
-							saved_body_steps.append((sim_tile, tile_body_step))
-						append_tile(sim_tile)
-					if not route_clear:
-						continue
-					sim_tail_limit = part_end_limit
-			else:
-				for p_dir, p_st in ((part1_dir, part1_steps - 1), (part2_dir, part2_steps), (part3_dir, part3_steps)):
-					if p_st > 0:
-						part_end_limit = sim_tail_limit + p_st
-						for step_tail_limit in range(sim_tail_limit, part_end_limit):
-							sim_tile = neighbor_table[sim_tile][p_dir]
-							tile_body_step = body_step_table[sim_tile]
-							if tile_body_step >= tail_free_step:
-								if tile_body_step >= step_tail_limit:
-									route_clear = False
-									break
-								if not saved_body_steps:
-									saved_body_steps = []
-								saved_body_steps.append((sim_tile, tile_body_step))
-							append_tile(sim_tile)
-						if not route_clear:
+			if part1_steps > 1:
+				dir_or_dead_tiles = neighbors_by_dir[part1_dir]
+				part_end_limit = tail_free_step + part1_steps
+				for step_tail_limit in range(sim_tail_limit, part_end_limit):
+					sim_tile = dir_or_dead_tiles[sim_tile]
+					tile_body_step = body_step_table[sim_tile]
+					if tile_body_step >= tail_free_step:
+						if tile_body_step >= step_tail_limit:
+							route_clear = False
 							break
-						sim_tail_limit = part_end_limit
+						if not saved_body_steps:
+							saved_body_steps = []
+						saved_body_steps.append((sim_tile, tile_body_step))
+					append_tile(sim_tile)
 				if not route_clear:
 					continue
+				sim_tail_limit = part_end_limit
+			if part2_steps:
+				dir_or_dead_tiles = neighbors_by_dir[part2_dir]
+				part_end_limit = sim_tail_limit + part2_steps
+				for step_tail_limit in range(sim_tail_limit, part_end_limit):
+					sim_tile = dir_or_dead_tiles[sim_tile]
+					tile_body_step = body_step_table[sim_tile]
+					if tile_body_step >= tail_free_step:
+						if tile_body_step >= step_tail_limit:
+							route_clear = False
+							break
+						if not saved_body_steps:
+							saved_body_steps = []
+						saved_body_steps.append((sim_tile, tile_body_step))
+					append_tile(sim_tile)
+				if not route_clear:
+					continue
+				sim_tail_limit = part_end_limit
+			if part3_steps:
+				dir_or_dead_tiles = neighbors_by_dir[part3_dir]
+				part_end_limit = sim_tail_limit + part3_steps
+				for step_tail_limit in range(sim_tail_limit, part_end_limit):
+					sim_tile = dir_or_dead_tiles[sim_tile]
+					tile_body_step = body_step_table[sim_tile]
+					if tile_body_step >= tail_free_step:
+						if tile_body_step >= step_tail_limit:
+							route_clear = False
+							break
+						if not saved_body_steps:
+							saved_body_steps = []
+						saved_body_steps.append((sim_tile, tile_body_step))
+					append_tile(sim_tile)
+				if not route_clear:
+					continue
+				sim_tail_limit = part_end_limit
 			sim_tail_limit -= 1
 			sim_step = step_count
 			for visited_tile in path_tiles:
