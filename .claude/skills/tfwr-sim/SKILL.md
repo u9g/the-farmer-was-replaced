@@ -11,7 +11,7 @@ A plain-Rattle port, generated from `tfwr_sim.rs` with byte-identical output (JI
 
 - Run `--help` for CLI flags.
 - Search `env::var` in `tfwr_sim.rs` for diagnostic and oracle environment variables.
-- Check the header docstring of each companion script in this folder (`mutsearch.py`, `cov_report.py`, `cov_time.py`, `cov_count.py`, `cov_set.py`, `rarecheck.py`, `rarecheck_test.py`, `unlock_var.py`, `unlock_dist.py`, `unlock_order_dp.py`, `flame_html.py`, `cactus_prof_ceil.py`, `snake_model.py`, `snake_free_ref.py`, `watch_save.py`, `sample_report.py`) for usage.
+- Check the header docstring of each companion script in this folder (`mutsearch.py`, `cov_report.py`, `cov_time.py`, `cov_count.py`, `cov_set.py`, `rarecheck.py`, `rarecheck_test.py`, `trace_test.py`, `unlock_var.py`, `unlock_dist.py`, `unlock_order_dp.py`, `flame_html.py`, `cactus_prof_ceil.py`, `snake_model.py`, `snake_free_ref.py`, `watch_save.py`, `sample_report.py`) for usage.
 
 ## Benchmarking Workflow
 
@@ -37,6 +37,29 @@ A plain-Rattle port, generated from `tfwr_sim.rs` with byte-identical output (JI
 - A run may take 60 s of its own CPU time (`TFWR_CHECK_CPU_S`), so a loaded machine is not reported as a hang; a failed or crashed run does not stop the others.
 - `rarecheck_test.py SCRIPT.py` checks the shortcut for local edits on random mutants against full runs. Run it after changing the probes or the region logic.
 - Do not run tens of thousands of seeds in one simulator process: its memory grows by ~0.6 MB per run (`rarecheck.py` starts a new one every 1,024 seeds).
+
+## What Happens Inside One Run (`--trace`)
+
+Do not add `quick_print` to a copy (it takes ticks, so the run shifts, and `run_reset.py` has no AST nodes to spare), and do not rebuild the simulator with an `eprintln!` in it. `--trace DIRECTIVE` answers in 0.5–1.5 s per seed, on the script as it is:
+
+```bash
+S="cargo +nightly -Zscript .claude/skills/tfwr-sim/tfwr_sim.rs run_reset.py --leaderboard fastest_reset --seeds 1 --seed 40002652 --sync"
+$S --trace 'crash on'                                    # a failing seed: every drone's position, calls and variables
+$S --trace 'events maze,harvest; from 1060'              # who harvested what, which action ended a maze
+$S --trace 'watch SNAKE_TILE_OCCUPIED_UNTIL[256]'        # every change of a list element, with the line that made it
+$S --trace 'watch get_entity_type(1,13); from 1060'      # the same for a cell of the farm, or num_items(Items.Gold)
+$S --trace 'at 9695 if home == 202: cur, goal, own; drones 7'   # values just before a line, at no ticks
+$S --trace 'at mz_serve3: caller(); ret _free_slot_13'   # calls and what they return
+```
+
+`--help` lists every directive. Lines go to stderr, sorted by game time, as `time drone (x,y) line function: ...`.
+
+- **The run is not changed, and the last line says so:** the seed also runs untraced on the fast path, and the two are compared (time, error, items, unlock times, prints). The traced one is the reference interpreter's. If the last line is a WARNING, the two interpreters differ on that seed (rare) and the trace shows the reference's run.
+- **A watch follows each drone's own copy** of a global. A name the drone's code never mentions is not copied to it and cannot be read there. A small list can be watched as a whole (its text is made at every write, up to 64 KB); of a large one watch an element or `len(...)`.
+- **Not shown:** wait-loop passes the simulator skips, and anything in a run that fails on the fast path only.
+- With `--seeds N` it traces every seed (a leaderboard command stops at its first failing run); add `from`/`to`, `drones`, `if` or `limit`.
+- `trace_test.py` checks all this on many seeds. Run it after changing the interpreter loop, `Compiler` or `mod rtrace`.
+- **If the simulator source itself has to change** for a look inside: `dev_run.sh COPY.rs ARGS...` builds without optimisation in about 27 s (the shared build takes 4–6 min) and runs. Output is the same; a seed takes ~1 s instead of 0.1 s, or 3 s with `TFWR_FAST=0`. An incremental build is no faster to speak of (18–28 s): half of the time is type-checking one huge function.
 
 ## Shared Build Cache & PGO (`cargo_shim.sh`)
 

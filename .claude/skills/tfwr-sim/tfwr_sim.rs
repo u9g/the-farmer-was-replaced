@@ -11170,6 +11170,8 @@ struct Code {
     root: std::rc::Weak<Node>,
     /// COVERAGE=<path>: per-op execution counts (None when coverage is off)
     cov: Option<Rc<CovRec>>,
+    /// --trace: the trace points in it (None without any)
+    marks: Option<Box<rtrace::Marks>>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -12428,6 +12430,19 @@ fn op_node(op: &Op) -> Option<*const Node> {
     }
 }
 
+/// op_node, also for the instructions that keep their nodes in the code's tables
+fn op_src_node(op: &Op, calls: &[CallSite], fused: &[(Opnd, Opnd)]) -> Option<*const Node> {
+    match op {
+        Op::CallF(k) => calls.get(*k as usize).map(|c| c.cn),
+        // a fused store: its value operand (the StoreAssign after it is only a fallback)
+        Op::StoreF(k) => match fused.get(*k as usize).map(|f| f.0) {
+            Some(Opnd::Load(n, _)) | Some(Opnd::Lit(n, _, _)) => Some(n),
+            _ => None,
+        },
+        _ => op_node(op),
+    }
+}
+
 fn cov_make(node: &Rc<Node>, ops: &[Op], calls: &[CallSite], fused: &[(Opnd, Opnd)]) -> Option<Rc<CovRec>> {
     if !cov_on() {
         return None;
@@ -12441,16 +12456,7 @@ fn cov_make(node: &Rc<Node>, ops: &[Op], calls: &[CallSite], fused: &[(Opnd, Opn
     let mut lines = Vec::with_capacity(ops.len());
     for op in ops {
         let mut last = 0u32;
-        let n = match op {
-            Op::CallF(k) => calls.get(*k as usize).map(|c| c.cn),
-            // a fused store: its value operand (the StoreAssign after it is only a fallback)
-            Op::StoreF(k) => match fused.get(*k as usize).map(|f| f.0) {
-                Some(Opnd::Load(n, _)) | Some(Opnd::Lit(n, _, _)) => Some(n),
-                _ => None,
-            },
-            _ => op_node(op),
-        };
-        if let Some(p) = n {
+        if let Some(p) = op_src_node(op, calls, fused) {
             if !p.is_null() && !(matches!(node_ref(p).kind, NK::Seq) && node_ref(p).word_end == 0) {
                 last = line(p);
             }
@@ -12626,6 +12632,8 @@ struct Compiler {
     loops: Vec<(Vec<usize>, Vec<usize>)>,
     /// an Eb not yet emitted: dropped if the next instruction does its own Eb (see emit)
     pending_eb: Option<(*const Node, u32)>,
+    /// --trace: where each statement (and each later pass of a loop) begins
+    stmts: Option<Vec<(usize, *const Node)>>,
 }
 
 impl Compiler {
@@ -12732,8 +12740,18 @@ impl Compiler {
         }
     }
 
+    #[inline]
+    fn mark(&mut self, np: *const Node) {
+        if let Some(v) = &mut self.stmts {
+            v.push((self.ops.len(), np));
+        }
+    }
+
     fn stmt(&mut self, node: &Rc<Node>, depth: u32) {
         let np = Rc::as_ptr(node);
+        if !matches!(node.kind, NK::Seq) {
+            self.mark(np);
+        }
         match &node.kind {
             NK::Seq => {
                 for slot in node.slots.iter() {
@@ -12757,6 +12775,7 @@ impl Compiler {
                 }
                 self.eb(np, depth);
                 let (en, ed) = self.pending_eb.take().unwrap();
+                self.mark(np);
                 if ed < 1000 {
                     self.ops.push(Op::EbJump(en, ed, next as u32));
                 } else {
@@ -12895,6 +12914,7 @@ impl Compiler {
             self.eb(np, depth);
             let (en, ed) = self.pending_eb.take().unwrap();
             self.ops.push(Op::YpE(en, ed));
+            self.mark(np);
             // later passes
             if wait_name.is_some() || items_spin {
                 if lit_k.is_none() {
@@ -13221,7 +13241,7 @@ fn code_of(node: &Rc<Node>) -> Rc<Code> {
 /// (kept out of line: the interpreter loop stays small)
 #[inline(never)]
 fn compile(node: &Rc<Node>) -> Rc<Code> {
-    let mut c = Compiler { ops: Vec::new(), fused: Vec::new(), calls: Vec::new(), consts: Vec::new(), strs: Vec::new(), loops: Vec::new(), pending_eb: None };
+    let mut c = Compiler { ops: Vec::new(), fused: Vec::new(), calls: Vec::new(), consts: Vec::new(), strs: Vec::new(), loops: Vec::new(), pending_eb: None, stmts: rtrace::enabled().then(Vec::new) };
     match &node.kind {
         NK::Function { .. } => {
             let np = Rc::as_ptr(node);
@@ -13248,7 +13268,8 @@ fn compile(node: &Rc<Node>) -> Rc<Code> {
     c.flush_eb();
     // (the code holds the tree only weakly: the tree holds the code)
     let cov = cov_make(node, &c.ops, &c.calls, &c.fused);
-    Rc::new(Code { ops: c.ops, fused: c.fused, consts: c.consts, strs: c.strs, calls: c.calls, root: Rc::downgrade(node), cov })
+    let marks = c.stmts.as_ref().and_then(|s| rtrace::marks(node, &c.ops, s));
+    Rc::new(Code { ops: c.ops, fused: c.fused, consts: c.consts, strs: c.strs, calls: c.calls, root: Rc::downgrade(node), cov, marks })
 }
 
 enum FrameKind {
@@ -13822,6 +13843,12 @@ fn vm_run(st: &StRef, vm: &mut Vm) {
     }
     let r = vm_loop(st, vm);
     PASS_CUR.with(|c| c.set((0, std::ptr::null_mut())));
+    if rtrace::on() {
+        rtrace::stopped(st, vm);
+        if r.is_err() {
+            rtrace::failing(st, vm);
+        }
+    }
     match r {
         Ok(()) => {}
         Err(c) => {
@@ -13935,13 +13962,20 @@ fn vm_loop(st: &StRef, vm: &mut Vm) -> Res {
             }};
         }
         let cov = code.cov.as_ref();
+        let traced = rtrace::on();
+        let looked_at = cov.is_some() || traced;
         loop {
             // matched in place (the code never changes while it runs): no copy of the
             // instruction to the stack before the dispatch
             let op: &Op = &ops[pc];
-            if let Some(c) = cov {
-                let x = &c.counts[pc];
-                x.set(x.get() + 1);
+            if looked_at {
+                if let Some(c) = cov {
+                    let x = &c.counts[pc];
+                    x.set(x.get() + 1);
+                }
+                if traced {
+                    rtrace::step(st, vm, code, pc);
+                }
             }
             pc += 1;
             match *op {
@@ -24883,6 +24917,9 @@ impl Sim {
         if self.audit.is_some() {
             self.audit_maze_end();
         }
+        if rtrace::on() {
+            rtrace::maze(self, "the maze goes", corner.0, corner.1, size);
+        }
         let end_soil = maze_end_soil(size);
         let fast_regrow = self.fast_plant_ok && !end_soil;
         self.skip_wall_sync = true;
@@ -25276,6 +25313,9 @@ impl Sim {
             let b = self.ent(bush);
             (b.x as i32, b.y as i32)
         };
+        if rtrace::on() {
+            rtrace::maze(self, "a maze grows from the bush", pos.0, pos.1, desired_size);
+        }
         let mut num = 1;
         let mut v = pos;
         let mut v2 = (-1, -1);
@@ -25711,6 +25751,9 @@ impl Sim {
             b.set_repositioning(true);
             (b.x as i32, b.y as i32, ex.maze_size)
         };
+        if rtrace::on() {
+            rtrace::maze(self, "the treasure moves away from", tx, ty, size_i);
+        }
         if (tx as u32) < (self.wx as u32) && (ty as u32) < (self.wy as u32) {
             let ci = (tx + self.wx * ty) as usize;
             let c = unsafe { self.cells.get_unchecked_mut(ci) };
@@ -29877,6 +29920,9 @@ impl Sim {
                 Some(ex) => ex.global_op_count,
                 None => return,
             };
+            if rtrace::on() {
+                rtrace::tick(self);
+            }
             {
                 // Running a drone's program touches only its own state, never the drone list.
                 let ex = self.execution.as_ref().unwrap();
@@ -29981,7 +30027,11 @@ impl Sim {
                         if self.prof.is_some() {
                             self.prof_before(num6, &s);
                         }
+                        let seen = if rtrace::on() { rtrace::before(self, num6, &s) } else { None };
                         let applied = self.apply_side_effect(num6);
+                        if let Some(b) = seen {
+                            rtrace::after(self, &s, b);
+                        }
                         if self.prof.is_some() {
                             self.prof_after(num6, &s, applied.is_ok());
                         }
@@ -31161,6 +31211,9 @@ impl Sim {
                     Some(n) => format!("{}.py line {}", n.file.name, n.file.line_of(n.word_start)),
                     None => "?".into(),
                 };
+                if rtrace::on() {
+                    rtrace::crash(self, drone_id, &format!("{} (drone {}): {}", place, drone_id, msg));
+                }
                 self.error = Some(format!("{} (drone {}): {}", place, drone_id, msg));
                 self.has_error = true;
                 self.paused = true;
@@ -36028,6 +36081,13 @@ mod check {
 }
 
 fn run_once(cfg: &Config, seed: i32) -> R<RunResult> {
+    if rtrace::enabled() {
+        return rtrace::run(cfg, seed);
+    }
+    run_once_untraced(cfg, seed)
+}
+
+fn run_once_untraced(cfg: &Config, seed: i32) -> R<RunResult> {
     if check::on() {
         check::begin();
         let r = run_once_inner(cfg, seed);
@@ -36055,6 +36115,1392 @@ fn run_once(cfg: &Config, seed: i32) -> R<RunResult> {
     tr_harvest_run();
     lap_harvest_run();
     r
+}
+
+/// --trace SPEC (repeatable; `;` or a new line separates directives, @file reads them from a file):
+/// what happens inside a run, without changing it. The traced run is the reference interpreter's
+/// (as with TFWR_FAST=0) with a look at the drone's state between two bytecode instructions: no
+/// ticks, no yields, no AST nodes. The same seed also runs untraced, the normal way, and the two
+/// results are compared. USAGE lists the directives. Not in the game; off, nothing here runs.
+mod rtrace {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[derive(Clone, PartialEq)]
+    enum Loc {
+        Lines(u32, u32),
+        Fn(String),
+    }
+    #[derive(Clone, Copy, PartialEq)]
+    enum Kind {
+        /// before the statement on a line begins, or a function's body
+        At,
+        /// a function returns
+        Ret,
+        /// a value changed
+        Watch,
+        /// actions, by EV_* mask
+        Events(u32),
+    }
+    /// one directive, as text (threads parse the expressions for themselves)
+    struct Dir {
+        text: String,
+        kind: Kind,
+        /// (module, where); None: the measured script
+        locs: Vec<(Option<String>, Loc)>,
+        cond: Option<String>,
+        exprs: Vec<String>,
+    }
+    struct Spec {
+        dirs: Vec<Dir>,
+        from: f64,
+        to: f64,
+        drones: Option<Vec<usize>>,
+        limit: usize,
+        width: usize,
+        dumps: Vec<f64>,
+        crash: bool,
+    }
+
+    const EV: &[&str] =
+        &["harvest", "maze", "unlock", "spawn", "end", "clear", "hat", "plant", "use", "swap", "till", "move", "wait", "print"];
+    const EV_DEFAULT: u32 = 0b111_1111;
+    const EV_MAZE: u32 = 1 << 1;
+
+    static SPEC: std::sync::OnceLock<Spec> = std::sync::OnceLock::new();
+    static ENABLED: AtomicBool = AtomicBool::new(false);
+
+    fn ident(s: &str) -> bool {
+        !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_') && !s.starts_with(|c: char| c.is_ascii_digit())
+    }
+    /// s cut at every `sep` outside brackets and quotes
+    fn split_top(s: &str, sep: char) -> Vec<String> {
+        let (mut out, mut cur, mut depth, mut quote) = (Vec::new(), String::new(), 0i32, None);
+        for c in s.chars() {
+            match quote {
+                Some(q) => {
+                    if c == q {
+                        quote = None;
+                    }
+                }
+                None => match c {
+                    '"' | '\'' => quote = Some(c),
+                    '(' | '[' | '{' => depth += 1,
+                    ')' | ']' | '}' => depth -= 1,
+                    _ if c == sep && depth == 0 => {
+                        out.push(std::mem::take(&mut cur));
+                        continue;
+                    }
+                    _ => {}
+                },
+            }
+            cur.push(c);
+        }
+        out.push(cur);
+        out
+    }
+    /// "head if cond" -> (head, cond)
+    fn split_if(s: &str) -> (String, Option<String>) {
+        let s = s.trim();
+        if let Some(c) = s.strip_prefix("if ") {
+            return (String::new(), Some(c.trim().to_string()));
+        }
+        match s.find(" if ") {
+            Some(i) => (s[..i].trim().to_string(), Some(s[i + 4..].trim().to_string())),
+            None => (s.to_string(), None),
+        }
+    }
+    fn parse_loc(s: &str) -> R<(Option<String>, Loc)> {
+        let (m, w) = match s.split_once('@') {
+            Some((m, w)) => (Some(m.trim_end_matches(".py").to_string()), w),
+            None => (None, s),
+        };
+        let num = |x: &str| x.trim().parse::<u32>().ok().filter(|n| *n > 0);
+        if let Some((a, b)) = w.split_once('-') {
+            if let (Some(a), Some(b)) = (num(a), num(b)) {
+                if a <= b {
+                    return Ok((m, Loc::Lines(a, b)));
+                }
+            }
+        }
+        match num(w) {
+            Some(n) => Ok((m, Loc::Lines(n, n))),
+            None if ident(w) => Ok((m, Loc::Fn(w.to_string()))),
+            None => Err(format!("'{}' is neither a line, a range of lines nor a function", s)),
+        }
+    }
+
+    /// parses the --trace values; an error says which directive is wrong
+    pub fn init(args: &[String]) -> R<()> {
+        let mut text = String::new();
+        for a in args {
+            match a.strip_prefix('@') {
+                Some(p) => text.push_str(&std::fs::read_to_string(p).map_err(|e| format!("--trace: cannot read {}: {}", p, e))?),
+                None => text.push_str(a),
+            }
+            text.push('\n');
+        }
+        let mut sp = Spec {
+            dirs: Vec::new(),
+            from: f64::NEG_INFINITY,
+            to: f64::INFINITY,
+            drones: None,
+            limit: 100,
+            width: 160,
+            dumps: Vec::new(),
+            crash: true,
+        };
+        for line in text.lines() {
+            if line.trim_start().starts_with('#') {
+                continue;
+            }
+            for d in split_top(line, ';') {
+                let d = d.trim();
+                if d.is_empty() {
+                    continue;
+                }
+                parse_dir(d, &mut sp).map_err(|e| format!("--trace '{}': {}", d, e))?;
+            }
+        }
+        // a look at every expression here, so that a typo fails before anything runs
+        compile_spec(&sp)?;
+        let _ = SPEC.set(sp);
+        ENABLED.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn parse_dir(d: &str, sp: &mut Spec) -> R<()> {
+        let (word, rest) = d.split_once(char::is_whitespace).unwrap_or((d, ""));
+        let rest = rest.trim();
+        let (word, scope) = match word.split_once('@') {
+            Some((w, s)) => (w, Some(s)),
+            None => (word, None),
+        };
+        if scope.is_some() && word != "watch" {
+            return Err("only watch takes @function".into());
+        }
+        let secs = |s: &str| s.trim().parse::<f64>().map_err(|_| format!("'{}' is not a time in seconds", s));
+        let count = |s: &str| s.trim().parse::<usize>().map_err(|_| format!("'{}' is not a whole number", s));
+        match word {
+            "at" | "ret" => {
+                let parts = split_top(rest, ':');
+                let (locs, cond) = split_if(&parts[0]);
+                let exprs = parts[1..].join(":");
+                let locs = locs.split(',').map(|l| parse_loc(l.trim())).collect::<R<Vec<_>>>()?;
+                if word == "ret" && locs.iter().any(|l| !matches!(l.1, Loc::Fn(_))) {
+                    return Err("ret takes functions".into());
+                }
+                let exprs = split_top(&exprs, ',').into_iter().map(|e| e.trim().to_string()).filter(|e| !e.is_empty()).collect();
+                sp.dirs.push(Dir { text: d.to_string(), kind: if word == "at" { Kind::At } else { Kind::Ret }, locs, cond, exprs });
+            }
+            "watch" => {
+                let (e, cond) = split_if(rest);
+                if e.is_empty() {
+                    return Err("watch needs an expression".into());
+                }
+                let locs = scope.map(parse_loc).transpose()?.into_iter().collect::<Vec<_>>();
+                if locs.iter().any(|l| !matches!(l.1, Loc::Fn(_))) {
+                    return Err("watch@ takes a function".into());
+                }
+                sp.dirs.push(Dir { text: d.to_string(), kind: Kind::Watch, locs, cond, exprs: vec![e] });
+            }
+            "events" => {
+                let (kinds, cond) = split_if(rest);
+                let mut mask = 0;
+                for k in kinds.split(|c: char| c == ',' || c.is_whitespace()).filter(|k| !k.is_empty()) {
+                    mask |= match k {
+                        "all" => u32::MAX,
+                        "default" => EV_DEFAULT,
+                        _ => 1 << EV.iter().position(|e| *e == k).ok_or_else(|| format!("no event '{}' (all, default, {})", k, EV.join(", ")))?,
+                    };
+                }
+                let mask = if mask == 0 { EV_DEFAULT } else { mask };
+                sp.dirs.push(Dir { text: d.to_string(), kind: Kind::Events(mask), locs: Vec::new(), cond, exprs: Vec::new() });
+            }
+            "dump" => {
+                for t in rest.split(',') {
+                    sp.dumps.push(secs(t)?);
+                }
+                sp.dumps.sort_by(|a, b| a.total_cmp(b));
+            }
+            "crash" if rest == "on" || rest == "off" => sp.crash = rest == "on",
+            "from" => sp.from = secs(rest)?,
+            "to" => sp.to = secs(rest)?,
+            "drones" => sp.drones = Some(rest.split(',').map(count).collect::<R<Vec<_>>>()?),
+            "limit" => sp.limit = count(rest)?.max(1),
+            "width" => sp.width = count(rest)?.max(8),
+            _ => return Err("expected at, ret, watch, events, dump, crash on|off, from, to, drones, limit or width".into()),
+        }
+        Ok(())
+    }
+
+    /// a directive with its expressions parsed
+    struct CDir {
+        kind: Kind,
+        locs: Vec<(Option<String>, Loc)>,
+        cond: Option<Rc<Node>>,
+        exprs: Vec<(String, Rc<Node>)>,
+        /// a watch of the farm or the stock alone: looked at around every action, not in a drone
+        world: bool,
+    }
+    struct CSpec {
+        dirs: Vec<CDir>,
+        watches: Vec<usize>,
+        worlds: Vec<usize>,
+        events: Vec<usize>,
+    }
+    const WORLD_FNS: &[&str] = &["num_items", "num_unlocked", "num_drones", "max_drones", "get_world_size"];
+    const CELL_FNS: &[&str] = &["get_entity_type", "can_harvest", "get_ground_type", "get_water", "measure"];
+    const DRONE_FNS: &[&str] = &["get_time", "get_tick_count", "get_pos_x", "get_pos_y", "drone_id", "locals", "caller"];
+    const PURE_FNS: &[&str] = &["len", "abs", "min", "max", "str"];
+
+    fn args_of(n: &Node) -> &[Rc<Node>] {
+        match n.slots.get(1) {
+            Some(a) if matches!(a.kind, NK::Seq) => &a.slots,
+            Some(_) => &n.slots[1..2],
+            None => &[],
+        }
+    }
+    /// checks what eval can do with an expression; true: it needs a drone (a name, a position)
+    fn check(n: &Rc<Node>) -> R<bool> {
+        let mut any = false;
+        match &n.kind {
+            NK::Value(_) => return Ok(true),
+            NK::Literal(_) => {}
+            NK::Call => {
+                let name = match &n.slots[0].kind {
+                    NK::Value(f) => f.clone(),
+                    _ => return Err("only plain functions can be called here".into()),
+                };
+                let args = args_of(n);
+                let f = &*name;
+                if DRONE_FNS.contains(&f) {
+                    any = true;
+                } else if CELL_FNS.contains(&f) {
+                    if !matches!(args.len(), 0 | 2) {
+                        return Err(format!("{}() takes nothing (the drone's cell) or x, y here", f));
+                    }
+                    any = args.is_empty();
+                } else if !WORLD_FNS.contains(&f) && !PURE_FNS.contains(&f) {
+                    let all = [WORLD_FNS, CELL_FNS, DRONE_FNS, PURE_FNS].concat().join(", ");
+                    return Err(format!("{}() cannot be called here (only {})", f, all));
+                }
+                for a in args {
+                    any |= check(a)?;
+                }
+            }
+            NK::Binary(_, _, BOp::Dot) => {
+                if !matches!((&n.slots[0].kind, &n.slots[1].kind), (NK::Literal(V::Bag(_)), NK::Value(_))) {
+                    return Err("`.` works on Items, Entities, Grounds, Unlocks and Hats only".into());
+                }
+            }
+            NK::Seq | NK::Binary(..) | NK::Unary(_) | NK::Comparison(..) | NK::Bracket | NK::List | NK::Tuple => {
+                for s in n.slots.iter() {
+                    any |= check(s)?;
+                }
+            }
+            _ => return Err("not an expression a trace can read".into()),
+        }
+        Ok(any)
+    }
+    fn expr(text: &str) -> R<(Rc<Node>, bool)> {
+        let bad = |e: String| format!("--trace expression '{}': {}", text, e);
+        let t = parse_source("--trace", &format!("{}\n", text)).map_err(bad)?;
+        let e = match &t.kind {
+            NK::Seq if t.slots.len() == 1 => t.slots[0].clone(),
+            NK::Seq => return Err(bad("one expression expected".into())),
+            _ => t.clone(),
+        };
+        let d = check(&e).map_err(bad)?;
+        Ok((e, d))
+    }
+    fn compile_spec(sp: &Spec) -> R<CSpec> {
+        let mut c = CSpec { dirs: Vec::new(), watches: Vec::new(), worlds: Vec::new(), events: Vec::new() };
+        for (i, d) in sp.dirs.iter().enumerate() {
+            let mut drone = false;
+            let mut exprs = Vec::new();
+            for e in &d.exprs {
+                let (n, dr) = expr(e)?;
+                drone |= dr;
+                exprs.push((e.clone(), n));
+            }
+            let cond = match &d.cond {
+                Some(e) => {
+                    let (n, dr) = expr(e)?;
+                    drone |= dr;
+                    Some(n)
+                }
+                None => None,
+            };
+            let world = d.kind == Kind::Watch && !drone && d.locs.is_empty();
+            match d.kind {
+                Kind::Watch if world => c.worlds.push(i),
+                Kind::Watch => c.watches.push(i),
+                Kind::Events(_) => c.events.push(i),
+                _ => {}
+            }
+            c.dirs.push(CDir { kind: d.kind, locs: d.locs.clone(), cond, exprs, world });
+        }
+        Ok(c)
+    }
+
+    /// what a watched value was, without holding on to it
+    #[derive(PartialEq, Clone)]
+    enum Snap {
+        Num(u64),
+        Plain(u8, usize),
+        Text(String),
+    }
+    const WATCH_MAX: usize = 1 << 16;
+    fn snap(v: &V) -> R<Snap> {
+        Ok(match v {
+            V::Num(x) => Snap::Num(x.to_bits()),
+            V::None => Snap::Plain(0, 0),
+            V::Bool(b) => Snap::Plain(1, *b as usize),
+            V::Const(n, s) => Snap::Plain(2 + *n, s.as_ptr() as usize),
+            V::Dir(d) => Snap::Plain(20, *d as usize),
+            _ => {
+                let mut s = String::new();
+                if !write(v, &mut s, WATCH_MAX, 0) {
+                    return Err("too large to watch as a whole: watch an element or len()".into());
+                }
+                Snap::Text(s)
+            }
+        })
+    }
+
+    #[derive(Default)]
+    struct DirState {
+        hits: u64,
+        tail: VecDeque<(f64, u64, String)>,
+        cond_err: Option<String>,
+        /// why a watched value could not be read, the last time that happened
+        read_err: String,
+    }
+    #[derive(Default)]
+    struct Run {
+        lines: Vec<(f64, u64, String)>,
+        seq: u64,
+        dirs: Vec<DirState>,
+        /// (drone, watch) -> the value and its text
+        watch: FxMap<(u32, u32), (Snap, String)>,
+        dumps: usize,
+        crashed: bool,
+        /// the failing drone's calls, kept from before its frames are cleared
+        fail_calls: Option<(i32, String)>,
+        acting: usize,
+        /// drones (by CowCtx::uid) whose first values are known
+        seen: HashSet<u32>,
+    }
+
+    /// 0: not traced, 1: the reference without a trace, 2: traced
+    thread_local! {
+        static MODE: Cell<u8> = const { Cell::new(0) };
+        static RUN: RefCell<Run> = RefCell::new(Run::default());
+        static SIM: Cell<*const Sim> = const { Cell::new(std::ptr::null()) };
+        static COMP: Cell<Option<&'static CSpec>> = const { Cell::new(None) };
+        /// the op count the drone's last instruction began at
+        /// that instruction only read (see only_reads); false when the drone starts or goes on
+        static LAST_READS: Cell<bool> = const { Cell::new(false) };
+        static NEWEST: Cell<u32> = const { Cell::new(0) };
+        static LAST_OP: Cell<f64> = const { Cell::new(0.0) };
+    }
+    #[inline(always)]
+    pub fn on() -> bool {
+        ENABLED.load(Ordering::Relaxed) && MODE.with(|m| m.get()) == 2
+    }
+    /// this run must use the reference interpreter
+    pub fn reference() -> bool {
+        ENABLED.load(Ordering::Relaxed) && MODE.with(|m| m.get()) != 0
+    }
+    pub fn enabled() -> bool {
+        ENABLED.load(Ordering::Relaxed)
+    }
+    fn spec() -> &'static Spec {
+        SPEC.get().unwrap()
+    }
+    fn comp() -> &'static CSpec {
+        COMP.with(|c| match c.get() {
+            Some(s) => s,
+            None => {
+                // (one per thread, for as long as the command runs)
+                let s: &'static CSpec = Box::leak(Box::new(compile_spec(spec()).expect("checked by init")));
+                c.set(Some(s));
+                s
+            }
+        })
+    }
+
+    // ---- where statements are -------------------------------------------------------------
+
+    /// a code's trace points: by_pc[pc] is 0, or 1 + the index in lists of the directives there
+    pub struct Marks {
+        by_pc: Vec<u16>,
+        lists: Vec<Vec<u16>>,
+    }
+    /// the line a statement starts on
+    fn stmt_line(n: &Node) -> u32 {
+        fn walk(n: &Node, lo: &mut u32) {
+            if !(matches!(n.kind, NK::Seq) && n.word_start == 0 && n.word_end == 0) {
+                *lo = (*lo).min(n.file.line_of(n.word_start) as u32);
+            }
+            for s in n.slots.iter() {
+                walk(s, lo);
+            }
+        }
+        match n.kind {
+            NK::Branch(_) | NK::For | NK::Def(..) | NK::Function { .. } => n.file.line_of(n.word_start) as u32,
+            _ => {
+                let mut lo = u32::MAX;
+                walk(n, &mut lo);
+                lo
+            }
+        }
+    }
+    thread_local! {
+        static MAIN_MODULE: RefCell<String> = RefCell::new(String::new());
+    }
+    fn in_module(m: &Option<String>, file: &str) -> bool {
+        match m {
+            Some(m) => m == file,
+            None => MAIN_MODULE.with(|x| *x.borrow() == file),
+        }
+    }
+    /// Compiler: the marks of a finished code, from its statements' places
+    pub fn marks(root: &Node, ops: &[Op], stmts: &[(usize, *const Node)]) -> Option<Box<Marks>> {
+        let c = comp();
+        let file = root.file.name.as_str();
+        let mut m = Marks { by_pc: vec![0; ops.len() + 1], lists: Vec::new() };
+        let mut add = |pc: usize, d: usize| {
+            let k = m.by_pc[pc] as usize;
+            if k == 0 {
+                m.lists.push(vec![d as u16]);
+                m.by_pc[pc] = m.lists.len() as u16;
+            } else if !m.lists[k - 1].contains(&(d as u16)) {
+                m.lists[k - 1].push(d as u16);
+            }
+        };
+        let fname = match &root.kind {
+            NK::Function { name, .. } => Some(&**name),
+            _ => None,
+        };
+        let lines: Vec<(usize, u32)> = stmts.iter().map(|(pc, n)| (*pc, stmt_line(node_ref(*n)))).collect();
+        for (i, d) in c.dirs.iter().enumerate() {
+            for (_, loc) in d.locs.iter().filter(|l| in_module(&l.0, file)) {
+                match (d.kind, loc) {
+                    (Kind::At, Loc::Lines(a, b)) => {
+                        for (pc, _) in lines.iter().filter(|x| x.1 >= *a && x.1 <= *b) {
+                            add(*pc, i);
+                        }
+                    }
+                    (Kind::At, Loc::Fn(f)) if fname == Some(f.as_str()) => {
+                        if let Some(p) = ops.iter().position(|o| matches!(o, Op::BindParams(_))) {
+                            add(p + 1, i);
+                        }
+                    }
+                    (Kind::Ret, Loc::Fn(f)) if fname == Some(f.as_str()) => {
+                        for (pc, o) in ops.iter().enumerate() {
+                            if matches!(o, Op::RetA | Op::FuncEnd) {
+                                add(pc, i);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if m.lists.is_empty() { None } else { Some(Box::new(m)) }
+    }
+
+    /// Does every line and function named exist in the script?
+    pub fn bind(tree: &Rc<Node>) -> R<()> {
+        thread_local! { static DONE: RefCell<Vec<usize>> = RefCell::new(Vec::new()); }
+        let file = tree.file.name.clone();
+        MAIN_MODULE.with(|m| *m.borrow_mut() = file.clone());
+        let key = Rc::as_ptr(tree) as usize;
+        if DONE.with(|d| d.borrow().contains(&key)) {
+            return Ok(());
+        }
+        let (mut lines, mut fns) = (std::collections::BTreeSet::new(), HashSet::new());
+        fn block(n: &Node, lines: &mut std::collections::BTreeSet<u32>, fns: &mut HashSet<String>) {
+            match &n.kind {
+                NK::Seq => n.slots.iter().for_each(|s| block(s, lines, fns)),
+                NK::Function { name, .. } => {
+                    fns.insert(name.to_string());
+                    block(&n.slots[0], lines, fns);
+                }
+                NK::Branch(_) => {
+                    lines.insert(stmt_line(n));
+                    n.slots[1..].iter().for_each(|s| block(s, lines, fns));
+                }
+                NK::For => {
+                    lines.insert(stmt_line(n));
+                    block(&n.slots[1], lines, fns);
+                }
+                NK::Def(..) => {
+                    lines.insert(stmt_line(n));
+                    n.slots.iter().for_each(|s| block(s, lines, fns));
+                }
+                _ => {
+                    lines.insert(stmt_line(n));
+                }
+            }
+        }
+        block(tree, &mut lines, &mut fns);
+        for d in comp().dirs.iter() {
+            for (_, l) in d.locs.iter().filter(|l| in_module(&l.0, &file)) {
+                match l {
+                    Loc::Lines(a, b) if lines.range(*a..=*b).next().is_none() => {
+                        let near = |x: Option<&u32>| x.map_or("-".to_string(), |x| x.to_string());
+                        return Err(format!(
+                            "--trace: no statement starts on line {} of {}.py (the nearest ones: {} and {})",
+                            a, file, near(lines.range(..*a).next_back()), near(lines.range(*b..).next())
+                        ));
+                    }
+                    Loc::Fn(f) if !fns.contains(f) => return Err(format!("--trace: {}.py defines no function {}", file, f)),
+                    _ => {}
+                }
+            }
+        }
+        DONE.with(|d| d.borrow_mut().push(key));
+        Ok(())
+    }
+
+    // ---- values ---------------------------------------------------------------------------
+
+    struct Ctx<'a> {
+        sim: &'a Sim,
+        st: Option<&'a StRef>,
+        /// the drone's program, while it runs (PState::program holds it only between turns)
+        vm: Option<&'a Vm>,
+        di: usize,
+        op: f64,
+        /// the statement about to begin (0: whatever ran last)
+        line: usize,
+    }
+    fn time_of(sim: &Sim, op: f64) -> f64 {
+        let g = sim.execution.as_ref().map_or(op, |ex| ex.global_op_count);
+        dur_seconds(sim.current_time + dur_mul(sim.op_duration, op - g))
+    }
+    fn cur_scope(st: &StRef) -> &ScopeRef {
+        let m = &stm(st).module_state;
+        m.call_stack.last().unwrap_or(&m.global_scope)
+    }
+    /// scope_evaluate, without its caches and long messages
+    fn lookup<'a>(scope: &'a ScopeRef, name: &str) -> R<&'a V> {
+        let mut s: &Scope = unsafe { &*scope.as_ptr() };
+        loop {
+            if let Some((v, _)) = s.vars.get(name) {
+                return if matches!(v, V::Unassigned) { Err(format!("{} has no value yet", name)) } else { Ok(v) };
+            }
+            match &s.parent_scope {
+                Some(p) => s = unsafe { &*p.as_ptr() },
+                None => return Err(format!("no variable {} here", name)),
+            }
+        }
+    }
+    /// The value of an expression, with no effect on the run: nothing is charged, cached or logged.
+    fn eval(n: &Node, c: &Ctx) -> R<V> {
+        Ok(match &n.kind {
+            NK::Literal(v) => v.clone(),
+            NK::Value(name) => lookup(cur_scope(c.st.ok_or("no drone")?), name)?.clone(),
+            NK::Bracket => eval(&n.slots[0], c)?,
+            NK::Seq => V::Seq(Rc::new(n.slots.iter().map(|s| eval(s, c)).collect::<R<Vec<V>>>()?)),
+            NK::List | NK::Tuple => match eval(&n.slots[0], c)? {
+                V::Seq(s) => V::Tuple(s),
+                v => V::Tuple(Rc::new(vec![v])),
+            },
+            NK::Unary(op) => {
+                let v = eval(&n.slots[0], c)?;
+                match (&**op, v.num()) {
+                    ("+", Some(_)) => v,
+                    ("-", Some(x)) => V::Num(0.0 - x),
+                    ("+" | "-", None) => return Err("not a number".into()),
+                    _ => V::Bool(!is_true_value(&v)?),
+                }
+            }
+            NK::Comparison(ops, cops) => {
+                let v = n.slots.iter().map(|s| eval(s, c)).collect::<R<Vec<V>>>()?;
+                for (i, op) in cops.iter().enumerate() {
+                    match op {
+                        COp::In | COp::NotIn if !v[i + 1].is_seq() && !container(&v[i + 1]) => return Err("`in` needs a list, tuple, dict or set".into()),
+                        COp::Lt | COp::Gt | COp::Le | COp::Ge => operands(&v[i], &v[i + 1])?,
+                        _ => {}
+                    }
+                }
+                V::Bool(compare_values(ops, cops, &v)?.0)
+            }
+            NK::Binary(op, _, bop) => match bop {
+                BOp::And | BOp::Or => {
+                    let a = eval(&n.slots[0], c)?;
+                    if is_true_value(&a)? == (*bop == BOp::Or) { a } else { eval(&n.slots[1], c)? }
+                }
+                BOp::Dot => match (&n.slots[0].kind, &n.slots[1].kind) {
+                    (NK::Literal(V::Bag(ns)), NK::Value(m)) => bag_evaluate(*ns, m)?,
+                    _ => return Err("unsupported".into()),
+                },
+                BOp::Index => {
+                    let a = eval(&n.slots[0], c)?;
+                    let i = eval(&n.slots[1], c)?;
+                    let one;
+                    let ix: &[V] = match &i {
+                        V::Seq(s) => s,
+                        _ => {
+                            one = [i];
+                            &one
+                        }
+                    };
+                    if !(a.is_seq() || matches!(a, V::Dict(_))) {
+                        return Err("cannot be indexed".into());
+                    }
+                    // (index_at's own message would print the whole list, for every look)
+                    if let (true, [V::Num(x)]) = (a.is_seq(), ix) {
+                        let len = seq_len(&a) as f64;
+                        if !(*x >= -len && *x < len) {
+                            return Err(format!("index {} of {}", fmt_num(*x), len));
+                        }
+                    }
+                    if a.is_seq() && ix.iter().any(|i| i.num().is_none() && !(i.is_none() && ix.len() > 1)) {
+                        return Err("the index is not a number".into());
+                    }
+                    index_at(&a, ix, &mut 0, None)?
+                }
+                _ => {
+                    let (a, b) = (eval(&n.slots[0], c)?, eval(&n.slots[1], c)?);
+                    operands(&a, &b)?;
+                    binary_value(op, *bop, a, b)?.0
+                }
+            },
+            NK::Call => call(n, c)?,
+            _ => return Err("unsupported".into()),
+        })
+    }
+    fn call(n: &Node, c: &Ctx) -> R<V> {
+        let f = match &n.slots[0].kind {
+            NK::Value(f) => &**f,
+            _ => return Err("unsupported".into()),
+        };
+        let a = args_of(n).iter().map(|s| eval(s, c)).collect::<R<Vec<V>>>()?;
+        let sim = c.sim;
+        let num = |x: f64| Ok(V::Num(x));
+        let text = |s: String| Ok(V::Str(Rc::from(s.as_str())));
+        if CELL_FNS.contains(&f) {
+            let (x, y) = match &a[..] {
+                [] => pos(sim, c.di).ok_or("the drone is gone")?,
+                [V::Num(x), V::Num(y)] => (*x as i32, *y as i32),
+                _ => return Err("x and y must be numbers".into()),
+            };
+            if x < 0 || y < 0 || x >= sim.wx || y >= sim.wy {
+                return Err("off the farm".into());
+            }
+            let cell = &sim.cells[sim.idx(x, y)];
+            return Ok(match f {
+                "get_entity_type" => match cell.ent_so_idx {
+                    0 => V::None,
+                    i => V::Const(NS_ENTITIES, ENTITIES[(i - 1) as usize].name),
+                },
+                "can_harvest" => V::Bool(cell.ent_flags & CELL_HARVESTABLE != 0),
+                "get_ground_type" => V::Const(NS_GROUNDS, GROUND_NAMES[cell.ground as usize]),
+                "get_water" => V::Num(cell.water_volume),
+                _ => sim.entity_at(x, y).and_then(|e| sim.entity_measure(e)).unwrap_or(V::None),
+            });
+        }
+        let one = || a.first().ok_or_else(|| format!("{}() needs an argument", f));
+        match f {
+            "num_items" => match one()? {
+                V::Const(NS_ITEMS, i) => num(sim.items[item_id(i)]),
+                _ => Err("num_items() needs an item".into()),
+            },
+            "num_unlocked" => match one()? {
+                V::Const(_, u) => num(sim.num_unlocked(u) as f64),
+                _ => Err("num_unlocked() needs an unlock".into()),
+            },
+            "num_drones" => num(sim.execution.as_ref().map_or(0, |ex| ex.states.iter().flatten().count()) as f64),
+            "max_drones" => num(sim.max_drones() as f64),
+            "get_world_size" => num(sim.wy as f64),
+            "get_time" => num(time_of(sim, c.op)),
+            "get_tick_count" => num(c.op),
+            "get_pos_x" => num(pos(sim, c.di).ok_or("the drone is gone")?.0 as f64),
+            "get_pos_y" => num(pos(sim, c.di).ok_or("the drone is gone")?.1 as f64),
+            "drone_id" => num(c.di as f64),
+            "locals" => text(locals(c.st.ok_or("no drone")?, spec().width, ", ")),
+            "caller" => text(c.st.map(|s| calls(s, c.vm, c.line)).unwrap_or_default()),
+            "len" => match one()? {
+                V::Dict(d) | V::Set(d) => num(d.borrow().len() as f64),
+                v if v.is_seq() => num(seq_len(v) as f64),
+                _ => Err("no length".into()),
+            },
+            "abs" => num(one()?.num().ok_or("not a number")?.abs()),
+            "str" => text(match one()? {
+                V::Str(s) => s.to_string(),
+                v => brief(v, WATCH_MAX),
+            }),
+            "min" | "max" => {
+                let v = if a.len() == 1 && a[0].is_seq() { seq_items(&a[0]) } else { a };
+                let mut best: Option<f64> = None;
+                for x in v.iter() {
+                    let x = x.num().ok_or("not a number")?;
+                    best = Some(best.map_or(x, |b| if f == "min" { b.min(x) } else { b.max(x) }));
+                }
+                num(best.ok_or("empty")?)
+            }
+            _ => Err("unsupported".into()),
+        }
+    }
+    /// a value's text, given up at `max` bytes (false): variables can hold tables that share their
+    /// parts so often that the whole text would not fit in memory
+    fn write(v: &V, out: &mut String, max: usize, depth: u32) -> bool {
+        if depth > 40 {
+            out.push_str("...");
+            return true;
+        }
+        let mut seq = |open: char, items: &mut dyn Iterator<Item = (V, Option<V>)>, close: char| -> bool {
+            out.push(open);
+            for (i, (k, v)) in items.enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                if !write(&k, out, max, depth + 1) {
+                    return false;
+                }
+                if let Some(v) = v {
+                    out.push(':');
+                    if !write(&v, out, max, depth + 1) {
+                        return false;
+                    }
+                }
+            }
+            out.push(close);
+            true
+        };
+        let whole = match v {
+            V::List(l) => seq('[', &mut l.borrow().iter().map(|x| (x.clone(), None)), ']'),
+            V::Tuple(t) | V::Seq(t) => seq('(', &mut t.iter().map(|x| (x.clone(), None)), ')'),
+            V::Dict(d) => seq('{', &mut d.borrow().entries().into_iter().map(|(k, v)| (k, Some(v))), '}'),
+            V::Set(d) => seq('{', &mut d.borrow().keys().into_iter().map(|k| (k, None)), '}'),
+            V::Str(s) => {
+                out.push('\'');
+                out.push_str(s);
+                out.push('\'');
+                true
+            }
+            _ => {
+                out.push_str(&to_string(v));
+                true
+            }
+        };
+        whole && out.len() <= max
+    }
+    /// the text of a value, cut at `width` characters
+    fn brief(v: &V, width: usize) -> String {
+        let mut s = String::new();
+        if write(v, &mut s, width * 4, 0) && s.chars().count() <= width {
+            return s;
+        }
+        let n = match v {
+            V::List(l) => format!("({} items)", l.borrow().len()),
+            V::Tuple(t) | V::Seq(t) => format!("({} items)", t.len()),
+            V::Dict(d) | V::Set(d) => format!("({} items)", d.borrow().len()),
+            _ => String::new(),
+        };
+        format!("{}...{}", s.chars().take(width).collect::<String>(), n)
+    }
+    fn container(v: &V) -> bool {
+        matches!(v, V::List(_) | V::Tuple(_) | V::Seq(_) | V::Dict(_) | V::Set(_))
+    }
+    /// the interpreter's operators name both values in their error messages, however long
+    fn operands(a: &V, b: &V) -> R<()> {
+        if container(a) != container(b) { Err("a list, tuple, dict or set with a plain value".into()) } else { Ok(()) }
+    }
+    fn cut(s: String, width: usize) -> String {
+        let n = s.chars().count();
+        if n <= width {
+            return s;
+        }
+        format!("{}...({} chars)", s.chars().take(width).collect::<String>(), n)
+    }
+    fn show(v: &V, width: usize) -> String {
+        match v {
+            // locals() and caller() come as finished text
+            V::Str(s) if s.starts_with('\u{1}') => s[1..].to_string(),
+            _ => brief(v, width),
+        }
+    }
+    /// the innermost function's variables (a leading \u{1} keeps show from quoting it)
+    fn locals(st: &StRef, width: usize, sep: &str) -> String {
+        let sc = match stm(st).module_state.call_stack.last() {
+            Some(s) => s,
+            None => return "\u{1}(module level)".into(),
+        };
+        let mut out = String::from("\u{1}");
+        for (name, v, _) in unsafe { &*sc.as_ptr() }.vars.entries() {
+            if matches!(v, V::Unassigned) {
+                continue;
+            }
+            if out.len() > 1 {
+                out.push_str(sep);
+            }
+            out.push_str(&format!("{}={}", name, brief(&v, width)));
+        }
+        out
+    }
+
+    // ---- places ---------------------------------------------------------------------------
+
+    fn pos(sim: &Sim, di: usize) -> Option<(i32, i32)> {
+        sim.drones.get(di).and_then(|d| d.as_ref()).map(|d| (d.x, d.y))
+    }
+    fn cur_line(st: &StRef) -> usize {
+        unsafe { stm(st).current_executing_node.as_ref() }.map_or(0, |n| n.file.line_of(n.word_start))
+    }
+    fn code_name(c: &Code) -> Option<String> {
+        c.root.upgrade().and_then(|n| match &n.kind {
+            NK::Function { name, .. } => Some(name.to_string()),
+            _ => None,
+        })
+    }
+    /// the line of a frame that waits for a call: that of the last instruction before pc with one
+    fn frame_line(f: &Frame) -> usize {
+        for i in (0..f.pc.min(f.code.ops.len())).rev() {
+            if let Some(n) = op_src_node(&f.code.ops[i], &f.code.calls, &f.code.fused).and_then(|p| unsafe { p.as_ref() }) {
+                if !(matches!(n.kind, NK::Seq) && n.word_end == 0) {
+                    return n.file.line_of(n.word_start);
+                }
+            }
+        }
+        0
+    }
+    /// "f line 12 < g line 40 < module line 99", the innermost call first
+    fn calls(st: &StRef, vm: Option<&Vm>, line: usize) -> String {
+        let s = stm(st);
+        let Some(vm) = vm.or(s.program.as_deref()) else { return "\u{1}?".into() };
+        let mut out = String::from("\u{1}");
+        for (i, f) in vm.frames.iter().enumerate().rev() {
+            let inner = i + 1 == vm.frames.len();
+            if !inner {
+                out.push_str(" < ");
+            }
+            let l = if inner && line != 0 { line } else if inner { cur_line(st) } else { frame_line(f) };
+            out.push_str(&format!("{} line {}", code_name(&f.code).unwrap_or("module".into()), l));
+        }
+        out
+    }
+    fn place(sim: &Sim, di: usize, line: usize, name: Option<String>) -> String {
+        let (x, y) = pos(sim, di).unwrap_or((-1, -1));
+        format!("d{:<2} ({},{}) line {}{}", di, x, y, line, name.map_or(String::new(), |n| format!(" {}", n)))
+    }
+
+    // ---- the log --------------------------------------------------------------------------
+
+    /// is a hit at t by drone di to be shown?
+    fn wanted(t: f64, di: usize) -> bool {
+        let s = spec();
+        t >= s.from && t <= s.to && s.drones.as_ref().map_or(true, |d| d.contains(&di))
+    }
+    fn log(d: usize, t: f64, text: String) {
+        RUN.with(|r| {
+            let r = &mut *r.borrow_mut();
+            r.seq += 1;
+            let s = r.seq;
+            let ds = &mut r.dirs[d];
+            ds.hits += 1;
+            let limit = spec().limit;
+            if ds.hits <= limit as u64 {
+                r.lines.push((t, s, text));
+            } else {
+                if ds.tail.len() >= limit {
+                    ds.tail.pop_front();
+                }
+                ds.tail.push_back((t, s, text));
+            }
+        });
+    }
+    fn note(t: f64, text: String) {
+        RUN.with(|r| {
+            let r = &mut *r.borrow_mut();
+            r.seq += 1;
+            let s = r.seq;
+            r.lines.push((t, s, text));
+        });
+    }
+    fn holds(d: usize, cd: &CDir, c: &Ctx) -> bool {
+        match cd.cond.as_ref().map(|n| eval(n, c).and_then(|v| is_true_value(&v))) {
+            None => true,
+            Some(Ok(b)) => b,
+            Some(Err(e)) => {
+                RUN.with(|r| r.borrow_mut().dirs[d].cond_err.get_or_insert(e).len());
+                false
+            }
+        }
+    }
+
+    // ---- what the interpreter calls -------------------------------------------------------
+
+    fn sim_ref<'a>() -> Option<&'a Sim> {
+        // the scheduler is waiting inside execute() while a drone runs; nothing is written here
+        unsafe { SIM.with(|s| s.get()).as_ref() }
+    }
+
+    /// before every instruction of a traced run
+    #[inline(never)]
+    pub fn step(st: &StRef, vm: &Vm, code: &Code, pc: usize) {
+        let c = comp();
+        if !c.watches.is_empty() {
+            if !LAST_READS.with(|r| r.replace(only_reads(&code.ops, pc))) {
+                watches(st, vm, c);
+            }
+        }
+        if let Some(m) = &code.marks {
+            let k = m.by_pc[pc] as usize;
+            if k != 0 {
+                fire(st, vm, code, pc, &m.lists[k - 1], c);
+            }
+        }
+        LAST_OP.with(|o| o.set(*stm(st).op()));
+    }
+    /// can this instruction change no variable (nor what is in one), whatever happens?
+    #[inline(always)]
+    fn only_reads(ops: &[Op], pc: usize) -> bool {
+        use Op::*;
+        match ops[pc] {
+            Eb(..) | SetNode(_) | Load(..) | Lit(..) | MakeSeq(_) | Pop | PushNone | LoadCallee(..) | Jump(_) | JumpIfFalse(_) | CondLit(_) | CondTest(_)
+            | CondJumpF(..) | LoopCond(..) | ChargeFirst | CmpJF(..) | AndOr(..) | AndOrRhs | WaitPre(..) | Yp | YpE(..) | EbJump(..) | IfLit(..)
+            | Pass(..) | BrkCont(..) => true,
+            // these store their result when an assignment to a name comes next
+            BinF(..) | CmpF(..) | IndexF(..) | IndexSS(_) => !matches!(ops.get(pc + 1), Some(StoreAssign(..))),
+            _ => false,
+        }
+    }
+    /// after the drone stopped (or its program ended or failed)
+    pub fn stopped(st: &StRef, vm: &Vm) {
+        let c = comp();
+        if !c.watches.is_empty() {
+            LAST_READS.with(|r| r.set(false));
+            watches(st, vm, c);
+        }
+    }
+
+    fn fire(st: &StRef, vm: &Vm, code: &Code, pc: usize, list: &[u16], c: &CSpec) {
+        let Some(sim) = sim_ref() else { return };
+        let di = stm(st).drone_id as usize;
+        let op = *stm(st).op();
+        let t = time_of(sim, op);
+        if !wanted(t, di) {
+            return;
+        }
+        // the statement about to begin: the next instruction that has a line
+        let line = (pc..code.ops.len())
+            .find_map(|i| op_src_node(&code.ops[i], &code.calls, &code.fused).and_then(|p| unsafe { p.as_ref() }))
+            .map_or(0, |n| n.file.line_of(n.word_start));
+        let cx = Ctx { sim, st: Some(st), vm: Some(vm), di, op, line };
+        for &d in list {
+            let cd = &c.dirs[d as usize];
+            if !holds(d as usize, cd, &cx) {
+                continue;
+            }
+            let mut text = place(sim, di, line, code_name(code));
+            if cd.kind == Kind::Ret {
+                let v = if matches!(code.ops[pc], Op::RetA) { vm.stack.last().map_or("?".into(), |v| show(v, spec().width)) } else { "None".into() };
+                text.push_str(&format!(" returns {}", v));
+            }
+            for (i, (src, n)) in cd.exprs.iter().enumerate() {
+                let v = match eval(n, &cx) {
+                    Ok(v) => show(&v, spec().width),
+                    Err(e) => format!("<{}>", cut(e, 60)),
+                };
+                text.push_str(&format!("{} {}={}", if i == 0 { ":" } else { "," }, src, v));
+            }
+            log(d as usize, t, text);
+        }
+    }
+
+    fn watches(st: &StRef, vm: &Vm, c: &CSpec) {
+        let Some(sim) = sim_ref() else { return };
+        let s = stm(st);
+        let di = s.drone_id as usize;
+        let cx = Ctx { sim, st: Some(st), vm: Some(vm), di, op: *s.op(), line: 0 };
+        // a spawned drone starts with copies of its parent's values: no change
+        let copied = di != 0 && NEWEST.with(|n| n.get()) != s.cow_ctx.uid && {
+            NEWEST.with(|n| n.set(s.cow_ctx.uid));
+            RUN.with(|r| r.borrow_mut().seen.insert(s.cow_ctx.uid))
+        };
+        for &w in &c.watches {
+            let cd = &c.dirs[w];
+            let fname = || vm.frames.last().and_then(|f| code_name(&f.code));
+            if let Some((_, Loc::Fn(f))) = cd.locs.first() {
+                if fname().as_deref() != Some(f) {
+                    continue;
+                }
+            }
+            // out of scope, not assigned yet, too short a list: not a change
+            let (v, new) = match eval(&cd.exprs[0].1, &cx).and_then(|v| snap(&v).map(|s| (v, s))) {
+                Ok(v) => v,
+                Err(e) => {
+                    RUN.with(|r| r.borrow_mut().dirs[w].read_err = e);
+                    continue;
+                }
+            };
+            let key = (s.cow_ctx.uid, w as u32);
+            let old = RUN.with(|r| {
+                let r = r.borrow();
+                match r.watch.get(&key) {
+                    Some((o, _)) if *o == new => Err(()),
+                    o => Ok(o.map(|o| o.1.clone())),
+                }
+            });
+            let Ok(old) = old else { continue };
+            let text = show(&v, spec().width);
+            RUN.with(|r| r.borrow_mut().watch.insert(key, (new, text.clone())));
+            let t = time_of(sim, LAST_OP.with(|o| o.get()));
+            if copied || !wanted(t, di) || !holds(w, cd, &cx) {
+                continue;
+            }
+            let how = match old {
+                Some(o) => format!("{} -> {}", o, text),
+                None => format!("starts as {}", text),
+            };
+            log(w, t, format!("{}: {} {}", place(sim, di, cur_line(st), fname()), cd.exprs[0].0, how));
+        }
+    }
+
+    /// the failing drone's calls, before its frames are cleared
+    pub fn failing(st: &StRef, vm: &Vm) {
+        let c = calls(st, Some(vm), 0);
+        RUN.with(|r| r.borrow_mut().fail_calls = Some((stm(st).drone_id, c)));
+    }
+
+    // ---- what the scheduler calls ---------------------------------------------------------
+
+    /// at the start of every scheduler pass
+    pub fn tick(sim: &Sim) {
+        SIM.with(|s| s.set(sim as *const Sim));
+        let next = RUN.with(|r| r.borrow().dumps);
+        if let Some(t) = spec().dumps.get(next) {
+            if dur_seconds(sim.current_time) >= *t {
+                RUN.with(|r| r.borrow_mut().dumps = next + 1);
+                drones(sim, "dump", usize::MAX);
+            }
+        }
+    }
+
+    pub struct Before {
+        kind: u32,
+        text: String,
+        place: String,
+        items: Items,
+        t: f64,
+        show: Vec<usize>,
+    }
+    fn se_text(sim: &Sim, di: usize, se: &SE) -> (u32, String) {
+        let k = |n: &str| 1u32 << EV.iter().position(|e| *e == n).unwrap();
+        let dir = |d: &u8| ["North", "East", "South", "West"][*d as usize & 3];
+        match se {
+            SE::Harvest => {
+                let what = match pos(sim, di).and_then(|(x, y)| sim.entity_at(x, y)) {
+                    Some(e) => {
+                        let (x, y) = pos(sim, di).unwrap();
+                        let ripe = sim.cells[sim.idx(x, y)].ent_flags & CELL_HARVESTABLE != 0;
+                        let maze = if matches!(sim.ent(e).class, EC::Hedge | EC::Treasure) { format!(" (maze size {})", sim.ent_maze_info(e).0) } else { String::new() };
+                        format!("{}{}{}", sim.ent(e).so().name, if ripe { "" } else { " (not ripe)" }, maze)
+                    }
+                    None => "nothing".into(),
+                };
+                (k("harvest"), format!("harvest {}", what))
+            }
+            SE::Plant(n) => (k("plant"), format!("plant {}", n)),
+            SE::UseItem(n, c) => (k("use"), format!("use {} x{}", n, c)),
+            SE::Swap(d) => (k("swap"), format!("swap {}", dir(d))),
+            SE::Till => (k("till"), "till".into()),
+            SE::Move(d) => (k("move"), format!("move {}", dir(d))),
+            SE::Unlock(n) => (k("unlock"), format!("unlock {}", n)),
+            SE::SpawnDrone(p) => {
+                let f = p.first().map_or(String::new(), |v| match v {
+                    V::Func(f) => f.name.to_string(),
+                    v => brief(v, 60),
+                });
+                (k("spawn"), format!("spawn {}", f))
+            }
+            SE::Terminated => (k("end"), "drone ends".into()),
+            SE::Clear => (k("clear"), "clear".into()),
+            SE::ChangeHat(n) => (k("hat"), format!("hat {}", n)),
+            SE::SetWorldSize(n) => (k("clear"), format!("set_world_size {}", n)),
+            SE::Await(h) => (k("wait"), format!("wait_for drone {}", h.id)),
+            SE::Print(s) => (k("print"), format!("print {}", cut(s.clone(), spec().width))),
+            SE::None => (0, "computing".into()),
+            SE::GetTime => (0, "get_time".into()),
+            SE::NumItems(i) => (0, format!("num_items {}", i)),
+            SE::CanHarvest => (0, "can_harvest".into()),
+            SE::Measure(_) => (0, "measure".into()),
+            SE::GetEntityType(_) => (0, "get_entity_type".into()),
+            SE::CanMove(d) => (0, format!("can_move {}", dir(d))),
+            SE::HasFinished(h) => (0, format!("has_finished drone {}", h.id)),
+            SE::Error => (0, "failed".into()),
+            _ => (0, "a farm read".into()),
+        }
+    }
+    fn program_name(st: &StRef) -> Option<String> {
+        stm(st).program.as_ref().and_then(|p| p.frames.last().and_then(|f| code_name(&f.code)))
+    }
+
+    /// before a drone's action is applied
+    pub fn before(sim: &Sim, di: usize, st: &StRef) -> Option<Before> {
+        let c = comp();
+        RUN.with(|r| r.borrow_mut().acting = di);
+        let se = &stm(st).current_side_effect;
+        if !c.worlds.is_empty() {
+            world(sim, None, "growth, a timer or the time passing");
+        }
+        if pure_read_code(se).is_some() || matches!(se, SE::GetTime | SE::NumItems(_)) || (c.events.is_empty() && c.worlds.is_empty()) {
+            return None;
+        }
+        let (kind, text) = se_text(sim, di, se);
+        let t = dur_seconds(sim.current_time);
+        let _g = CowGuard::enter(&stm(st).cow_ctx);
+        let cx = Ctx { sim, st: Some(st), vm: None, di, op: *stm(st).op(), line: 0 };
+        let show = match wanted(t, di) {
+            true => c.events.iter().copied().filter(|&d| matches!(c.dirs[d].kind, Kind::Events(m) if m & kind != 0) && holds(d, &c.dirs[d], &cx)).collect(),
+            false => Vec::new(),
+        };
+        if show.is_empty() && c.worlds.is_empty() {
+            return None;
+        }
+        Some(Before { kind, text, place: place(sim, di, cur_line(st), program_name(st)), items: sim.items, t, show })
+    }
+    /// and after it
+    pub fn after(sim: &Sim, st: &StRef, b: Before) {
+        for &d in &b.show {
+            let mut text = format!("{}: {}", b.place, b.text);
+            for (i, n) in ITEM_NAMES.iter().enumerate() {
+                let x = sim.items[i] - b.items[i];
+                if x != 0.0 && *n != "power" {
+                    text.push_str(&format!(" {}{} {}", if x > 0.0 { "+" } else { "" }, fmt_num(x), n));
+                }
+            }
+            let answers = ["harvest", "plant", "use", "swap", "move", "unlock"];
+            if answers.iter().any(|a| b.text.starts_with(a)) && matches!(stm(st).module_state.return_value, V::Bool(false)) {
+                text.push_str(" (returned False)");
+            }
+            log(d, b.t, text);
+        }
+        if !comp().worlds.is_empty() {
+            world(sim, Some(b.t), &format!("{}: {}", b.place, b.text));
+        }
+    }
+    /// watches of the farm and the stock
+    fn world(sim: &Sim, at: Option<f64>, who: &str) {
+        let c = comp();
+        let t = at.unwrap_or(dur_seconds(sim.current_time));
+        for &w in &c.worlds {
+            let cx = Ctx { sim, st: None, vm: None, di: 0, op: 0.0, line: 0 };
+            let (v, new) = match eval(&c.dirs[w].exprs[0].1, &cx).and_then(|v| snap(&v).map(|s| (v, s))) {
+                Ok(v) => v,
+                Err(e) => {
+                    RUN.with(|r| r.borrow_mut().dirs[w].read_err = e);
+                    continue;
+                }
+            };
+            let old = RUN.with(|r| r.borrow().watch.get(&(u32::MAX, w as u32)).cloned());
+            if old.as_ref().is_some_and(|o| o.0 == new) {
+                continue;
+            }
+            let text = show(&v, spec().width);
+            RUN.with(|r| r.borrow_mut().watch.insert((u32::MAX, w as u32), (new, text.clone())));
+            if t < spec().from || t > spec().to || !holds(w, &c.dirs[w], &cx) {
+                continue;
+            }
+            let e = &c.dirs[w].exprs[0].0;
+            log(w, t, match old {
+                Some(o) => format!("{}: {} {} -> {}", who, e, o.1, text),
+                None => format!("{} starts as {}", e, text),
+            });
+        }
+    }
+    /// a maze grew, went, or its treasure moved: by the action under way
+    pub fn maze(sim: &Sim, what: &str, x: i32, y: i32, size: i32) {
+        let c = comp();
+        let di = RUN.with(|r| r.borrow().acting);
+        let t = dur_seconds(sim.current_time);
+        let Some(st) = sim.execution.as_ref().and_then(|ex| ex.states.get(di)).and_then(|s| s.as_ref()) else { return };
+        let _g = CowGuard::enter(&stm(st).cow_ctx);
+        let cx = Ctx { sim, st: Some(st), vm: None, di, op: *stm(st).op(), line: 0 };
+        for &d in &c.events {
+            if matches!(c.dirs[d].kind, Kind::Events(m) if m & EV_MAZE != 0) && wanted(t, di) && holds(d, &c.dirs[d], &cx) {
+                log(d, t, format!("{}: {} at ({},{}), size {}", place(sim, di, cur_line(st), program_name(st)), what, x, y, size));
+            }
+        }
+    }
+
+    /// where every drone is, what it is doing and its variables; `failed` first, with all its calls
+    fn drones(sim: &Sim, head: &str, failed: usize) {
+        let t = dur_seconds(sim.current_time);
+        let Some(ex) = sim.execution.as_ref() else { return };
+        let mut out = format!("{}: {} drones", head, ex.states.iter().flatten().count());
+        let mut ids: Vec<usize> = (0..ex.states.len()).filter(|i| ex.states[*i].is_some()).collect();
+        ids.sort_by_key(|i| (*i != failed, *i));
+        for i in ids {
+            let st = ex.states[i].as_ref().unwrap();
+            let s = stm(st);
+            let _g = CowGuard::enter(&s.cow_ctx);
+            let doing = match s.h().awaited_drone_id {
+                a if a >= 0 => format!("in wait_for(drone {})", a),
+                _ => se_text(sim, i, &s.current_side_effect).1,
+            };
+            let calls = match RUN.with(|r| r.borrow().fail_calls.clone()) {
+                Some((d, c)) if d as usize == i && i == failed => c,
+                _ => calls(st, None, 0),
+            };
+            let (x, y) = pos(sim, i).unwrap_or((-1, -1));
+            let w = if i == failed { spec().width } else { spec().width.min(60) };
+            out.push_str(&format!("\n    d{:<2} ({},{}) at {:.4}, {}: {}", i, x, y, time_of(sim, *s.op()), doing, &calls[1..]));
+            out.push_str(&format!("\n        {}", &locals(st, w, ", ")[1..]));
+        }
+        note(t, out);
+    }
+    /// the run failed
+    pub fn crash(sim: &Sim, di: usize, msg: &str) {
+        if spec().crash && !RUN.with(|r| std::mem::replace(&mut r.borrow_mut().crashed, true)) {
+            drones(sim, &format!("FAILED {}", cut(msg.to_string(), 160)), di);
+        }
+    }
+
+    // ---- a traced run ---------------------------------------------------------------------
+
+    fn config(cfg: &Config) -> Config {
+        Config {
+            script: cfg.script.clone(),
+            item: cfg.item.clone(),
+            unlocks: cfg.unlocks.clone(),
+            items: cfg.items,
+            world_size: cfg.world_size,
+            max_drones: cfg.max_drones,
+            fps: cfg.fps,
+            // (the run happens more than once: its prints come with the report)
+            echo: if cfg.echo == Echo::Live { Echo::Buffered } else { cfg.echo },
+            leaderboard: cfg.leaderboard,
+            tweak: cfg.tweak.clone(),
+            profile: cfg.profile,
+            audit: cfg.audit,
+            fork: cfg.fork.clone(),
+        }
+    }
+    /// what is different between two runs that should be one ("" if nothing)
+    fn differences(a: &R<RunResult>, b: &R<RunResult>) -> String {
+        let (a, b) = match (a, b) {
+            (Ok(a), Ok(b)) => (a, b),
+            (Err(a), Err(b)) if a == b => return String::new(),
+            _ => return "the result".into(),
+        };
+        let mut d: Vec<String> = Vec::new();
+        if a.elapsed.to_bits() != b.elapsed.to_bits() {
+            d.push(format!("time {:.6} / {:.6} s", a.elapsed, b.elapsed));
+        }
+        // (the calls, and where the drones are after a hang, are each interpreter's own wording)
+        let e = |r: &RunResult| r.error.as_ref().map(|e| ["; where the drones are", " [stack: def lines"].iter().fold(e.as_str(), |e, c| e.split(c).next().unwrap()).to_string());
+        if e(a) != e(b) {
+            d.push("error".into());
+        }
+        // the last bits of the power depend on how many ops were charged at once, and a drone's last
+        // ticks (1/6000 each) may be billed or not when the run ends: 0.01 at the end is no other run
+        let far = |i: &usize| (a.end_items[*i] - b.end_items[*i]).abs() > if ITEM_NAMES.get(*i) == Some(&"power") { 0.01 } else { 1e-6 };
+        let v: Vec<usize> = (0..a.end_items.len()).filter(far).collect();
+        if !v.is_empty() {
+            let v: Vec<String> = v.into_iter().map(|i| format!("{} {:.6} / {:.6}", ITEM_NAMES[i], a.end_items[i], b.end_items[i])).collect();
+            d.push(format!("items {}", v.join(" ")));
+        }
+        if a.lb_success != b.lb_success {
+            d.push("success".into());
+        }
+        if a.unlock_log.iter().map(|u| (u.0, u.1, u.2.to_bits())).ne(b.unlock_log.iter().map(|u| (u.0, u.1, u.2.to_bits()))) {
+            d.push("unlock times".into());
+        }
+        if a.output != b.output {
+            d.push("prints".into());
+        }
+        if a.warnings != b.warnings {
+            d.push("warnings".into());
+        }
+        d.join(", ")
+    }
+    fn reference_run(cfg: &Config, seed: i32, mode: u8) -> R<RunResult> {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                MODE.with(|m| m.set(0));
+                SIM.with(|s| s.set(std::ptr::null()));
+            }
+        }
+        let _r = Reset;
+        MODE.with(|m| m.set(mode));
+        run_once_inner(cfg, seed)
+    }
+
+    pub fn run(cfg: &Config, seed: i32) -> R<RunResult> {
+        let cfg = config(cfg);
+        let name = run_cache::variant_name(&cfg.script);
+        let plain = run_once_untraced(&cfg, seed);
+        let n = comp().dirs.len();
+        RUN.with(|r| *r.borrow_mut() = Run { dirs: (0..n).map(|_| DirState::default()).collect(), ..Run::default() });
+        NEWEST.with(|n| n.set(u32::MAX));
+        let t0 = std::time::Instant::now();
+        let traced = reference_run(&cfg, seed, 2);
+        let secs = t0.elapsed().as_secs_f64();
+        if let Err(e) = &traced {
+            if e.starts_with("--trace") {
+                // (see bind)
+                eprintln!("{}", e);
+                std::process::exit(2);
+            }
+        }
+        let mut run = RUN.with(|r| std::mem::take(&mut *r.borrow_mut()));
+
+        let mut out = format!("trace of {} seed {} ({:.2} s)\n", name, seed, secs);
+        for (d, s) in run.dirs.iter_mut().enumerate() {
+            let shown = spec().limit as u64 + s.tail.len() as u64;
+            if s.hits > shown {
+                let at = s.tail.front().map_or((0.0, 0), |x| (x.0, x.1));
+                run.lines.push((at.0, at.1.saturating_sub(1), format!("... {} more of `{}` before this not shown (limit {})", s.hits - shown, spec().dirs[d].text, spec().limit)));
+            }
+            run.lines.extend(s.tail.drain(..));
+        }
+        run.lines.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        for (t, _, l) in &run.lines {
+            out.push_str(&format!("{:>10.4} {}\n", t, l));
+        }
+        for (d, s) in run.dirs.iter().enumerate() {
+            if let Some(e) = &s.cond_err {
+                out.push_str(&format!("note: the condition of `{}` could not always be read ({}): taken as false\n", spec().dirs[d].text, cut(e.clone(), 100)));
+            }
+            if s.hits == 0 {
+                let why = if s.read_err.is_empty() { String::new() } else { format!(" (last look: {})", cut(s.read_err.clone(), 100)) };
+                out.push_str(&format!("note: nothing for `{}`{}\n", spec().dirs[d].text, why));
+            }
+        }
+        let diff = differences(&plain, &traced);
+        if diff.is_empty() {
+            let t = match &traced {
+                Ok(r) => format!("{:.4} s, {}", r.elapsed, if r.error.is_some() { "same failure" } else { "same result" }),
+                Err(_) => "same error".into(),
+            };
+            out.push_str(&format!("the traced run is the untraced run: {}\n", t));
+        } else {
+            let again = differences(&reference_run(&cfg, seed, 1), &traced);
+            out.push_str(&format!(
+                "WARNING: the traced run is NOT the untraced run (untraced / traced: {}). {}\n",
+                diff,
+                if again.is_empty() {
+                    "It is the run TFWR_FAST=0 gives without a trace: the two interpreters differ on this seed, the trace changed nothing."
+                } else {
+                    "It is not the run TFWR_FAST=0 gives either: a bug in the trace."
+                }
+            ));
+        }
+        {
+            use std::io::Write;
+            let _ = std::io::stderr().lock().write_all(out.as_bytes());
+        }
+        traced
+    }
 }
 
 /// Run cache: a finished run's result, by everything that decides it (this simulator's own source,
@@ -38119,6 +39565,7 @@ mod fast_exec {
             && !route_trace_on()
             && !gold_diag_on()
             && evt_trace().is_none()
+            && !rtrace::reference()
             && orc_mode() == 0
     }
 
@@ -129227,6 +130674,9 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
         ScriptProg::Fast(p) => register_leaderboard_code_count(&sh, &name, p.tree_node_count),
         ScriptProg::Tree(t) => {
             sh.trees.borrow_mut().push(t.clone());
+            if rtrace::on() {
+                rtrace::bind(t)?;
+            }
             register_leaderboard_code(&sh, &name, t)
         }
     };
@@ -129449,6 +130899,12 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
             break;
         }
         limit = (limit + dur_from_seconds(1.0)).min(max_limit);
+    }
+    if rtrace::on() {
+        if let Some(e) = &sim.error {
+            // a hang (a failing drone was reported when it failed)
+            rtrace::crash(&sim, usize::MAX, e.split("; where the drones are").next().unwrap());
+        }
     }
     let mut warnings: Vec<(String, u64)> = sh.warnings.borrow().iter().map(|(k, v)| (k.clone(), *v)).collect();
     warnings.sort();
@@ -131488,6 +132944,7 @@ const USAGE: &str = "usage: tfwr_sim <script.py>... [--seed N] [--seeds N] [--jo
                 [--fps N] [--quiet] [--brief] [--leaderboard NAME]
                 [--profile] [--audit] [--whatif] [--whatif-step F] [--tweak name=factor,...] [--until unlock[=level]]
                 [--fork-at unlock[=level]] [--fork-from base.py] [--stop-early[=min=S,...]]
+                [--trace DIRECTIVE]...
 
 Runs each script on a fresh farm with the unlocks and items from save.json and reports what it
 produced. Every run simulates one game minute, or longer (up to ten) if the script needs it to
@@ -131539,6 +132996,28 @@ paired differences are less noisy; confirm a winner without it.
 and apple, from the seed and the event: versions that drifted apart see the same luck again from
 the next event on. Times keep the same distribution (checked over 12,288 seeds), and the paired
 error is typically 3x smaller, so about a tenth of the seeds settles the same difference.
+
+--trace DIRECTIVE (repeatable, or several with `;` between them, or @file) prints to stderr what
+happens inside each run. It changes nothing in the run: no ticks, no yields, no AST nodes, and the
+last line says whether the traced run came out as the untraced one. Every line has the game time,
+the drone, its position, the script line and the function.
+  at 12824,13000-13010 if x > 3: x, y[2], len(z)   the values just before a statement on that line
+                       begins (on a loop's line: before every pass); at NAME: on entry to a function
+  ret NAME             what a function returns
+  watch G[256]         every change of a value (a global, an element, a local, any expression), in
+                       each drone's own copy, with the line that made it; watch@NAME x: only while
+                       NAME is the innermost function
+  watch num_items(Items.Gold)    the same for the stock or the farm: get_entity_type(x, y), measure(x, y),
+                       can_harvest(x, y), get_ground_type(x, y), get_water(x, y), num_unlocked(Unlocks.X)
+  events [harvest,maze,unlock,spawn,end,clear,hat | plant,use,swap,till,move,wait,print | all] [if ...]
+                       what the drones do (default: the first group), with what it gave or cost
+  dump 1068.9,1070     at these times: where every drone is, its calls and its variables
+  crash off            leaves that out where a run fails (it is on by default)
+  from T, to T, drones 0,3, limit N (100: the first and the last N lines of a directive), width N
+In expressions: names, indexing, operators, len abs min max str, the farm functions above,
+get_pos_x() get_pos_y() get_time() get_tick_count() drone_id(), locals(), caller().
+A wait loop's passes that read nothing new can be left out: the simulator skips them. A farm
+function in a statement's expression sees the farm as of that drone's turn, up to 200 ticks old.
 
 --stop-early[=min=S,alpha=A,beta=B,first=N,same=N] (leaderboard runs, two or more scripts, --seeds
 N the most a candidate runs) runs the seeds in rounds: the first `first` (default 16), then each
@@ -131812,6 +133291,7 @@ fn main() {
     let mut fork_from: Option<String> = None;
     let mut sweeps: Vec<(String, Vec<String>)> = Vec::new();
     let mut stop_early: Option<seq_stop::Plan> = None;
+    let mut traces: Vec<String> = Vec::new();
     let mut i = 0;
     let fail = |msg: &str| -> ! {
         eprintln!("{}\n\n{}", msg, USAGE);
@@ -131906,6 +133386,7 @@ fn main() {
             },
             "--profile" => profile = true,
             "--audit" => audit = true,
+            "--trace" => traces.push(val()),
             "--whatif" => whatif = true,
             "--whatif-step" => whatif_step = val().parse().unwrap_or_else(|_| fail("--whatif-step needs a number")),
             "--brief" => {
@@ -132058,6 +133539,15 @@ fn main() {
         fail("--fork-from needs --fork-at");
     }
 
+    if !traces.is_empty() {
+        if profile || audit || whatif || stop_early.is_some() || check::on() {
+            fail("--trace: not with --profile, --audit, --whatif, --stop-early or TFWR_CHECK_OUT");
+        }
+        if let Err(e) = rtrace::init(&traces) {
+            eprintln!("{}", e);
+            std::process::exit(2);
+        }
+    }
     if let Some(p) = stop_early.as_mut() {
         if profile || audit || whatif {
             fail("--stop-early compares scripts: not with --profile, --audit or --whatif");
