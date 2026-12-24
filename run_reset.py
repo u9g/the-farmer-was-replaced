@@ -15094,7 +15094,7 @@ def cyc_tables(a, b):
 			if ryo:
 				dry = dre[ry]
 				ihr = dry[x]
-			ach((x, y, s0, ry, ryo, a0, a1, a2, a3, ihr, nbi, loc_i + 8, dhy, dry, lim0, d0, d1, nbd0))
+			ach((x, y, s0, ry, ryo, a0, a1, a2, a3, ihr, nbi, (loc_i // 8 + 1) * 8, dhy, dry, lim0, d0, d1, nbd0))
 			aca((x, y, s0, ca0, cb0))
 		return [[o, o2], [s, loc_b], dch, dca]
 	if a == 2:
@@ -15970,74 +15970,99 @@ def sides2(head_tile, first_side_tile, second_side_tile, tail_free_step, needed_
 		needed_free_tiles = -needed_free_tiles
 	neighbor_lists = SNAKE_TILE_NEIGHBORS
 	body_step_table = SNAKE_TILE_OCCUPIED_UNTIL
-	sides_t = first_side_tile, second_side_tile
-	vis = {head_tile, first_side_tile}, {head_tile, second_side_tile}
-	fr = [[first_side_tile], [second_side_tile]]
-	area = [1, 1]
-	state = [0, 0]
+	def s2_step(fr0, mv0, mv1, targ, rem, vlim):
+		mva = mv0.add
+		nf = []
+		nfa = nf.append
+		for cur in fr0:
+			for nb in neighbor_lists[cur]:
+				if nb not in mv0:
+					b = body_step_table[nb]
+					if b < tail_free_step:
+						if nb not in mv1:
+							mva(nb)
+							rem -= 1
+							if not rem:
+								return 1, 0, None
+							nfa(nb)
+						else:
+							return 3, targ - rem, None
+					elif b < vlim:
+						return 1, 0, None
+		if not nf:
+			return 2, 0, None
+		return 0, targ - rem, nf
+	mv0 = {head_tile, first_side_tile}
+	mv1 = {head_tile, second_side_tile}
+	fr0 = [first_side_tile]
+	fr1 = [second_side_tile]
+	ar0 = 1
+	ar1 = 1
+	st0 = 0
+	st1 = 0
 	vlim = tail_free_step - 1
 	while True:
 		vlim += 1
-		for si in (0, 1):
-			if not state[si]:
-				oi = 1 - si
-				ov = vis[oi]
-				mv = vis[si]
-				mva = mv.add
-				nf = []
-				nfa = nf.append
-				targ = needed_free_tiles
+		if not st0:
+			targ = needed_free_tiles
+			if is_narrow:
+				if len(fr0) <= 2:
+					targ = 24
+			st, val, nf = s2_step(fr0, mv0, mv1, targ, targ - ar0, vlim)
+			if not st:
+				ar0 = val
+				fr0 = nf
 				if is_narrow:
-					if len(fr[si]) <= 2:
-						targ = 24
-				rem = targ - area[si]
-				ost = state[oi]
-				st = 0
-				for cur in fr[si]:
-					for nb in neighbor_lists[cur]:
-						if nb not in mv:
-							b = body_step_table[nb]
-							if b < tail_free_step:
-								if nb not in ov:
-									mva(nb)
-									rem -= 1
-									if not rem:
-										st = 1
-										break
-									nfa(nb)
-								else:
-									if ost == 1 or targ - rem + area[oi] >= needed_free_tiles:
-										return SNAKE_EMPTY_DIR_LIST
-									nt = needed_free_tiles
-									if is_narrow:
-										nt = -nt
-									return a2(head_tile, first_side_tile, second_side_tile, tail_free_step, nt)
-							elif b < vlim:
-								st = 1
-								break
-					if st:
-						break
-				if not st:
-					if not nf:
-						st = 2
-					else:
-						area[si] = targ - rem
-						fr[si] = nf
-						if is_narrow:
-							if area[si] >= needed_free_tiles:
-								if len(nf) > 2:
-									st = 1
-				if st:
-					state[si] = st
-					if ost:
-						if st == 1:
-							if ost == 1:
-								return SNAKE_EMPTY_DIR_LIST
-						if st == 1:
-							return sides_t[oi],
-						if ost == 1:
-							return sides_t[si],
-						return
+					if ar0 >= needed_free_tiles:
+						if len(nf) > 2:
+							st = 1
+			elif st == 3:
+				if st1 == 1 or val + ar1 >= needed_free_tiles:
+					return SNAKE_EMPTY_DIR_LIST
+				nt = needed_free_tiles
+				if is_narrow:
+					nt = -nt
+				return a2(head_tile, first_side_tile, second_side_tile, tail_free_step, nt)
+			if st:
+				st0 = st
+				if st1:
+					if st == 1:
+						if st1 == 1:
+							return SNAKE_EMPTY_DIR_LIST
+						return second_side_tile,
+					if st1 == 1:
+						return first_side_tile,
+					return
+		if not st1:
+			targ = needed_free_tiles
+			if is_narrow:
+				if len(fr1) <= 2:
+					targ = 24
+			st, val, nf = s2_step(fr1, mv1, mv0, targ, targ - ar1, vlim)
+			if not st:
+				ar1 = val
+				fr1 = nf
+				if is_narrow:
+					if ar1 >= needed_free_tiles:
+						if len(nf) > 2:
+							st = 1
+			elif st == 3:
+				if st0 == 1 or val + ar0 >= needed_free_tiles:
+					return SNAKE_EMPTY_DIR_LIST
+				nt = needed_free_tiles
+				if is_narrow:
+					nt = -nt
+				return a2(head_tile, first_side_tile, second_side_tile, tail_free_step, nt)
+			if st:
+				st1 = st
+				if st0:
+					if st == 1:
+						if st0 == 1:
+							return SNAKE_EMPTY_DIR_LIST
+						return first_side_tile,
+					if st0 == 1:
+						return second_side_tile,
+					return
 def sides(head_tile, head_neighbors, tail_free_step, needed_free_tiles):
 	occ = SNAKE_TILE_OCCUPIED_UNTIL
 	open_sides = []
@@ -16770,8 +16795,6 @@ def dino_find_dip(ch, ca, ca_m, ub, tail, tt, n_ch, ch_h, k, dch, dca, g_pr):
 		ady = ay - hy
 	else:
 		ady = hy - ay
-	if ady < 0:
-		return
 	umin = ub + uo
 	tail1 = tail + 1
 	if umin <= tail1:
@@ -17347,7 +17370,7 @@ def play():
 		p4_nbd = SNAKE_NEIGHBOR_DIRS
 		nxm = SNAKE_NEXT_LOOP_DIR
 		c_idx = SNAKE_LOOP_INDEX_GRID
-		u = ch + 512
+		u = ch + 256
 		cur_u = u
 		z = [0]
 		for _k in range(5):
@@ -17371,7 +17394,7 @@ def play():
 			loc_cc = l_hs[loc_q]
 			p4_oc[loc_cc] = qi
 			if p3f:
-				uj = (256, 512)[loc_cc < ch] + loc_cc
+				uj = (0, 256)[loc_cc < ch] + loc_cc
 				cur_u = min(uj, cur_u - 1)
 			else:
 				cur_u -= (cur_u - loc_cc) % 256 or 256
