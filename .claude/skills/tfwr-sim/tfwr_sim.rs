@@ -35860,6 +35860,30 @@ struct RunResult {
     /// CACTUS_LB_DIAG=1|2
     cactus_lb: Option<Vec<CactLbRoundSnap>>,
 }
+impl RunResult {
+    fn clone_plain(&self) -> RunResult {
+        RunResult {
+            elapsed: self.elapsed,
+            start_items: self.start_items.clone(),
+            end_items: self.end_items.clone(),
+            collected: self.collected.clone(),
+            finished: self.finished,
+            error: self.error.clone(),
+            warnings: self.warnings.clone(),
+            output: self.output.clone(),
+            stat_best: self.stat_best.clone(),
+            world: self.world,
+            max_drones: self.max_drones,
+            ticks_per_second: self.ticks_per_second,
+            lb_success: self.lb_success,
+            goal_at: self.goal_at,
+            unlock_log: self.unlock_log.clone(),
+            prof: None,
+            audit: None,
+            cactus_lb: None,
+        }
+    }
+}
 
 /// Set by run_stream once it needs no more results: runs still under way stop at their next frame.
 /// run_stream: the first job no longer needed (usize::MAX: all may be); a run of a job at or past
@@ -36116,8 +36140,10 @@ fn run_once_untraced(cfg: &Config, seed: i32) -> R<RunResult> {
     }
     let key = run_cache::key(cfg, seed);
     if let Some(k) = key {
-        if let Some(r) = run_cache::load(cfg, k) {
-            return Ok(r);
+        if !fast_exec::prefix_opt::is_record_mode() {
+            if let Some(r) = run_cache::load(cfg, k) {
+                return Ok(r);
+            }
         }
         run_cache::DEPS.with(|d| *d.borrow_mut() = Some(Vec::new()));
     }
@@ -58895,6 +58921,7 @@ mod fast_exec {
             if prev_zero {
                 pure_l2_publish(prog, &entry, args_hash, true, false);
             }
+            prefix_opt::note_pure_hit(fid, &entry.dep_fids);
             return Some((entry, need_bump));
         }
         // Lazy load disk L3 on first L1 miss
@@ -58961,6 +58988,7 @@ mod fast_exec {
                             }
                         }
                     });
+                    prefix_opt::note_pure_hit(fid, &entry.dep_fids);
                     return Some((entry, need_bump));
                 }
             }
@@ -63212,6 +63240,7 @@ mod fast_exec {
         pub n13_pending_safe: bool,
         pub has_maze_pred: bool,
         pub watch_aux: Box<SleeperWatchAux>,
+        pub prefix_rec: Option<Box<prefix_opt::PrefixRecState>>,
     }
 
     thread_local! {
@@ -63267,6 +63296,7 @@ mod fast_exec {
                 }
             }
             fe.drones.clear();
+            fe.prefix_rec = None;
             for &v in &fe.const_strs {
                 val_dec(v);
             }
@@ -63391,6 +63421,7 @@ mod fast_exec {
                     fe.ctxs_stale_mask &= !1;
                 }
                 fe.active_in_tls = true;
+                fe.prefix_rec = None;
                 return fe;
             }
             Box::new(FastExec::new(prog, now, cow_uid, rng))
@@ -63493,6 +63524,7 @@ mod fast_exec {
                 n13_pending_safe: false,
                 has_maze_pred: false,
                 watch_aux: SleeperWatchAux::new(),
+                prefix_rec: None,
             }
         }
 
@@ -70181,6 +70213,7 @@ mod fast_exec {
         if drone.frames.len() >= 1000 {
             return Err("error_max_stack_size_reached".into());
         }
+        prefix_opt::note_fid(fid);
         let f = &prog.funcs[fid as usize];
         let argc = args.len();
         let nparams = f.num_params as usize;
@@ -71212,6 +71245,31 @@ mod fast_exec {
                 } else {
                     None
                 }
+            }
+            pub fn has_tier2(&self) -> bool {
+                self.tier2.is_some()
+            }
+            pub fn call_meta_ptr(&self) -> *const FastCallMeta {
+                self.call_meta.as_ptr()
+            }
+            pub fn clone_call_meta_zeroed(&self, first_touch: &[u16]) -> Box<[FastCallMeta]> {
+                self.call_meta
+                    .iter()
+                    .enumerate()
+                    .map(|(i, m)| {
+                        let already = i == 0 || first_touch.get(i).copied().unwrap_or(u16::MAX) != u16::MAX;
+                        let ep = if already { m.entry_ptr.load(std::sync::atomic::Ordering::Acquire) } else { 0 };
+                        FastCallMeta {
+                            entry_ptr: std::sync::atomic::AtomicUsize::new(ep),
+                            num_params: m.num_params,
+                            min_args: m.min_args,
+                            def0_back: std::sync::atomic::AtomicU16::new(m.def0_back.load(std::sync::atomic::Ordering::Relaxed)),
+                            num_regs: m.num_regs,
+                            flags: std::sync::atomic::AtomicU16::new(m.flags.load(std::sync::atomic::Ordering::Acquire)),
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice()
             }
             pub fn flush_disk_cache(&self, prog: &FProgram) {
                 if prog.ephemeral {
@@ -76484,6 +76542,7 @@ mod fast_exec {
                 let a0 = fp + arg_start as usize;
                 if (callee & IMM_TAG_MASK) == IMM_FUNC {
                     let cfid = (callee & 0xffff_ffff) as u32;
+                    prefix_opt::note_fid(cfid);
                     drone.frames[fi].pc = next_pc;
                     drone.frames[fi].local_static = c.local_static;
                     drone.frames[fi].resume_ptr = jit.pc_ptr(prog, c.fid, next_pc);
@@ -76943,6 +77002,7 @@ mod fast_exec {
                 let a0 = fp + arg_start as usize;
                 if (callee & IMM_TAG_MASK) == IMM_FUNC {
                     let cfid = (callee & 0xffff_ffff) as u32;
+                    prefix_opt::note_fid(cfid);
                     drone.frames[fi].pc = next_pc;
                     drone.frames[fi].local_static = c.local_static;
                     drone.frames[fi].resume_ptr = jit.pc_ptr(prog, c.fid, next_pc);
@@ -125192,6 +125252,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                         return Err("error_spawn_drone_builtin".into());
                     };
                     let new_id = sim.add_drone(di)?;
+                    prefix_opt::note_fid(cfid);
                     let start_op = fe.global_op_count + (ACTION_OPS * sim.tweak.action_scale()).round() as i64;
                     let handle = Rc::new(FHandle {
                         id: new_id as i32,
@@ -130019,6 +130080,1417 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         sim.fast_exec = Some(fe);
     }
 
+    // ---- Exact In-Memory Prefix Checkpointing & Untouched-Seed Skip -------------------------
+    pub mod prefix_opt {
+        use super::*;
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        use super::jit::FastCallMeta;
+        use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+        use std::sync::{Arc, RwLock};
+
+        // 0 = off, 1 = recording base (cfgs[0]), 2 = candidate replay/skip (cfgs[1..])
+        static MODE: AtomicU8 = AtomicU8::new(0);
+        static BASE_PROG: RwLock<Option<Arc<FProgram>>> = RwLock::new(None);
+        static SEED_MAP: RwLock<Option<FxMap<i32, Arc<SeedPrefix>>>> = RwLock::new(None);
+        static DIFF_CACHE: RwLock<Option<FxMap<usize, Arc<DiffPlan>>>> = RwLock::new(None);
+
+        static STAT_UNTOUCHED: AtomicU64 = AtomicU64::new(0);
+        static STAT_RESUMED: AtomicU64 = AtomicU64::new(0);
+        static STAT_FULL: AtomicU64 = AtomicU64::new(0);
+        static STAT_SKIP_MS: AtomicU64 = AtomicU64::new(0);
+        static STAT_TOT_MS: AtomicU64 = AtomicU64::new(0);
+
+        thread_local! {
+            static ACTIVE_REC: std::cell::Cell<*mut PrefixRecState> = const { std::cell::Cell::new(ptr::null_mut()) };
+            static FINISHED_REC: RefCell<Option<Box<PrefixRecState>>> = const { RefCell::new(None) };
+        }
+        pub fn stash_finished_rec(rec: Box<PrefixRecState>) {
+            FINISHED_REC.with(|c| *c.borrow_mut() = Some(rec));
+        }
+        pub fn take_finished_rec() -> Option<Box<PrefixRecState>> {
+            FINISHED_REC.with(|c| c.borrow_mut().take())
+        }
+
+        pub fn enabled() -> bool {
+            static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            *ON.get_or_init(|| std::env::var("TFWR_PREFIX_OPT").map_or(true, |v| v != "0" && !v.is_empty()))
+        }
+        fn diag_on() -> bool {
+            static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            *ON.get_or_init(|| std::env::var("TFWR_PREFIX_DIAG").map_or(false, |v| v != "0" && !v.is_empty()))
+        }
+        #[inline(always)]
+        pub fn is_record_mode() -> bool {
+            MODE.load(Ordering::Acquire) == 1
+        }
+        #[inline(always)]
+        pub fn is_candidate_mode() -> bool {
+            MODE.load(Ordering::Acquire) == 2
+        }
+
+        pub fn begin_record() {
+            if !enabled() {
+                return;
+            }
+            if let Ok(mut g) = SEED_MAP.write() {
+                *g = Some(FxMap::default());
+            }
+            MODE.store(1, Ordering::Release);
+        }
+
+        pub fn register_base_prog(prog: Arc<FProgram>) {
+            if !enabled() {
+                return;
+            }
+            if let Ok(mut g) = BASE_PROG.write() {
+                let same = g.as_ref().is_some_and(|p| Arc::ptr_eq(p, &prog));
+                if !same {
+                    *g = Some(prog);
+                    if let Ok(mut dc) = DIFF_CACHE.write() {
+                        *dc = Some(FxMap::default());
+                    }
+                }
+            }
+        }
+
+        pub fn register_base_from_path(path: &std::path::Path) {
+            if !enabled() {
+                return;
+            }
+            let (real, defines) = split_variant(path);
+            let name = real.file_stem().and_then(|s| s.to_str()).unwrap_or("main").to_string();
+            let code = match std::fs::read_to_string(&real) {
+                Ok(t) if defines.is_empty() => t,
+                Ok(t) => match apply_defines(&t, &defines) {
+                    Ok(t) => t,
+                    Err(_) => return,
+                },
+                Err(_) => return,
+            };
+            let h = run_cache::hash_bytes(code.as_bytes()).0;
+            let prog = SHARED_PROGS
+                .get()
+                .and_then(|m| m.lock().ok().and_then(|g| g.get(&(name, h)).cloned()))
+                .and_then(|cell| cell.get().and_then(|r| r.as_ref().ok().and_then(|o| o.clone())));
+            if let Some(p) = prog {
+                register_base_prog(p);
+            }
+        }
+
+        pub fn begin_candidates() {
+            if !enabled() {
+                return;
+            }
+            let has_base = BASE_PROG.read().ok().is_some_and(|g| g.is_some());
+            if has_base {
+                MODE.store(2, Ordering::Release);
+            } else {
+                MODE.store(0, Ordering::Release);
+            }
+        }
+
+        pub fn clear_seeds() {
+            MODE.store(0, Ordering::Release);
+            if let Ok(mut g) = SEED_MAP.write() {
+                *g = None;
+            }
+        }
+
+        pub fn end_batch() {
+            clear_seeds();
+            if let Ok(mut g) = BASE_PROG.write() {
+                *g = None;
+            }
+            if let Ok(mut dc) = DIFF_CACHE.write() {
+                *dc = None;
+            }
+            if diag_on() {
+                let u = STAT_UNTOUCHED.swap(0, Ordering::Relaxed);
+                let r = STAT_RESUMED.swap(0, Ordering::Relaxed);
+                let f = STAT_FULL.swap(0, Ordering::Relaxed);
+                let sm = STAT_SKIP_MS.swap(0, Ordering::Relaxed);
+                let tm = STAT_TOT_MS.swap(0, Ordering::Relaxed);
+                if u + r + f > 0 {
+                    let pct = if tm > 0 { (sm as f64) * 100.0 / (tm as f64) } else { 0.0 };
+                    eprintln!(
+                        "[prefix] untouched={} resumed={} full={} skipped_game_time={:.1}% ({:.1}s/{:.1}s)",
+                        u, r, f, pct, sm as f64 / 1000.0, tm as f64 / 1000.0
+                    );
+                }
+            }
+        }
+
+        #[inline(always)]
+        pub fn note_fid(fid: u32) {
+            let p = ACTIVE_REC.with(|c| c.get());
+            if !p.is_null() {
+                note_fid_cold(p, fid);
+            }
+        }
+
+        #[inline(always)]
+        pub fn note_pure_hit(fid: u32, deps: &[u32]) {
+            let p = ACTIVE_REC.with(|c| c.get());
+            if !p.is_null() {
+                note_pure_hit_cold(p, fid, deps);
+            }
+        }
+
+        #[cold]
+        #[inline(never)]
+        fn note_fid_cold(p: *mut PrefixRecState, fid: u32) {
+            unsafe { (*p).note_fid(fid); }
+        }
+
+        #[cold]
+        #[inline(never)]
+        fn note_pure_hit_cold(p: *mut PrefixRecState, fid: u32, deps: &[u32]) {
+            unsafe {
+                let rec = &mut *p;
+                if fid < PURE_LOOP_FID_BASE {
+                    rec.note_fid(fid);
+                }
+                for &df in deps {
+                    rec.note_fid(df);
+                }
+            }
+        }
+
+        pub struct RecGuard(*mut PrefixRecState);
+        impl RecGuard {
+            pub fn enter(rec: &mut PrefixRecState) -> Self {
+                let prev = ACTIVE_REC.with(|c| {
+                    let p = c.get();
+                    c.set(rec as *mut PrefixRecState);
+                    p
+                });
+                RecGuard(prev)
+            }
+        }
+        impl Drop for RecGuard {
+            fn drop(&mut self) {
+                ACTIVE_REC.with(|c| c.set(self.0));
+            }
+        }
+
+        // ---- Send+Sync Frozen TFWR Value Graph ---------------------------------------------
+        #[inline]
+        fn intern_imm_local(dedup: &mut FxMap<u64, Vec<Arc<[u64]>>>, sl: &[u64]) -> Arc<[u64]> {
+            if sl.len() < 32 {
+                return Arc::from(sl);
+            }
+            let mut h: u64 = (sl.len() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            // Sample prefix, stride, and suffix for fast hashing on large slices
+            if sl.len() <= 64 {
+                for &x in sl {
+                    h = (h ^ x).wrapping_mul(0x517c_c1b7_2722_0a95);
+                }
+            } else {
+                for &x in &sl[..16] {
+                    h = (h ^ x).wrapping_mul(0x517c_c1b7_2722_0a95);
+                }
+                let step = sl.len() / 16;
+                let mut i = 16;
+                while i < sl.len() - 16 {
+                    h = (h ^ sl[i]).wrapping_mul(0x517c_c1b7_2722_0a95);
+                    i += step;
+                }
+                for &x in &sl[sl.len() - 16..] {
+                    h = (h ^ x).wrapping_mul(0x517c_c1b7_2722_0a95);
+                }
+            }
+            if let Some(bucket) = dedup.get(&h) {
+                for a in bucket {
+                    if &**a == sl {
+                        return a.clone();
+                    }
+                }
+            }
+            let arc: Arc<[u64]> = Arc::from(sl);
+            if dedup.len() < 16_384 {
+                let bucket = dedup.entry(h).or_default();
+                if bucket.len() < 4 {
+                    bucket.push(arc.clone());
+                }
+            }
+            arc
+        }
+
+        enum FrozenVal {
+            Imm(u64),
+            Str(Box<str>),
+            Tuple(usize),
+            Range(Box<(f64, f64, f64)>),
+            List(usize),
+            Map(usize),
+            Cell(usize),
+            Closure(u32, Box<[FrozenVal]>),
+            BoundMethod(u8, bool, Box<FrozenVal>),
+            Handle(Box<(i32, i32, FrozenVal, bool)>),
+        }
+
+        enum FrozenTuple {
+            Imm(Arc<[u64]>),
+            Gen(Box<[FrozenVal]>),
+        }
+
+        enum FrozenList {
+            Imm(Arc<[u64]>),
+            Gen(Vec<FrozenVal>),
+        }
+
+        struct FrozenMap {
+            is_set: bool,
+            slots: Vec<Option<(FrozenVal, FrozenVal)>>,
+            free: Vec<usize>,
+        }
+
+        struct FrozenHeap {
+            tuples: Vec<FrozenTuple>,
+            lists: Vec<FrozenList>,
+            maps: Vec<FrozenMap>,
+            cells: Vec<FrozenVal>,
+        }
+
+        struct Freezer<'a> {
+            ctx: &'a FCowCtx,
+            imm_dedup: &'a mut FxMap<u64, Vec<Arc<[u64]>>>,
+            heap: FrozenHeap,
+            tuple_map: FxMap<usize, usize>,
+            list_map: FxMap<usize, usize>,
+            map_map: FxMap<usize, usize>,
+            cell_map: FxMap<usize, usize>,
+            budget: usize,
+        }
+        impl<'a> Freezer<'a> {
+            fn new(ctx: &'a FCowCtx, imm_dedup: &'a mut FxMap<u64, Vec<Arc<[u64]>>>) -> Self {
+                Self {
+                    ctx,
+                    imm_dedup,
+                    heap: FrozenHeap { tuples: Vec::new(), lists: Vec::new(), maps: Vec::new(), cells: Vec::new() },
+                    tuple_map: FxMap::default(),
+                    list_map: FxMap::default(),
+                    map_map: FxMap::default(),
+                    cell_map: FxMap::default(),
+                    budget: 0,
+                }
+            }
+            #[inline(always)]
+            fn charge(&mut self, n: usize) -> bool {
+                self.budget = self.budget.saturating_add(n);
+                self.budget <= 1_500_000
+            }
+            fn freeze(&mut self, v: u64) -> Option<FrozenVal> {
+                if v < HEAP_BASE {
+                    return Some(FrozenVal::Imm(v));
+                }
+                let tag = v & TAG_MASK;
+                let addr = (v & PTR_MASK) as usize;
+                match tag {
+                    TAG_STR => Some(FrozenVal::Str(Box::from(as_str(v).s.as_ref()))),
+                    TAG_RANGE => {
+                        let r = as_range(v);
+                        Some(FrozenVal::Range(Box::new((r.start, r.stop, r.step))))
+                    }
+                    TAG_TUPLE => {
+                        if let Some(&id) = self.tuple_map.get(&addr) {
+                            return Some(FrozenVal::Tuple(id));
+                        }
+                        let els = tuple_elems(addr as *const FTuple);
+                        if !self.charge(els.len() + 1) {
+                            return None;
+                        }
+                        let ft = if els.iter().all(|&e| e < HEAP_BASE) {
+                            FrozenTuple::Imm(intern_imm_local(self.imm_dedup, els))
+                        } else {
+                            let mut out = Vec::with_capacity(els.len());
+                            for &e in els {
+                                out.push(self.freeze(e)?);
+                            }
+                            FrozenTuple::Gen(out.into_boxed_slice())
+                        };
+                        let id = self.heap.tuples.len();
+                        self.heap.tuples.push(ft);
+                        self.tuple_map.insert(addr, id);
+                        Some(FrozenVal::Tuple(id))
+                    }
+                    TAG_LIST => {
+                        if let Some(&id) = self.list_map.get(&addr) {
+                            return Some(FrozenVal::List(id));
+                        }
+                        let id = self.heap.lists.len();
+                        self.list_map.insert(addr, id);
+                        self.heap.lists.push(FrozenList::Gen(Vec::new()));
+                        let lp = as_list(v);
+                        let all_imm_hint = (lp.flags & LIST_HAS_HEAP) == 0;
+                        let sl = lp.read(self.ctx).as_slice();
+                        if !self.charge(sl.len() + 1) {
+                            return None;
+                        }
+                        if all_imm_hint || sl.iter().all(|&e| e < HEAP_BASE) {
+                            self.heap.lists[id] = FrozenList::Imm(intern_imm_local(self.imm_dedup, sl));
+                        } else {
+                            let sl_copy = sl.to_vec();
+                            let mut out = Vec::with_capacity(sl_copy.len());
+                            for e in sl_copy {
+                                out.push(self.freeze(e)?);
+                            }
+                            self.heap.lists[id] = FrozenList::Gen(out);
+                        }
+                        Some(FrozenVal::List(id))
+                    }
+                    TAG_DICT | TAG_SET => {
+                        if let Some(&id) = self.map_map.get(&addr) {
+                            return Some(FrozenVal::Map(id));
+                        }
+                        let id = self.heap.maps.len();
+                        self.map_map.insert(addr, id);
+                        let md = as_map(v).read(self.ctx);
+                        if !self.charge(md.slots.len() * 2 + 1) {
+                            return None;
+                        }
+                        let is_set = md.is_set();
+                        let free = md.free.clone();
+                        let raw_slots: Vec<Option<(u64, u64)>> = md
+                            .slots
+                            .as_slice()
+                            .iter()
+                            .map(|&s| {
+                                if s.k == FMapSlot::EMPTY.k {
+                                    None
+                                } else {
+                                    Some((s.k, md.slot_val(s)))
+                                }
+                            })
+                            .collect();
+                        self.heap.maps.push(FrozenMap { is_set, slots: Vec::new(), free });
+                        let mut fslots = Vec::with_capacity(raw_slots.len());
+                        for opt in raw_slots {
+                            match opt {
+                                None => fslots.push(None),
+                                Some((k, mv)) => fslots.push(Some((self.freeze(k)?, self.freeze(mv)?))),
+                            }
+                        }
+                        self.heap.maps[id].slots = fslots;
+                        Some(FrozenVal::Map(id))
+                    }
+                    TAG_OTHER => match &as_other(v).kind {
+                        FOtherKind::BoundMethod { bidx, is_free, obj } => {
+                            let fobj = self.freeze(*obj)?;
+                            Some(FrozenVal::BoundMethod(*bidx, *is_free, Box::new(fobj)))
+                        }
+                        FOtherKind::Closure { fid, caps } => {
+                            let mut fcaps = Vec::with_capacity(caps.len());
+                            for &c in caps.iter() {
+                                fcaps.push(self.freeze(c)?);
+                            }
+                            Some(FrozenVal::Closure(*fid, fcaps.into_boxed_slice()))
+                        }
+                        FOtherKind::Handle(h) => {
+                            let rv = h.return_val.get();
+                            if rv == VAL_UNASSIGNED {
+                                return None; // still-running handle: skip snapshot
+                            }
+                            let frv = self.freeze(rv)?;
+                            Some(FrozenVal::Handle(Box::new((h.id, h.generation, frv, h.taken.get()))))
+                        }
+                        FOtherKind::Cell(cell) => {
+                            if let Some(&id) = self.cell_map.get(&addr) {
+                                return Some(FrozenVal::Cell(id));
+                            }
+                            let id = self.heap.cells.len();
+                            self.cell_map.insert(addr, id);
+                            self.heap.cells.push(FrozenVal::Imm(VAL_UNASSIGNED));
+                            let inner = cell.get(self.ctx);
+                            let fin = self.freeze(inner)?;
+                            self.heap.cells[id] = fin;
+                            Some(FrozenVal::Cell(id))
+                        }
+                    },
+                    _ => None,
+                }
+            }
+        }
+
+        struct Thawer<'a> {
+            prog: &'a FProgram,
+            ctx: &'a FCowCtx,
+            tuples: Vec<u64>,
+            lists: Vec<u64>,
+            maps: Vec<u64>,
+            cells: Vec<u64>,
+        }
+        impl<'a> Thawer<'a> {
+            fn thaw_heap(prog: &'a FProgram, ctx: &'a FCowCtx, heap: &FrozenHeap) -> Option<Self> {
+                let mut t = Self {
+                    prog,
+                    ctx,
+                    tuples: Vec::with_capacity(heap.tuples.len()),
+                    lists: Vec::with_capacity(heap.lists.len()),
+                    maps: Vec::with_capacity(heap.maps.len()),
+                    cells: Vec::with_capacity(heap.cells.len()),
+                };
+                // Phase 1: allocate empty shells for all mutable containers (handles aliasing & cycles)
+                for _ in &heap.lists {
+                    t.lists.push(FList::new_val(ctx, FVec::new()));
+                }
+                for m in &heap.maps {
+                    t.maps.push(FMap::new_empty(ctx, m.is_set));
+                }
+                for _ in &heap.cells {
+                    t.cells.push(new_other(FOtherKind::Cell(FCell::new(ctx, VAL_UNASSIGNED))));
+                }
+                // Phase 1b: thaw immutable tuples in post-order (every child Tuple(j) has j < i)
+                for ft in &heap.tuples {
+                    let tv = match ft {
+                        FrozenTuple::Imm(els) => new_tuple_owned(els),
+                        FrozenTuple::Gen(els) => {
+                            let mut v = Vec::with_capacity(els.len());
+                            for e in els.iter() {
+                                v.push(t.thaw_val(e)?);
+                            }
+                            new_tuple_owned(&v)
+                        }
+                    };
+                    t.tuples.push(tv);
+                }
+                // Phase 2: populate lists, maps, cells
+                for (i, fl) in heap.lists.iter().enumerate() {
+                    match fl {
+                        FrozenList::Imm(els) => {
+                            if !els.is_empty() {
+                                let mut v = FVec::with_capacity(els.len());
+                                for &x in els.iter() {
+                                    v.push(x);
+                                }
+                                let lp = as_list_mut(t.lists[i]);
+                                lp.data = v;
+                            }
+                        }
+                        FrozenList::Gen(els) => {
+                            if !els.is_empty() {
+                                let mut v = FVec::with_capacity(els.len());
+                                for fv in els {
+                                    v.push(t.thaw_val(fv)?);
+                                }
+                                let flags = list_slice_flags(v.as_slice());
+                                let lp = as_list_mut(t.lists[i]);
+                                lp.data = v;
+                                lp.add_flags(flags);
+                            }
+                        }
+                    }
+                }
+                for (i, fm) in heap.maps.iter().enumerate() {
+                    if fm.slots.is_empty() {
+                        continue;
+                    }
+                    let mp = as_map_mut(t.maps[i]);
+                    let has_holes = fm.slots.iter().any(|s| s.is_none());
+                    if !has_holes && fm.free.is_empty() {
+                        for opt in &fm.slots {
+                            if let Some((fk, fv)) = opt {
+                                let k = t.thaw_val(fk)?;
+                                let v = t.thaw_val(fv)?;
+                                if let Some(k64) = to_fkey64(k) {
+                                    mp.write_put64(ctx, k64, k, v);
+                                } else {
+                                    let fkey = to_fkey(prog, k, ctx).ok()?;
+                                    mp.write_put_slow(ctx, fkey, k, v);
+                                }
+                                val_dec(k);
+                                val_dec(v);
+                            }
+                        }
+                    } else {
+                        // Exact slot-index & free-list preservation for maps with tombstones
+                        let w = mp.write(ctx);
+                        w.slots.clear();
+                        for _ in 0..fm.slots.len() {
+                            w.slots.push(FMapSlot::EMPTY);
+                        }
+                        for (si, opt) in fm.slots.iter().enumerate() {
+                            if let Some((fk, fv)) = opt {
+                                let k = t.thaw_val(fk)?;
+                                let v = t.thaw_val(fv)?;
+                                let w = mp.write(ctx);
+                                w.free.clear();
+                                w.free.push(si);
+                                if let Some(k64) = to_fkey64(k) {
+                                    mp.write_put64(ctx, k64, k, v);
+                                } else {
+                                    let fkey = to_fkey(prog, k, ctx).ok()?;
+                                    mp.write_put_slow(ctx, fkey, k, v);
+                                }
+                                val_dec(k);
+                                val_dec(v);
+                            }
+                        }
+                        mp.write(ctx).free = fm.free.clone();
+                    }
+                }
+                for (i, fc) in heap.cells.iter().enumerate() {
+                    let inner = t.thaw_val(fc)?;
+                    if let FOtherKind::Cell(ref mut c) = as_other_mut(t.cells[i]).kind {
+                        c.set(ctx, inner);
+                    }
+                    val_dec(inner);
+                }
+                Some(t)
+            }
+            fn thaw_val(&self, fv: &FrozenVal) -> Option<u64> {
+                match fv {
+                    FrozenVal::Imm(v) => Some(*v),
+                    FrozenVal::Str(s) => Some(new_fstr(s)),
+                    FrozenVal::Range(b) => Some(new_frange(b.0, b.1, b.2)),
+                    FrozenVal::Tuple(id) => {
+                        let v = self.tuples[*id];
+                        val_inc(v);
+                        Some(v)
+                    }
+                    FrozenVal::List(id) => {
+                        let v = self.lists[*id];
+                        val_inc(v);
+                        Some(v)
+                    }
+                    FrozenVal::Map(id) => {
+                        let v = self.maps[*id];
+                        val_inc(v);
+                        Some(v)
+                    }
+                    FrozenVal::Cell(id) => {
+                        let v = self.cells[*id];
+                        val_inc(v);
+                        Some(v)
+                    }
+                    FrozenVal::Closure(fid, caps) => {
+                        let mut v = Vec::with_capacity(caps.len());
+                        for c in caps.iter() {
+                            v.push(self.thaw_val(c)?);
+                        }
+                        Some(new_other(FOtherKind::Closure { fid: *fid, caps: v.into_boxed_slice() }))
+                    }
+                    FrozenVal::BoundMethod(bidx, is_free, obj) => {
+                        let o = self.thaw_val(obj)?;
+                        Some(new_other(FOtherKind::BoundMethod { bidx: *bidx, is_free: *is_free, obj: o }))
+                    }
+                    FrozenVal::Handle(b) => {
+                        let r = self.thaw_val(&b.2)?;
+                        let h = Rc::new(FHandle { id: b.0, generation: b.1, return_val: Cell::new(r), taken: Cell::new(b.3) });
+                        Some(new_other(FOtherKind::Handle(h)))
+                    }
+                }
+            }
+            fn release(self) {
+                for v in self.tuples { val_dec(v); }
+                for v in self.lists { val_dec(v); }
+                for v in self.maps { val_dec(v); }
+                for v in self.cells { val_dec(v); }
+            }
+        }
+
+        enum FrozenIter {
+            Range(f64, f64, f64),
+            List(FrozenVal, usize),
+            Tuple(FrozenVal, usize),
+            ListSlice(FrozenVal, usize, usize),
+            TupleSlice(FrozenVal, usize, usize),
+            Str(Option<FrozenVal>, usize),
+            Pair2(u64, usize),
+        }
+
+        struct FrozenFrame {
+            fid: u32,
+            pc: u32,
+            fp: usize,
+            iter_base: usize,
+            local_static: u64,
+            caps: Box<[FrozenVal]>,
+            ret_reg: u16,
+            is_spawn_root: bool,
+        }
+
+        struct FrozenDrone {
+            heap: FrozenHeap,
+            op: i64,
+            last: i64,
+            start_op: i64,
+            resumes: u32,
+            se_tag: u8,
+            se_a: u8,
+            se_b: u16,
+            pending_ret_reg: u16,
+            has_pending_ret: bool,
+            last_static: bool,
+            time_op: i64,
+            random_seed: i32,
+            random_random: Option<SysRandom>,
+            return_val: FrozenVal,
+            regs: Vec<FrozenVal>,
+            frames: Vec<FrozenFrame>,
+            iters: Vec<FrozenIter>,
+            ro_globals: Vec<FrozenVal>,
+            ro_global_static: Vec<u8>,
+            globals: Vec<FrozenVal>,
+            global_static: Vec<u8>,
+        }
+        impl FrozenDrone {
+            fn capture(d: &FastDrone, imm_dedup: &mut FxMap<u64, Vec<Arc<[u64]>>>) -> Option<Self> {
+                let mut fz = Freezer::new(&d.cow_ctx, imm_dedup);
+                let mut iters = Vec::with_capacity(d.iters.len());
+                for it in &d.iters {
+                    match *it {
+                        FIter::Range { cur, stop, step } => iters.push(FrozenIter::Range(cur, stop, step)),
+                        FIter::List { list_val, idx } => iters.push(FrozenIter::List(fz.freeze(list_val)?, idx)),
+                        FIter::Tuple { tup_val, idx } => iters.push(FrozenIter::Tuple(fz.freeze(tup_val)?, idx)),
+                        FIter::ListSlice { list_val, idx, end } => iters.push(FrozenIter::ListSlice(fz.freeze(list_val)?, idx, end)),
+                        FIter::TupleSlice { tup_val, idx, end } => iters.push(FrozenIter::TupleSlice(fz.freeze(tup_val)?, idx, end)),
+                        FIter::Str { str_val, idx } => {
+                            let fs = if str_val == 0 { None } else { Some(fz.freeze(str_val)?) };
+                            iters.push(FrozenIter::Str(fs, idx));
+                        }
+                        FIter::Pair2 { val, idx } => iters.push(FrozenIter::Pair2(val, idx)),
+                        FIter::Map { .. } => return None, // rare mid-dict-iter: skip snapshot
+                    }
+                }
+                let mut frames = Vec::with_capacity(d.frames.len());
+                for fr in &d.frames {
+                    let mut fcaps = Vec::with_capacity(fr.caps.len());
+                    for &c in fr.caps.iter() {
+                        fcaps.push(fz.freeze(c)?);
+                    }
+                    frames.push(FrozenFrame {
+                        fid: fr.fid,
+                        pc: fr.pc,
+                        fp: fr.fp,
+                        iter_base: fr.iter_base,
+                        local_static: fr.local_static,
+                        caps: fcaps.into_boxed_slice(),
+                        ret_reg: fr.ret_reg,
+                        is_spawn_root: fr.is_spawn_root,
+                    });
+                }
+                let mut regs = Vec::with_capacity(d.regs.len());
+                for &r in &d.regs {
+                    regs.push(fz.freeze(r)?);
+                }
+                let mut ro_globals = Vec::with_capacity(d.ro_globals.vals.len());
+                for &g in &d.ro_globals.vals {
+                    ro_globals.push(fz.freeze(g)?);
+                }
+                let mut globals = Vec::with_capacity(d.globals.vals.len());
+                for &g in &d.globals.vals {
+                    globals.push(fz.freeze(g)?);
+                }
+                let return_val = fz.freeze(d.return_val)?;
+                Some(FrozenDrone {
+                    heap: fz.heap,
+                    op: d.op,
+                    last: d.last,
+                    start_op: d.start_op,
+                    resumes: d.resumes,
+                    se_tag: d.se_tag,
+                    se_a: d.se_a,
+                    se_b: d.se_b,
+                    pending_ret_reg: d.pending_ret_reg,
+                    has_pending_ret: d.has_pending_ret,
+                    last_static: d.last_static,
+                    time_op: d.time_op,
+                    random_seed: d.random_seed,
+                    random_random: d.random_random.as_deref().cloned(),
+                    return_val,
+                    regs,
+                    frames,
+                    iters,
+                    ro_globals,
+                    ro_global_static: (*d.ro_global_static).clone(),
+                    globals,
+                    global_static: (*d.global_static).clone(),
+                })
+            }
+
+            fn thaw(&self, prog: &FProgram, cow_uid: u32, ro_patches: &[(u32, u64)]) -> Option<FastDrone> {
+                let ctx = FCowCtx { uid: cow_uid, fork_gen: 0, ancestors: Rc::new(Vec::new()) };
+                let th = Thawer::thaw_heap(prog, &ctx, &self.heap)?;
+                let mut ro_vals = Vec::with_capacity(self.ro_globals.len());
+                for fv in &self.ro_globals {
+                    ro_vals.push(th.thaw_val(fv)?);
+                }
+                for &(gid, new_v) in ro_patches {
+                    let gi = gid as usize;
+                    let old = ro_vals[gi];
+                    val_dec(old);
+                    ro_vals[gi] = new_v;
+                }
+                let mut rw_vals = Vec::with_capacity(self.globals.len());
+                for fv in &self.globals {
+                    rw_vals.push(th.thaw_val(fv)?);
+                }
+                let mut regs = Vec::with_capacity(self.regs.len().max(256));
+                for fv in &self.regs {
+                    regs.push(th.thaw_val(fv)?);
+                }
+                let mut frames = Vec::with_capacity(self.frames.len().max(16));
+                for fr in &self.frames {
+                    let mut caps = Vec::with_capacity(fr.caps.len());
+                    for fc in fr.caps.iter() {
+                        caps.push(th.thaw_val(fc)?);
+                    }
+                    frames.push(FastFrame {
+                        fid: fr.fid,
+                        pc: fr.pc,
+                        fp: fr.fp,
+                        iter_base: fr.iter_base,
+                        local_static: fr.local_static,
+                        resume_ptr: ptr::null(),
+                        caps: caps.into_boxed_slice(),
+                        ret_reg: fr.ret_reg,
+                        is_spawn_root: fr.is_spawn_root,
+                        _pad: [0; 5],
+                    });
+                }
+                let mut iters = Vec::with_capacity(self.iters.len().max(8));
+                for it in &self.iters {
+                    match it {
+                        FrozenIter::Range(cur, stop, step) => iters.push(FIter::Range { cur: *cur, stop: *stop, step: *step }),
+                        FrozenIter::List(fv, idx) => iters.push(FIter::List { list_val: th.thaw_val(fv)?, idx: *idx }),
+                        FrozenIter::Tuple(fv, idx) => iters.push(FIter::Tuple { tup_val: th.thaw_val(fv)?, idx: *idx }),
+                        FrozenIter::ListSlice(fv, idx, end) => iters.push(FIter::ListSlice { list_val: th.thaw_val(fv)?, idx: *idx, end: *end }),
+                        FrozenIter::TupleSlice(fv, idx, end) => iters.push(FIter::TupleSlice { tup_val: th.thaw_val(fv)?, idx: *idx, end: *end }),
+                        FrozenIter::Str(opt, idx) => {
+                            let sv = match opt {
+                                Some(fv) => th.thaw_val(fv)?,
+                                None => 0,
+                            };
+                            iters.push(FIter::Str { str_val: sv, idx: *idx });
+                        }
+                        FrozenIter::Pair2(val, idx) => iters.push(FIter::Pair2 { val: *val, idx: *idx }),
+                    }
+                }
+                let return_val = th.thaw_val(&self.return_val)?;
+                th.release();
+                Some(FastDrone {
+                    drone_id: 0,
+                    op: self.op,
+                    last: self.last,
+                    start_op: self.start_op,
+                    resumes: self.resumes,
+                    awaited_drone_id: -1,
+                    se_tag: self.se_tag,
+                    se_a: self.se_a,
+                    se_b: self.se_b,
+                    pending_se: FastSE::None,
+                    pending_ret_reg: self.pending_ret_reg,
+                    has_pending_ret: self.has_pending_ret,
+                    ctx_dirty: true,
+                    return_val,
+                    regs,
+                    frames,
+                    iters,
+                    ro_globals: Rc::new(SharedGlobals { vals: ro_vals }),
+                    ro_global_static: Rc::new(self.ro_global_static.clone()),
+                    globals: Rc::new(SharedGlobals { vals: rw_vals }),
+                    global_static: Rc::new(self.global_static.clone()),
+                    resume_ptr: ptr::null(),
+                    cow_ctx: ctx,
+                    tup_uid: 0,
+                    random_seed: self.random_seed,
+                    random_random: self.random_random.clone().map(Box::new),
+                    handle: None,
+                    last_static: self.last_static,
+                    spawn_init: None,
+                    wait_deadline_val: 0.0,
+                    has_wait_deadline: false,
+                    wait_period: 0,
+                    wait_cache: (0, 0, 0, i64::MIN, 0),
+                    spin_loop: false,
+                    spin_read: None,
+                    spin_period: None,
+                    pass_rec: false,
+                    pass_loop: PassLoop(u32::MAX, u32::MAX),
+                    pass_depth: 0,
+                    pass_snap_ok: false,
+                    pass_snap_inline: [0; 16],
+                    pass_snap_extra: Vec::new(),
+                    pass_snap_len: 0,
+                    pass_snap_has_heap: false,
+                    cell_cur: FCELL_PASS_EMPTY,
+                    cell_prev: FCELL_PASS_EMPTY,
+                    cell_anchor: i64::MIN,
+                    clock_gate: None,
+                    clock_store: false,
+                    item_gate: None,
+                    imod_guard_g: i64::MIN,
+                    imod_guard_at: -1,
+                    imod_old_val: 0,
+                    imod_log_start: 0,
+                    clock_od: 0,
+                    virt_i: 0,
+                    virt_over: 0,
+                    time_op: self.time_op,
+                    ov_key: 0,
+                    cell_p: 0,
+                    cv_prev: f64::NAN,
+                    cv_sleep: None,
+                    sleep_flag: false,
+                    lonly_flag: false,
+                    anchor_flag: false,
+                    jit_err: None,
+                    pure_replay: None,
+                    sync_replay: None,
+                    pure_rec: None,
+                    pure_rec_arg0: 0,
+                    pure_active: 0,
+                    was_pure_replay: false,
+                    pure_suppress_sync: false,
+                    loop_rec_glid: -1,
+                    loop_rec_start_op: 0,
+                    loop_rec_orig_target: 0,
+                    loop_rec_h0: 0,
+                    loop_rec_h1: 0,
+                    loop_rec_multi: Vec::new(),
+                    ov_cache: OV_KEY_CACHE_EMPTY,
+                    cfn_n: CFN_ONE,
+                    cfn_k: 0,
+                    cfn_u: 0,
+                    cfn_c: 0,
+                })
+            }
+        }
+
+        pub struct PrefixSimSnap {
+            sim_snap: super::super::fork_cache::SimSnap,
+            sync_seed: u64,
+            sync_epoch: u64,
+            sync_mazes: Vec<u32>,
+            sync_snakes: u32,
+            sync_apples: u32,
+            pumpkin_seed_id: Vec<u32>,
+            next_pumpkin_seed_id: u32,
+            maze_treasures: Vec<u64>,
+            maze_tr_hint: Vec<u16>,
+            maze_slot_count: Vec<u16>,
+            maze_slot_box: Vec<(i16, i16, i16)>,
+            maze_next_slot: u8,
+            maze_active_mask: [u64; 4],
+            maze_used_mask: [u64; 4],
+            fe_global_op_count: i64,
+            fe_next_execution_time: i64,
+            fe_next_use_power_time: i64,
+            pub stall_seen: (Vec<u64>, usize),
+            pub stall_limit: i64,
+            game_time_s: f64,
+            drone: FrozenDrone,
+        }
+        // Safe: all fields are owned Rust data (no Rc, no raw pointers)
+        unsafe impl Send for PrefixSimSnap {}
+        unsafe impl Sync for PrefixSimSnap {}
+
+        impl PrefixSimSnap {
+            pub fn capture_diag(
+                sim: &Sim,
+                fe: &FastExec,
+                goal_at: Option<f64>,
+                imm_dedup: &mut FxMap<u64, Vec<Arc<[u64]>>>,
+                stall_seen: &(Vec<u64>, usize),
+                stall_limit: i64,
+            ) -> Result<Self, &'static str> {
+                if fe.active_count != 1 { return Err("active_count!=1"); }
+                if fe.m_sched_dirty != 0 { return Err("m_sched_dirty!=0"); }
+                if !fe.cell_sleep_hot.is_empty() { return Err("cell_sleep_hot"); }
+                if !fe.sleepers.is_empty() { return Err("sleepers"); }
+                if fe.over_mask != 0 { return Err("over_mask"); }
+                if !fe.over_list.is_empty() { return Err("over_list"); }
+                if !fe.settle_q.is_empty() { return Err("settle_q"); }
+                let Some(d) = fe.drones.first().and_then(|o| o.as_deref()) else { return Err("no_drone0"); };
+                if d.drone_id != 0 { return Err("drone_id!=0"); }
+                if d.se_tag == SE_COLD { return Err("se_cold"); }
+                if !matches!(d.pending_se, FastSE::None) { return Err("pending_se"); }
+                if d.sleep_flag { return Err("sleep_flag"); }
+                if d.anchor_flag { return Err("anchor_flag"); }
+                if d.lonly_flag { return Err("lonly_flag"); }
+                if d.pure_active != 0 { return Err("pure_active"); }
+                if d.pure_rec.is_some() { return Err("pure_rec"); }
+                if d.pure_replay.is_some() { return Err("pure_replay"); }
+                if d.sync_replay.is_some() { return Err("sync_replay"); }
+                if d.virt_over != 0 { return Err("virt_over"); }
+                if d.virt_i != 0 { return Err("virt_i"); }
+                if d.spawn_init.is_some() { return Err("spawn_init"); }
+                if d.cv_sleep.is_some() { return Err("cv_sleep"); }
+                if d.frames.is_empty() { return Err("frames_empty"); }
+                let Some(drone) = FrozenDrone::capture(d, imm_dedup) else { return Err("frozen_drone_none"); };
+                let sim_snap = super::super::fork_cache::SimSnap::capture(
+                    sim,
+                    &sim.sh,
+                    std::path::Path::new(""),
+                    &[],
+                    goal_at,
+                    0,
+                    "",
+                );
+                Ok(PrefixSimSnap {
+                    sim_snap,
+                    sync_seed: sim.sync_seed,
+                    sync_epoch: sim.sync_epoch,
+                    sync_mazes: sim.sync_mazes.clone(),
+                    sync_snakes: sim.sync_snakes,
+                    sync_apples: sim.sync_apples,
+                    pumpkin_seed_id: sim.pumpkin_seed_id.clone(),
+                    next_pumpkin_seed_id: sim.next_pumpkin_seed_id,
+                    maze_treasures: sim.maze_treasures.clone(),
+                    maze_tr_hint: sim.maze_tr_hint.clone(),
+                    maze_slot_count: sim.maze_slot_count.clone(),
+                    maze_slot_box: sim.maze_slot_box.clone(),
+                    maze_next_slot: sim.maze_next_slot,
+                    maze_active_mask: sim.maze_active_mask,
+                    maze_used_mask: sim.maze_used_mask,
+                    fe_global_op_count: fe.global_op_count,
+                    fe_next_execution_time: fe.next_execution_time,
+                    fe_next_use_power_time: fe.next_use_power_time,
+                    stall_seen: stall_seen.clone(),
+                    stall_limit,
+                    game_time_s: dur_seconds(sim.current_time),
+                    drone,
+                })
+            }
+
+            pub fn restore(
+                &self,
+                sim: &mut Sim,
+                sh: &Shared,
+                prog: Arc<FProgram>,
+                ro_patches: &[(u32, u64)],
+            ) -> Option<Option<f64>> {
+                let cow_uid = sim.next_cow_uid;
+                sim.next_cow_uid += 1;
+                let main_drone = Box::new(self.drone.thaw(&prog, cow_uid, ro_patches)?);
+                let goal_at = self.sim_snap.restore(sim, sh);
+                sim.sync_seed = self.sync_seed;
+                sim.sync_epoch = self.sync_epoch;
+                sim.sync_mazes = self.sync_mazes.clone();
+                sim.sync_snakes = self.sync_snakes;
+                sim.sync_apples = self.sync_apples;
+                sim.pumpkin_seed_id = self.pumpkin_seed_id.clone();
+                sim.next_pumpkin_seed_id = self.next_pumpkin_seed_id;
+                sim.maze_treasures = self.maze_treasures.clone();
+                sim.maze_treasures_ptr = sim.maze_treasures.as_ptr();
+                sim.maze_tr_hint = self.maze_tr_hint.clone();
+                sim.maze_slot_count = self.maze_slot_count.clone();
+                sim.maze_slot_box = self.maze_slot_box.clone();
+                sim.maze_next_slot = self.maze_next_slot;
+                sim.maze_active_mask = self.maze_active_mask;
+                sim.maze_used_mask = self.maze_used_mask;
+                sim.recompute_fast_flags();
+
+                let mut dummy_rng = SysRandom::new(0);
+                let mut fe = FastExec::acquire(prog, self.fe_next_execution_time, cow_uid, &mut dummy_rng);
+                let mut md = main_drone;
+                let has_se = md.se_tag != SE_NONE;
+                let md_ptr = &mut *md as *mut FastDrone;
+                fe.drones[0] = Some(md);
+                fe.drone_ptrs[0] = md_ptr;
+                fe.m_se = if has_se { 1 } else { 0 };
+                fe.global_op_count = self.fe_global_op_count;
+                fe.next_execution_time = self.fe_next_execution_time;
+                fe.next_use_power_time = self.fe_next_use_power_time;
+                sim.execution = None;
+                sim.fast_exec = Some(fe);
+                sim.paused = false;
+                Some(goal_at)
+            }
+        }
+
+        pub struct PrefixRecState {
+            pub first_touch: Vec<u16>,
+            pub cur_snap: u16,
+            pub snaps: Vec<PrefixSimSnap>,
+            pub last_unlock_len: usize,
+            pub last_snap_time: i64,
+            pub aborted: bool,
+            pub cur_stall_seen: (Vec<u64>, usize),
+            pub cur_stall_limit: i64,
+            pub imm_dedup: FxMap<u64, Vec<Arc<[u64]>>>,
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            pub local_call_meta: Option<Box<[FastCallMeta]>>,
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            pub jm_call_meta: *const FastCallMeta,
+        }
+        impl PrefixRecState {
+            pub fn new(nfuncs: usize) -> Self {
+                let mut first_touch = vec![u16::MAX; nfuncs];
+                if !first_touch.is_empty() {
+                    first_touch[0] = 0;
+                }
+                Self {
+                    first_touch,
+                    cur_snap: 0,
+                    snaps: Vec::with_capacity(32),
+                    last_unlock_len: 0,
+                    last_snap_time: i64::MIN,
+                    aborted: false,
+                    cur_stall_seen: (Vec::new(), 0),
+                    cur_stall_limit: 0,
+                    imm_dedup: FxMap::default(),
+                    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                    local_call_meta: None,
+                    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                    jm_call_meta: ptr::null(),
+                }
+            }
+            #[inline]
+            pub fn should_snapshot(&self, cur_time: i64, ulog_len: usize) -> bool {
+                if self.aborted || self.snaps.len() >= 40 {
+                    return false;
+                }
+                if self.last_snap_time == i64::MIN {
+                    return true;
+                }
+                if cur_time >= 1_060_000_000_000 {
+                    return false;
+                }
+                let dt = cur_time.saturating_sub(self.last_snap_time);
+                let unlocked = ulog_len > self.last_unlock_len;
+                if cur_time < 480_000_000_000 {
+                    dt >= 50_000_000_000 || (unlocked && dt >= 20_000_000_000)
+                } else if cur_time < 960_000_000_000 {
+                    dt >= 30_000_000_000 || (unlocked && dt >= 12_000_000_000)
+                } else {
+                    dt >= 90_000_000_000 || (unlocked && dt >= 20_000_000_000)
+                }
+            }
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            pub fn attach_jit(&mut self, jm: &jit::JitModule) -> Option<*const FastCallMeta> {
+                if jm.has_tier2() {
+                    self.aborted = true;
+                    return None;
+                }
+                if self.local_call_meta.is_none() {
+                    self.local_call_meta = Some(jm.clone_call_meta_zeroed(&self.first_touch));
+                    self.jm_call_meta = jm.call_meta_ptr();
+                }
+                self.local_call_meta.as_ref().map(|m| m.as_ptr())
+            }
+            #[inline]
+            pub fn note_fid(&mut self, fid: u32) {
+                let fi = fid as usize;
+                if fi < self.first_touch.len() && self.first_touch[fi] == u16::MAX {
+                    self.first_touch[fi] = self.cur_snap;
+                }
+                #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                if let Some(ref lcm) = self.local_call_meta {
+                    if fi < lcm.len() && !self.jm_call_meta.is_null() {
+                        unsafe {
+                            let src = &*self.jm_call_meta.add(fi);
+                            let ep = src.entry_ptr.load(Ordering::Acquire);
+                            if ep != 0 {
+                                lcm[fi].def0_back.store(src.def0_back.load(Ordering::Relaxed), Ordering::Relaxed);
+                                lcm[fi].flags.store(src.flags.load(Ordering::Acquire), Ordering::Release);
+                                lcm[fi].entry_ptr.store(ep, Ordering::Release);
+                            }
+                        }
+                    }
+                }
+            }
+            pub fn maybe_snapshot(&mut self, sim: &Sim, fe: &FastExec, goal_at: Option<f64>) {
+                if !self.should_snapshot(sim.current_time, sim.unlock_log.len()) {
+                    return;
+                }
+                if let Ok(snap) = PrefixSimSnap::capture_diag(
+                    sim,
+                    fe,
+                    goal_at,
+                    &mut self.imm_dedup,
+                    &self.cur_stall_seen,
+                    self.cur_stall_limit,
+                ) {
+                    self.snaps.push(snap);
+                    self.cur_snap = self.snaps.len() as u16;
+                    self.last_unlock_len = sim.unlock_log.len();
+                    self.last_snap_time = sim.current_time;
+                }
+            }
+        }
+
+        pub struct SeedPrefix {
+            pub base_result: RunResult,
+            pub first_touch: Box<[u16]>,
+            pub snaps: Vec<PrefixSimSnap>,
+        }
+        unsafe impl Send for SeedPrefix {}
+        unsafe impl Sync for SeedPrefix {}
+
+        pub fn store_seed(seed: i32, res: &RunResult, rec: PrefixRecState) {
+            if rec.aborted || !res.lb_success || res.error.is_some() {
+                return;
+            }
+            let sp = Arc::new(SeedPrefix {
+                base_result: res.clone_plain(),
+                first_touch: rec.first_touch.into_boxed_slice(),
+                snaps: rec.snaps,
+            });
+            if let Ok(mut g) = SEED_MAP.write() {
+                if let Some(ref mut map) = *g {
+                    map.insert(seed, sp);
+                }
+            }
+        }
+
+        pub enum DiffPlan {
+            Identical,
+            Compatible {
+                dirty_fids: Vec<u32>,
+                ro_patches: Vec<(u32, u64)>,
+            },
+            Incompatible,
+        }
+
+        fn insts_read_gid(prog: &FProgram, f: &FFunc, gid: u32) -> bool {
+            let insts = prog.func_insts(f);
+            for inst in insts {
+                match *inst {
+                    FInst::LoadGlobal(_, g)
+                    | FInst::AugGlobal(g, _, _)
+                    | FInst::CallGlobal(_, g, _, _) if g == gid => return true,
+                    _ => {}
+                }
+            }
+            for tg in &f.time_gates {
+                if matches!(tg.rhs, GateExpr::Atom(GateAtom::Global(g)) if g == gid)
+                    || matches!(tg.rhs, GateExpr::Add(GateAtom::Global(g), _) | GateExpr::Add(_, GateAtom::Global(g)) if g == gid)
+                    || matches!(tg.rhs, GateExpr::Sub(GateAtom::Global(g), _) | GateExpr::Sub(_, GateAtom::Global(g)) if g == gid)
+                {
+                    return true;
+                }
+            }
+            for ig in &f.item_gates {
+                if matches!(ig.rhs, GateExpr::Atom(GateAtom::Global(g)) if g == gid)
+                    || matches!(ig.rhs, GateExpr::Add(GateAtom::Global(g), _) | GateExpr::Add(_, GateAtom::Global(g)) if g == gid)
+                    || matches!(ig.rhs, GateExpr::Sub(GateAtom::Global(g), _) | GateExpr::Sub(_, GateAtom::Global(g)) if g == gid)
+                {
+                    return true;
+                }
+            }
+            false
+        }
+
+        fn compute_diff(base: &FProgram, cand: &FProgram) -> DiffPlan {
+            if base.funcs.len() != cand.funcs.len()
+                || base.n_ro_globals != cand.n_ro_globals
+                || base.name_gid != cand.name_gid
+                || base.uses_quick_print != cand.uses_quick_print
+                || base.func_names.len() != cand.func_names.len()
+                || base.global_names.len() != cand.global_names.len()
+                || base.init_ro_globals != cand.init_ro_globals
+                || base.init_ro_global_static != cand.init_ro_global_static
+                || base.ro_static_known != cand.ro_static_known
+                || base.init_rw_globals != cand.init_rw_globals
+                || base.init_rw_global_static != cand.init_rw_global_static
+                || base.immutable_builtin_global != cand.immutable_builtin_global
+                || cand.const_strs.len() < base.const_strs.len()
+                || cand.attr_strs.len() < base.attr_strs.len()
+            {
+                return DiffPlan::Incompatible;
+            }
+            for i in 0..base.func_names.len() {
+                if base.func_names.get(i) != cand.func_names.get(i) {
+                    return DiffPlan::Incompatible;
+                }
+            }
+            for i in 0..base.global_names.len() {
+                if base.global_names.get(i) != cand.global_names.get(i) {
+                    return DiffPlan::Incompatible;
+                }
+            }
+            for i in 0..base.const_strs.len() {
+                if base.const_strs.get(i) != cand.const_strs.get(i) {
+                    return DiffPlan::Incompatible;
+                }
+            }
+            for i in 0..base.attr_strs.len() {
+                if base.attr_strs.get(i) != cand.attr_strs.get(i) {
+                    return DiffPlan::Incompatible;
+                }
+            }
+            let bfh = base.fn_hashes();
+            let cfh = cand.fn_hashes();
+
+            // Check fid 0 (module top-level): either identical, or differs ONLY in immediate
+            // scalar assignments to read-only globals that fid 0 itself never reads.
+            let mut ro_patches: Vec<(u32, u64)> = Vec::new();
+            if bfh.sem[0] != cfh.sem[0] {
+                let bf0 = &base.funcs[0];
+                let cf0 = &cand.funcs[0];
+                let bi = base.func_insts(bf0);
+                let ci = cand.func_insts(cf0);
+                if bf0.num_params != cf0.num_params
+                    || bf0.num_defaults != cf0.num_defaults
+                    || bf0.num_locals != cf0.num_locals
+                    || bf0.num_regs != cf0.num_regs
+                    || bf0.has_static_local != cf0.has_static_local
+                    || bf0.has_loop != cf0.has_loop
+                    || bf0.cell_locals != cf0.cell_locals
+                    || !bf0.captures.is_empty()
+                    || !cf0.captures.is_empty()
+                    || bf0.default_entry_pcs != cf0.default_entry_pcs
+                    || bf0.cmp_consts != cf0.cmp_consts
+                    || bf0.cmp_chains.len() != cf0.cmp_chains.len()
+                    || bf0.time_gates.len() != cf0.time_gates.len()
+                    || bf0.item_gates.len() != cf0.item_gates.len()
+                    || bf0.wait_times.len() != cf0.wait_times.len()
+                    || bf0.clock_loops.len() != cf0.clock_loops.len()
+                    || bf0.pass_loops.len() != cf0.pass_loops.len()
+                    || bi.len() != ci.len()
+                {
+                    return DiffPlan::Incompatible;
+                }
+                for pc in 0..bi.len() {
+                    let same_inst = {
+                        let mut h1 = run_cache::H::new();
+                        let mut r1 = run_cache::H::new();
+                        let mut rf1 = FnRefs::default();
+                        fh_inst(&mut h1, &mut r1, base, &bi[pc], &mut rf1);
+                        let mut h2 = run_cache::H::new();
+                        let mut r2 = run_cache::H::new();
+                        let mut rf2 = FnRefs::default();
+                        fh_inst(&mut h2, &mut r2, cand, &ci[pc], &mut rf2);
+                        r1.done() == r2.done()
+                    };
+                    if same_inst {
+                        continue;
+                    }
+                    let (r, v1, v2) = match (bi[pc], ci[pc]) {
+                        (FInst::LoadConst(r1, v1), FInst::LoadConst(r2, v2)) if r1 == r2 => (r1, v1, v2),
+                        (FInst::LoadConstStatic(r1, v1), FInst::LoadConstStatic(r2, v2)) if r1 == r2 => (r1, v1, v2),
+                        _ => return DiffPlan::Incompatible,
+                    };
+                    if v1 >= HEAP_BASE || v2 >= HEAP_BASE {
+                        return DiffPlan::Incompatible;
+                    }
+                    if pc + 1 >= bi.len() {
+                        return DiffPlan::Incompatible;
+                    }
+                    let gid = match (bi[pc + 1], ci[pc + 1]) {
+                        (FInst::StoreGlobal(g1, s1), FInst::StoreGlobal(g2, s2)) if g1 == g2 && s1 == r && s2 == r => g1,
+                        _ => return DiffPlan::Incompatible,
+                    };
+                    if (gid as usize) >= base.n_ro_globals {
+                        return DiffPlan::Incompatible;
+                    }
+                    if insts_read_gid(base, bf0, gid) || insts_read_gid(cand, cf0, gid) {
+                        return DiffPlan::Incompatible;
+                    }
+                    if let Some(slot) = ro_patches.iter_mut().find(|(g, _)| *g == gid) {
+                        slot.1 = v2;
+                    } else {
+                        ro_patches.push((gid, v2));
+                    }
+                }
+            }
+
+            let mut dirty_fids: Vec<u32> = Vec::new();
+            for fid in 1..base.funcs.len() {
+                let mut dirty = bfh.sem[fid] != cfh.sem[fid];
+                if !dirty && !ro_patches.is_empty() {
+                    let rg = &bfh.gids[fid];
+                    if ro_patches.iter().any(|(g, _)| rg.binary_search(g).is_ok()) {
+                        dirty = true;
+                    }
+                }
+                if dirty {
+                    dirty_fids.push(fid as u32);
+                }
+            }
+            if dirty_fids.is_empty() && ro_patches.is_empty() {
+                DiffPlan::Identical
+            } else {
+                DiffPlan::Compatible { dirty_fids, ro_patches }
+            }
+        }
+
+        fn get_diff(cand: &FProgram) -> Option<Arc<DiffPlan>> {
+            let ckey = cand as *const FProgram as usize;
+            if let Ok(g) = DIFF_CACHE.read() {
+                if let Some(ref m) = *g {
+                    if let Some(d) = m.get(&ckey) {
+                        return Some(d.clone());
+                    }
+                }
+            }
+            let base = BASE_PROG.read().ok().and_then(|g| g.clone())?;
+            let plan = Arc::new(compute_diff(&base, cand));
+            if let Ok(mut g) = DIFF_CACHE.write() {
+                if let Some(ref mut m) = *g {
+                    m.insert(ckey, plan.clone());
+                }
+            }
+            Some(plan)
+        }
+
+        pub enum CandidateAction {
+            Untouched(RunResult),
+            Resume {
+                sp: Arc<SeedPrefix>,
+                snap_idx: usize,
+                ro_patches: Vec<(u32, u64)>,
+            },
+            Full,
+        }
+
+        pub fn lookup_candidate(seed: i32, cand: &FProgram) -> CandidateAction {
+            let sp = match SEED_MAP.read().ok().and_then(|g| g.as_ref().and_then(|m| m.get(&seed).cloned())) {
+                Some(s) => s,
+                None => return CandidateAction::Full,
+            };
+            let Some(plan) = get_diff(cand) else {
+                return CandidateAction::Full;
+            };
+            let tot_ms = (sp.base_result.elapsed * 1000.0).max(0.0) as u64;
+            match plan.as_ref() {
+                DiffPlan::Identical => {
+                    STAT_UNTOUCHED.fetch_add(1, Ordering::Relaxed);
+                    STAT_SKIP_MS.fetch_add(tot_ms, Ordering::Relaxed);
+                    STAT_TOT_MS.fetch_add(tot_ms, Ordering::Relaxed);
+                    CandidateAction::Untouched(sp.base_result.clone_plain())
+                }
+                DiffPlan::Compatible { dirty_fids, ro_patches } => {
+                    let mut min_touch = u16::MAX;
+                    for &fid in dirty_fids {
+                        let t = sp.first_touch.get(fid as usize).copied().unwrap_or(0);
+                        if t < min_touch {
+                            min_touch = t;
+                        }
+                    }
+                    if min_touch == u16::MAX {
+                        STAT_UNTOUCHED.fetch_add(1, Ordering::Relaxed);
+                        STAT_SKIP_MS.fetch_add(tot_ms, Ordering::Relaxed);
+                        STAT_TOT_MS.fetch_add(tot_ms, Ordering::Relaxed);
+                        CandidateAction::Untouched(sp.base_result.clone_plain())
+                    } else if min_touch >= 1 && ((min_touch - 1) as usize) < sp.snaps.len() {
+                        let idx = (min_touch - 1) as usize;
+                        let skip_ms = (sp.snaps[idx].game_time_s * 1000.0).max(0.0) as u64;
+                        STAT_RESUMED.fetch_add(1, Ordering::Relaxed);
+                        STAT_SKIP_MS.fetch_add(skip_ms, Ordering::Relaxed);
+                        STAT_TOT_MS.fetch_add(tot_ms, Ordering::Relaxed);
+                        CandidateAction::Resume {
+                            sp,
+                            snap_idx: idx,
+                            ro_patches: ro_patches.clone(),
+                        }
+                    } else {
+                        STAT_FULL.fetch_add(1, Ordering::Relaxed);
+                        STAT_TOT_MS.fetch_add(tot_ms, Ordering::Relaxed);
+                        CandidateAction::Full
+                    }
+                }
+                DiffPlan::Incompatible => {
+                    STAT_FULL.fetch_add(1, Ordering::Relaxed);
+                    STAT_TOT_MS.fetch_add(tot_ms, Ordering::Relaxed);
+                    CandidateAction::Full
+                }
+            }
+        }
+    }
+
     #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
     #[cold]
     #[inline(never)]
@@ -130319,6 +131791,8 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         let mut fe = sim.fast_exec.take().unwrap();
         let prog = fe.prog.clone();
         let const_strs = std::mem::take(&mut fe.const_strs);
+        let mut prefix_rec = fe.prefix_rec.take();
+        let _prefix_guard = prefix_rec.as_deref_mut().map(prefix_opt::RecGuard::enter);
         for d in fe.drones.iter_mut().flatten() {
             d.ctx_dirty = true;
         }
@@ -130345,6 +131819,12 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         );
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
         let mut jit_shared = jit::JitShared::new(sim, &prog, jm, ro_g_ptr, ro_gs_ptr, &*fe.watch as *const SleeperWatch);
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        if let (Some(j), Some(rec)) = (jm, prefix_rec.as_deref_mut()) {
+            if let Some(p) = rec.attach_jit(j) {
+                jit_shared.call_meta = p;
+            }
+        }
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
         {
             let fe_ptr: *mut FastExec = &mut *fe;
@@ -130391,6 +131871,18 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
             };
         }
         'outer: while sim.current_time < limit && sim.error.is_none() && !sim.finished && !sim.paused {
+            if let Some(rec) = prefix_rec.as_deref_mut() {
+                if fe.active_count == 1 && rec.should_snapshot(sim.current_time, sim.unlock_log.len()) {
+                    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                    if fe.m_sched_dirty != 0 {
+                        flush_sched_dirty_mask(&mut fe, &prog, !0u64);
+                    }
+                    if !fe.cell_sleep_hot.is_empty() {
+                        fe.flush_all_cell_sleepers();
+                    }
+                    rec.maybe_snapshot(sim, &fe, *goal_at);
+                }
+            }
             *frame_ctr = frame_ctr.wrapping_add(1);
             if (*frame_ctr & 255) == 0 && run_unwanted() {
                 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
@@ -130527,6 +132019,11 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                             jm = init_jit_with_pure_preload(&prog);
                             if jm.is_some() {
                                 jit_shared = jit::JitShared::new(sim, &prog, jm, ro_g_ptr, ro_gs_ptr, &*fe.watch as *const SleeperWatch);
+                                if let (Some(j), Some(rec)) = (jm, prefix_rec.as_deref_mut()) {
+                                    if let Some(p) = rec.attach_jit(j) {
+                                        jit_shared.call_meta = p;
+                                    }
+                                }
                                 if let Some((gid, gtgt)) = lb_farm_goal {
                                     jit_shared.goal_item_id = gid as u32;
                                     jit_shared.goal_item_target = gtgt;
@@ -130618,6 +132115,10 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
                         if fe.m_sched_dirty != 0 { flush_sched_dirty_mask(&mut fe, &prog, !0u64); }
                         if !fe.cell_sleep_hot.is_empty() { fe.flush_all_cell_sleepers(); }
+                        drop(_prefix_guard);
+                        if let Some(rec) = prefix_rec.take() {
+                            prefix_opt::stash_finished_rec(rec);
+                        }
                         fe.const_strs = const_strs;
                         sim.fast_exec = Some(fe);
                         sim.stop_program_execution();
@@ -130676,6 +132177,8 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
         if fe.m_sched_dirty != 0 { flush_sched_dirty_mask(&mut fe, &prog, !0u64); }
         if !fe.cell_sleep_hot.is_empty() { fe.flush_all_cell_sleepers(); }
+        drop(_prefix_guard);
+        fe.prefix_rec = prefix_rec;
         fe.const_strs = const_strs;
         sim.fast_exec = Some(fe);
         Ok(())
@@ -130858,67 +132361,120 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
         ScriptProg::Tree(t) => sim.start_program_execution(t),
     };
     let mut main_prog_opt = Some(main_prog);
-    match &cfg.fork {
-        Some((base, n, l)) => {
-            let can_snap = sim.replay.is_none() && sim.give.is_empty() && sim.sun_grow.is_empty();
-            let fkey = if can_snap && !cfg.tweak.sync { fork_cache::key(cfg, seed, base, n, *l) } else { None };
-            let mut restored = false;
-            if let Some(k) = fkey {
-                if let Some(snap) = fork_cache::load(k, base) {
-                    let until_ok = match cfg.tweak.until {
-                        Some((uu, ul)) => ul > 0 && snap.num_unlocked(uu) < ul,
-                        None => true,
-                    };
-                    if until_ok {
-                        goal_at = snap.restore(&mut sim, &sh);
-                        warn_fork_late(n, *l, dur_seconds(sim.current_time) - sim.fork_hit_t);
-                        if sim.prof.is_some() {
-                            let t = dur_seconds(sim.current_time);
-                            let mut p = Prof::new(sim.max_drones());
-                            p.start = t;
-                            p.cap_t = t;
-                            p.pw_t = t;
-                            p.segs.push(SegInfo { label: "(before the fork)".into(), t, bottleneck: None, ready: t, drones: 0, slack_fns: Vec::new() });
-                            p.seg_cap.push(0.0);
-                            p.nopower.push(0.0);
-                            p.inv.push((t, sim.items.clone()));
-                            sim.prof = Some(Box::new(p));
+    let prefix_ok = sim.use_fast
+        && cfg.fork.is_none()
+        && cfg.leaderboard.is_some()
+        && !cfg.profile
+        && !cfg.audit
+        && !rtrace::on()
+        && !cfn_on()
+        && !cln_on()
+        && !check::probes_on()
+        && cactus_lb_diag_level() == 0
+        && sim.replay.is_none()
+        && sim.give.is_empty()
+        && sim.sun_grow.is_empty()
+        && code_check.is_ok();
+    let mut prefix_restored = false;
+    let mut restored_stall: Option<((Vec<u64>, usize), i64)> = None;
+    if prefix_ok && fast_exec::prefix_opt::is_candidate_mode() {
+        if let Some(ScriptProg::Fast(ref p)) = main_prog_opt {
+            match fast_exec::prefix_opt::lookup_candidate(seed, p) {
+                fast_exec::prefix_opt::CandidateAction::Untouched(res) => {
+                    return Ok(res);
+                }
+                fast_exec::prefix_opt::CandidateAction::Resume { sp, snap_idx, ro_patches } => {
+                    let snap = &sp.snaps[snap_idx];
+                    if let Some(ga) = snap.restore(&mut sim, &sh, p.clone(), &ro_patches) {
+                        goal_at = ga;
+                        if snap.stall_limit > 0 {
+                            restored_stall = Some((snap.stall_seen.clone(), snap.stall_limit));
                         }
-                        if let Some(cp) = &mut sim.cact_prof {
-                            cp.reset();
-                        }
-                        start_prog(&mut sim, main_prog_opt.take().unwrap());
-                        restored = true;
+                        main_prog_opt = None;
+                        prefix_restored = true;
                     }
                 }
-            }
-            if !restored {
-                if let Some(k) = fkey {
-                    run_cache::FORK_DEPS.with(|d| *d.borrow_mut() = Some(Vec::new()));
-                    fork_snap_key = Some((k, base.clone()));
-                }
-                let bname = split_variant(base).0.file_stem().and_then(|s| s.to_str()).unwrap_or("base").to_string();
-                let bcode = read_source(base).ok_or_else(|| format!("cannot read {}", base.display()))?;
-                let bprog = if sim.use_fast {
-                    match fast_exec::get_or_compile_shared_kept(&bname, &bcode)? {
-                        Some(p) => ScriptProg::Fast(p),
-                        None => {
-                            let t = parse_kept_source(&bname, &bcode)?;
-                            sh.trees.borrow_mut().push(t.clone());
-                            ScriptProg::Tree(t)
-                        }
-                    }
-                } else {
-                    let t = parse_kept_source(&bname, &bcode)?;
-                    sh.trees.borrow_mut().push(t.clone());
-                    ScriptProg::Tree(t)
-                };
-                sim.fork_at = Some((*n, *l));
-                start_prog(&mut sim, bprog);
-                fork_prog = main_prog_opt.take();
+                fast_exec::prefix_opt::CandidateAction::Full => {}
             }
         }
-        None => start_prog(&mut sim, main_prog_opt.take().unwrap()),
+    }
+    if !prefix_restored {
+        match &cfg.fork {
+            Some((base, n, l)) => {
+                let can_snap = sim.replay.is_none() && sim.give.is_empty() && sim.sun_grow.is_empty();
+                let fkey = if can_snap && !cfg.tweak.sync { fork_cache::key(cfg, seed, base, n, *l) } else { None };
+                let mut restored = false;
+                if let Some(k) = fkey {
+                    if let Some(snap) = fork_cache::load(k, base) {
+                        let until_ok = match cfg.tweak.until {
+                            Some((uu, ul)) => ul > 0 && snap.num_unlocked(uu) < ul,
+                            None => true,
+                        };
+                        if until_ok {
+                            goal_at = snap.restore(&mut sim, &sh);
+                            warn_fork_late(n, *l, dur_seconds(sim.current_time) - sim.fork_hit_t);
+                            if sim.prof.is_some() {
+                                let t = dur_seconds(sim.current_time);
+                                let mut p = Prof::new(sim.max_drones());
+                                p.start = t;
+                                p.cap_t = t;
+                                p.pw_t = t;
+                                p.segs.push(SegInfo { label: "(before the fork)".into(), t, bottleneck: None, ready: t, drones: 0, slack_fns: Vec::new() });
+                                p.seg_cap.push(0.0);
+                                p.nopower.push(0.0);
+                                p.inv.push((t, sim.items.clone()));
+                                sim.prof = Some(Box::new(p));
+                            }
+                            if let Some(cp) = &mut sim.cact_prof {
+                                cp.reset();
+                            }
+                            start_prog(&mut sim, main_prog_opt.take().unwrap());
+                            restored = true;
+                        }
+                    }
+                }
+                if !restored {
+                    if let Some(k) = fkey {
+                        run_cache::FORK_DEPS.with(|d| *d.borrow_mut() = Some(Vec::new()));
+                        fork_snap_key = Some((k, base.clone()));
+                    }
+                    let bname = split_variant(base).0.file_stem().and_then(|s| s.to_str()).unwrap_or("base").to_string();
+                    let bcode = read_source(base).ok_or_else(|| format!("cannot read {}", base.display()))?;
+                    let bprog = if sim.use_fast {
+                        match fast_exec::get_or_compile_shared_kept(&bname, &bcode)? {
+                            Some(p) => ScriptProg::Fast(p),
+                            None => {
+                                let t = parse_kept_source(&bname, &bcode)?;
+                                sh.trees.borrow_mut().push(t.clone());
+                                ScriptProg::Tree(t)
+                            }
+                        }
+                    } else {
+                        let t = parse_kept_source(&bname, &bcode)?;
+                        sh.trees.borrow_mut().push(t.clone());
+                        ScriptProg::Tree(t)
+                    };
+                    sim.fork_at = Some((*n, *l));
+                    start_prog(&mut sim, bprog);
+                    fork_prog = main_prog_opt.take();
+                }
+            }
+            None => {
+                let sp = main_prog_opt.take().unwrap();
+                let rec_nfuncs = if prefix_ok && fast_exec::prefix_opt::is_record_mode() {
+                    match &sp {
+                        ScriptProg::Fast(p) => Some(p.funcs.len()),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                start_prog(&mut sim, sp);
+                if let (Some(nf), Some(fe)) = (rec_nfuncs, sim.fast_exec.as_mut()) {
+                    fe.prefix_rec = Some(Box::new(fast_exec::prefix_opt::PrefixRecState::new(nf)));
+                }
+            }
+        }
     }
     if let Err(e) = code_check {
         sim.error = Some(e);
@@ -130943,14 +132499,27 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
     let mut stall_seen = (Vec::new(), 0);
     let mut stalled = false;
     if stall_step > 0 {
-        stall_seen = stall_state(&sim);
-        limit = (sim.current_time + stall_step).min(max_limit);
+        if let Some((ss, sl)) = restored_stall.take() {
+            stall_seen = ss;
+            limit = sl.min(max_limit);
+        } else {
+            stall_seen = stall_state(&sim);
+            limit = (sim.current_time + stall_step).min(max_limit);
+        }
     }
     let wall_start = std::time::Instant::now();
     let mut frame_ctr: u32 = 0;
+    let _ = fast_exec::prefix_opt::take_finished_rec();
+    let mut saved_prefix_rec: Option<Box<fast_exec::prefix_opt::PrefixRecState>> = None;
     loop {
         while sim.current_time < limit && sim.error.is_none() && !sim.finished {
             if sim.fast_exec.is_some() && !sim.paused && sim.replay.is_none() {
+                if let Some(fe) = sim.fast_exec.as_mut() {
+                    if let Some(rec) = fe.prefix_rec.as_deref_mut() {
+                        rec.cur_stall_seen = stall_seen.clone();
+                        rec.cur_stall_limit = limit;
+                    }
+                }
                 fast_exec::run_fast_loop(
                     &mut sim,
                     limit,
@@ -131046,6 +132615,11 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
             }
             if let Some(t) = sim.until_at {
                 // --until: the run ends the moment that unlock is bought
+                if let Some(fe) = sim.fast_exec.as_mut() {
+                    if let Some(r) = fe.prefix_rec.take() {
+                        saved_prefix_rec = Some(r);
+                    }
+                }
                 sim.stop_program_execution();
                 sim.set_time(t);
                 if fork_prog.is_some() && sim.error.is_none() {
@@ -131117,7 +132691,15 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
     if let Some(cp) = &mut sim.cact_prof {
         cp.flush();
     }
-    Ok(RunResult {
+    if saved_prefix_rec.is_none() {
+        saved_prefix_rec = fast_exec::prefix_opt::take_finished_rec();
+    }
+    if saved_prefix_rec.is_none() {
+        if let Some(fe) = sim.fast_exec.as_mut() {
+            saved_prefix_rec = fe.prefix_rec.take();
+        }
+    }
+    let res = RunResult {
         elapsed: dur_seconds(sim.current_time),
         start_items,
         end_items: sim.items.clone(),
@@ -131136,7 +132718,11 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
         prof: sim.prof_finish(),
         audit: sim.audit_finish(sh.lb_nodes.get()),
         cactus_lb,
-    })
+    };
+    if let Some(rec) = saved_prefix_rec {
+        fast_exec::prefix_opt::store_seed(seed, &res, *rec);
+    }
+    Ok(res)
 }
 
 fn group(n: f64) -> String {
@@ -132323,7 +133909,16 @@ fn run_rounds(cfgs: &[Config], first_seed: i32, plan: &seq_stop::Plan, workers: 
     let stop = |verdict: Verdict, n: usize, look: usize| Decision { verdict, n, look, t: 0.0, tb: f64::INFINITY, tw: f64::INFINITY, tf: f64::INFINITY, t_min: 0.0 };
     let cache_write_forced = std::env::var("TFWR_CACHE_WRITE").map_or(false, |v| !v.is_empty() && v != "0");
     let use_ephemeral = ns >= 3 && !cache_write_forced;
+    let use_prefix = ns >= 2
+        && fast_exec::prefix_opt::enabled()
+        && cfgs.iter().all(|c| c.fork.is_none() && !c.profile && !c.audit)
+        && cactus_lb_diag_level() == 0
+        && !rtrace::on()
+        && !cfn_on()
+        && !cln_on()
+        && !check::probes_on();
     fast_exec::clear_batch_base();
+    fast_exec::prefix_opt::end_batch();
     let mut base_registered = false;
     let mut lo = 0usize;
     for (look, &hi) in plan.looks.iter().enumerate() {
@@ -132331,33 +133926,90 @@ fn run_rounds(cfgs: &[Config], first_seed: i32, plan: &seq_stop::Plan, workers: 
         if active.is_empty() {
             break;
         }
-        // Run the base script first for this round so candidates inherit its numbering and
-        // pure/JIT caches, and we avoid running candidates if the base fails.
-        fast_exec::set_batch_ephemeral(false);
-        let base_jobs: Vec<(usize, i32)> = (lo..hi).map(|s| (0usize, first_seed.wrapping_add(s as i32))).collect();
-        let base_out = run_jobs(&shared, base_jobs.clone(), workers);
-        for (&(_, seed), r) in base_jobs.iter().zip(base_out.into_iter()) {
-            if stopped[0] {
-                continue;
+        // Run the base script and active candidates in <=64-seed prefix chunks so snapshots
+        // stay bounded in RAM even on large --stop-early rounds (e.g., 512 seeds).
+        let no_fork = cfgs.iter().all(|c| c.fork.is_none());
+        let chunk_sz = if use_prefix { 64usize } else { (hi - lo).max(1) };
+        let mut slo = lo;
+        while slo < hi {
+            let shi = (slo + chunk_sz).min(hi);
+            fast_exec::set_batch_ephemeral(false);
+            if use_prefix {
+                fast_exec::prefix_opt::begin_record();
             }
-            let failed = match &r {
-                Ok(r) => !r.lb_success,
-                Err(_) => true,
-            };
-            let mut r = r;
-            if !failed && !keep_output && !res[0].is_empty() {
-                if let Ok(x) = r.as_mut() {
-                    x.output = Vec::new();
+            let base_jobs: Vec<(usize, i32)> = (slo..shi).map(|s| (0usize, first_seed.wrapping_add(s as i32))).collect();
+            let base_out = run_jobs(&shared, base_jobs.clone(), workers);
+            for (&(_, seed), r) in base_jobs.iter().zip(base_out.into_iter()) {
+                if stopped[0] {
+                    continue;
+                }
+                let failed = match &r {
+                    Ok(r) => !r.lb_success,
+                    Err(_) => true,
+                };
+                let mut r = r;
+                if !failed && !keep_output && !res[0].is_empty() {
+                    if let Ok(x) = r.as_mut() {
+                        x.output = Vec::new();
+                    }
+                }
+                res[0].push((seed, r));
+                if failed {
+                    stopped[0] = true;
                 }
             }
-            res[0].push((seed, r));
-            if failed {
-                stopped[0] = true;
+            if !base_registered {
+                fast_exec::register_batch_base(&cfgs[0].script);
+                if use_prefix {
+                    fast_exec::prefix_opt::register_base_from_path(&cfgs[0].script);
+                }
+                base_registered = true;
             }
-        }
-        if !base_registered {
-            fast_exec::register_batch_base(&cfgs[0].script);
-            base_registered = true;
+            if stopped[0] {
+                if use_prefix {
+                    fast_exec::prefix_opt::clear_seeds();
+                }
+                break;
+            }
+            // Run active candidates in small groups (filling worker threads while keeping live JIT
+            // arenas minimal).
+            fast_exec::set_batch_ephemeral(use_ephemeral);
+            if use_prefix {
+                fast_exec::prefix_opt::begin_candidates();
+            }
+            let slice_seeds = (shi - slo).max(1);
+            let group_sz = (workers / slice_seeds).max(1);
+            let live: Vec<usize> = active.iter().copied().filter(|&c| !stopped[c]).collect();
+            for grp in live.chunks(group_sz) {
+                let jobs: Vec<(usize, i32)> = grp
+                    .iter()
+                    .flat_map(|&c| (slo..shi).map(move |s| (c, first_seed.wrapping_add(s as i32))))
+                    .collect();
+                let out = run_jobs(&shared, jobs.clone(), workers);
+                for (&(c, seed), r) in jobs.iter().zip(out.into_iter()) {
+                    if stopped[c] {
+                        continue;
+                    }
+                    let failed = match &r {
+                        Ok(r) => !r.lb_success,
+                        Err(_) => true,
+                    };
+                    let mut r = r;
+                    if !failed && !keep_output && !res[c].is_empty() {
+                        if let Ok(x) = r.as_mut() {
+                            x.output = Vec::new();
+                        }
+                    }
+                    res[c].push((seed, r));
+                    if failed {
+                        stopped[c] = true;
+                    }
+                }
+            }
+            if use_prefix {
+                fast_exec::prefix_opt::clear_seeds();
+            }
+            slo = shi;
         }
         if stopped[0] {
             let seed = res[0].last().map(|x| x.0).unwrap_or(first_seed);
@@ -132366,59 +134018,28 @@ fn run_rounds(cfgs: &[Config], first_seed: i32, plan: &seq_stop::Plan, workers: 
             }
             break;
         }
-        // Run active candidates in small groups (filling worker threads while keeping live JIT
-        // arenas minimal) and evict decided candidates immediately.
-        fast_exec::set_batch_ephemeral(use_ephemeral);
-        let round_seeds = (hi - lo).max(1);
-        let group_sz = (workers / round_seeds).max(1);
-        let no_fork = cfgs.iter().all(|c| c.fork.is_none());
-        for grp in active.chunks(group_sz) {
-            let jobs: Vec<(usize, i32)> = grp
-                .iter()
-                .flat_map(|&c| (lo..hi).map(move |s| (c, first_seed.wrapping_add(s as i32))))
-                .collect();
-            let out = run_jobs(&shared, jobs.clone(), workers);
-            for (&(c, seed), r) in jobs.iter().zip(out.into_iter()) {
-                if stopped[c] {
-                    continue;
-                }
-                let failed = match &r {
-                    Ok(r) => !r.lb_success,
-                    Err(_) => true,
-                };
-                let mut r = r;
-                if !failed && !keep_output && !res[c].is_empty() {
-                    if let Ok(x) = r.as_mut() {
-                        x.output = Vec::new();
-                    }
-                }
-                res[c].push((seed, r));
-                if failed {
-                    stopped[c] = true;
-                }
+        for &c in &active {
+            if stopped[c] {
+                let seed = res[c].last().map(|x| x.0).unwrap_or(first_seed);
+                dec[c] = Some(stop(Verdict::Failed(seed), res[c].len(), look));
+            } else {
+                let d: Vec<f64> = res[c]
+                    .iter()
+                    .zip(res[0].iter())
+                    .map(|((_, a), (_, b))| match (a, b) {
+                        (Ok(a), Ok(b)) => a.elapsed - b.elapsed - stock_price.iter().map(|(id, price)| price * (a.end_items[*id] - b.end_items[*id])).sum::<f64>(),
+                        _ => 0.0,
+                    })
+                    .collect();
+                dec[c] = seq_stop::decide(plan, look, &d);
             }
-            for &c in grp {
-                if stopped[c] {
-                    let seed = res[c].last().map(|x| x.0).unwrap_or(first_seed);
-                    dec[c] = Some(stop(Verdict::Failed(seed), res[c].len(), look));
-                } else {
-                    let d: Vec<f64> = res[c]
-                        .iter()
-                        .zip(res[0].iter())
-                        .map(|((_, a), (_, b))| match (a, b) {
-                            (Ok(a), Ok(b)) => a.elapsed - b.elapsed - stock_price.iter().map(|(id, price)| price * (a.end_items[*id] - b.end_items[*id])).sum::<f64>(),
-                            _ => 0.0,
-                        })
-                        .collect();
-                    dec[c] = seq_stop::decide(plan, look, &d);
-                }
-                if no_fork && dec[c].is_some() && !(0..ns).any(|j| j != c && (j == 0 || dec[j].is_none()) && cfgs[j].script == cfgs[c].script) {
-                    evict_script(&cfgs[c].script);
-                }
+            if no_fork && dec[c].is_some() && !(0..ns).any(|j| j != c && (j == 0 || dec[j].is_none()) && cfgs[j].script == cfgs[c].script) {
+                evict_script(&cfgs[c].script);
             }
         }
         lo = hi;
     }
+    fast_exec::prefix_opt::end_batch();
     fast_exec::clear_batch_base();
     let started = res.iter().map(|r| r.len()).collect();
     (res, dec, started)
@@ -132522,8 +134143,86 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
         run_rounds(&owned, first_seed, plan, workers, &stock_price)
     });
     let cache_write_forced = std::env::var("TFWR_CACHE_WRITE").map_or(false, |v| !v.is_empty() && v != "0");
-    if early_runs.is_none() {
+    let use_prefix_fixed = early_runs.is_none()
+        && cfgs.len() >= 2
+        && fixed_runs.is_some()
+        && fast_exec::prefix_opt::enabled()
+        && cfgs.iter().all(|c| c.fork.is_none() && !c.profile && !c.audit)
+        && !phase_diff
+        && cdiag_lvl == 0
+        && !rtrace::on()
+        && !cfn_on()
+        && !cln_on()
+        && !check::probes_on();
+    // For large fixed-seed multi-script runs (>64 seeds, <=32 scripts), execute in 64-seed
+    // windows so prefix snapshots stay bounded in RAM while covering 100% of seeds.
+    let mut windowed_runs: Option<Vec<Vec<(i32, R<RunResult>)>>> = if use_prefix_fixed
+        && fixed_runs.unwrap().max(1) as usize > 64
+        && cfgs.len() <= 32
+    {
+        let ns = cfgs.len();
+        let total_n = fixed_runs.unwrap().max(1) as usize;
+        let shared = std::sync::Arc::new(cfgs.iter().map(clone_config).collect::<Vec<_>>());
+        let mut wres: Vec<Vec<(i32, R<RunResult>)>> = (0..ns).map(|_| Vec::with_capacity(total_n)).collect();
+        let mut wstopped = vec![false; ns];
+        let keep_output = std::env::var("LB_ALL_RUNS").is_ok();
+        let use_ephemeral = ns >= 3 && !cache_write_forced;
         fast_exec::clear_batch_base();
+        fast_exec::prefix_opt::end_batch();
+        let mut base_registered = false;
+        let mut w0 = 0usize;
+        while w0 < total_n {
+            let w1 = (w0 + 64).min(total_n);
+            if !wstopped[0] {
+                fast_exec::set_batch_ephemeral(false);
+                fast_exec::prefix_opt::begin_record();
+                let bjobs: Vec<(usize, i32)> = (w0..w1).map(|s| (0usize, first_seed.wrapping_add(s as i32))).collect();
+                let bout = run_jobs(&shared, bjobs.clone(), workers);
+                for (&(_, seed), r) in bjobs.iter().zip(bout.into_iter()) {
+                    if wstopped[0] { continue; }
+                    let failed = match &r { Ok(r) => !r.lb_success, Err(_) => true };
+                    let mut r = r;
+                    if !failed && !keep_output && !wres[0].is_empty() {
+                        if let Ok(x) = r.as_mut() { x.output = Vec::new(); }
+                    }
+                    wres[0].push((seed, r));
+                    if failed { wstopped[0] = true; }
+                }
+                if !base_registered {
+                    fast_exec::register_batch_base(&cfgs[0].script);
+                    fast_exec::prefix_opt::register_base_from_path(&cfgs[0].script);
+                    base_registered = true;
+                }
+            }
+            fast_exec::set_batch_ephemeral(use_ephemeral);
+            fast_exec::prefix_opt::begin_candidates();
+            for c in 1..ns {
+                if wstopped[c] { continue; }
+                let cjobs: Vec<(usize, i32)> = (w0..w1).map(|s| (c, first_seed.wrapping_add(s as i32))).collect();
+                let cout = run_jobs(&shared, cjobs.clone(), workers);
+                for (&(_, seed), r) in cjobs.iter().zip(cout.into_iter()) {
+                    if wstopped[c] { continue; }
+                    let failed = match &r { Ok(r) => !r.lb_success, Err(_) => true };
+                    let mut r = r;
+                    if !failed && !keep_output && !wres[c].is_empty() {
+                        if let Ok(x) = r.as_mut() { x.output = Vec::new(); }
+                    }
+                    wres[c].push((seed, r));
+                    if failed { wstopped[c] = true; }
+                }
+            }
+            fast_exec::prefix_opt::clear_seeds();
+            w0 = w1;
+        }
+        fast_exec::prefix_opt::end_batch();
+        fast_exec::clear_batch_base();
+        Some(wres)
+    } else {
+        None
+    };
+    if early_runs.is_none() && windowed_runs.is_none() {
+        fast_exec::clear_batch_base();
+        fast_exec::prefix_opt::end_batch();
     }
     for (ci, cfg_in) in cfgs.iter().enumerate() {
         let cfg_owned = Config {
@@ -132577,15 +134276,27 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
             }
             !(fixed_runs.is_none() && total >= LEADERBOARD_TOTAL_SECONDS)
         };
-        match early_runs.as_mut() {
-            Some((res, _, _)) => {
+        match (early_runs.as_mut(), windowed_runs.as_mut()) {
+            (Some((res, _, _)), _) => {
                 for (seed, r) in std::mem::take(&mut res[ci]) {
                     if !accept(seed, r) {
                         break;
                     }
                 }
             }
-            None => {
+            (None, Some(res)) => {
+                for (seed, r) in std::mem::take(&mut res[ci]) {
+                    if !accept(seed, r) {
+                        break;
+                    }
+                }
+            }
+            (None, None) => {
+                if ci == 0 && use_prefix_fixed {
+                    fast_exec::prefix_opt::begin_record();
+                } else if ci > 0 && use_prefix_fixed {
+                    fast_exec::prefix_opt::begin_candidates();
+                }
                 if ci > 0 && cfgs.len() >= 3 && !cache_write_forced && cfg_in.script != cfgs[0].script {
                     fast_exec::set_batch_ephemeral(true);
                 } else {
@@ -132594,6 +134305,9 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
                 run_stream(cfg, first_seed, workers, limit, budget, &mut accept);
                 if ci == 0 && cfgs.len() >= 2 {
                     fast_exec::register_batch_base(&cfg_in.script);
+                    if use_prefix_fixed {
+                        fast_exec::prefix_opt::register_base_from_path(&cfg_in.script);
+                    }
                 }
                 // its runs are done: let go of its program unless a later script is the same file
                 // (or a --fork-at base, which every run starts from)
@@ -132711,6 +134425,7 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
             println!("  {}", line);
         }
     }
+    fast_exec::prefix_opt::end_batch();
     fast_exec::clear_batch_base();
     if brief {
         rows.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
