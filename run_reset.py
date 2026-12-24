@@ -15891,8 +15891,6 @@ def a1(head_tile, first_open_tile, tail_free_step, needed_free_tiles):
 	return alive_f({head_tile, first_open_tile}, [first_open_tile], tail_free_step, needed_free_tiles, 1)
 def a2(head_tile, first_open_tile, second_open_tile, tail_free_step, needed_free_tiles):
 	return alive_f({head_tile, first_open_tile, second_open_tile}, [first_open_tile, second_open_tile], tail_free_step, needed_free_tiles, 2)
-def a3(head_tile, first_open_tile, second_open_tile, third_open_tile, tail_free_step, needed_free_tiles):
-	return alive_f({head_tile, first_open_tile, second_open_tile, third_open_tile}, [first_open_tile, second_open_tile, third_open_tile], tail_free_step, needed_free_tiles, 3)
 def chk(head_tile, tail_free_step, needed_free_tiles, is_simple):
 	head_neighbors = SNAKE_NEIGHBORS_PADDED[head_tile]
 	north_tile, east_tile, south_tile, west_tile = head_neighbors
@@ -15926,9 +15924,7 @@ def chk(head_tile, tail_free_step, needed_free_tiles, is_simple):
 			northeast_tile, southeast_tile, southwest_tile, northwest_tile = SNAKE_CORNER_NEIGHBORS[head_tile]
 			if body_step_table[southeast_tile] < tail_free_step:
 				if body_step_table[southwest_tile] < tail_free_step:
-					if is_simple:
-						return SNAKE_EMPTY_DIR_LIST
-					return a3(head_tile, east_tile, south_tile, west_tile, tail_free_step, needed_free_tiles)
+					return SNAKE_EMPTY_DIR_LIST
 	elif body_step_table[east_tile] >= tail_free_step:
 		if body_step_table[south_tile] >= tail_free_step:
 			if body_step_table[west_tile] >= tail_free_step:
@@ -15944,9 +15940,7 @@ def chk(head_tile, tail_free_step, needed_free_tiles, is_simple):
 		northeast_tile, southeast_tile, southwest_tile, northwest_tile = SNAKE_CORNER_NEIGHBORS[head_tile]
 		if body_step_table[southwest_tile] < tail_free_step:
 			if body_step_table[northwest_tile] < tail_free_step:
-				if is_simple:
-					return SNAKE_EMPTY_DIR_LIST
-				return a3(head_tile, north_tile, south_tile, west_tile, tail_free_step, needed_free_tiles)
+				return SNAKE_EMPTY_DIR_LIST
 	elif body_step_table[south_tile] >= tail_free_step:
 		if body_step_table[west_tile] >= tail_free_step:
 			northeast_tile, southeast_tile, southwest_tile, northwest_tile = SNAKE_CORNER_NEIGHBORS[head_tile]
@@ -15958,16 +15952,12 @@ def chk(head_tile, tail_free_step, needed_free_tiles, is_simple):
 		northeast_tile, southeast_tile, southwest_tile, northwest_tile = SNAKE_CORNER_NEIGHBORS[head_tile]
 		if body_step_table[northwest_tile] < tail_free_step:
 			if body_step_table[northeast_tile] < tail_free_step:
-				if is_simple:
-					return SNAKE_EMPTY_DIR_LIST
-				return a3(head_tile, north_tile, east_tile, west_tile, tail_free_step, needed_free_tiles)
+				return SNAKE_EMPTY_DIR_LIST
 	elif body_step_table[west_tile] >= tail_free_step:
 		northeast_tile, southeast_tile, southwest_tile, northwest_tile = SNAKE_CORNER_NEIGHBORS[head_tile]
 		if body_step_table[northeast_tile] < tail_free_step:
 			if body_step_table[southeast_tile] < tail_free_step:
-				if is_simple:
-					return SNAKE_EMPTY_DIR_LIST
-				return a3(head_tile, north_tile, east_tile, south_tile, tail_free_step, needed_free_tiles)
+				return SNAKE_EMPTY_DIR_LIST
 	return sides(head_tile, head_neighbors, tail_free_step, needed_free_tiles)
 def alive_f(visited_tiles, search_frontier, tail_free_step, needed_free_tiles, initial_open_count):
 	is_narrow_check = needed_free_tiles < 0
@@ -16202,7 +16192,7 @@ def sides(head_tile, head_neighbors, tail_free_step, needed_free_tiles):
 			dead.append(open_sides[i])
 	if len(dead) < n:
 		return dead
-def plan(head_tile, apple_x, apple_y, step_count, tail_free_step, needed_free_tiles, is_fast_mode=False):
+def plan(head_tile, apple_x, apple_y, step_count, tail_free_step, needed_free_tiles, is_fast_mode=False, need_dirs=True):
 	delta_x = apple_x - SNAKE_TILE_X_LIST[head_tile]
 	delta_y = apple_y - SNAKE_TILE_Y_LIST[head_tile]
 	horiz_dir_index = 1
@@ -16215,21 +16205,7 @@ def plan(head_tile, apple_x, apple_y, step_count, tail_free_step, needed_free_ti
 		delta_y = -delta_y
 	if delta_x:
 		if delta_y:
-			if is_fast_mode:
-				candidate_routes = [(horiz_dir_index, delta_x, vert_dir_index, delta_y, 0, 0), (vert_dir_index, delta_y, horiz_dir_index, delta_x, 0, 0)]
-				append_route = candidate_routes.append
-				if delta_y > 1:
-					half_dist = delta_y // 2
-					append_route((vert_dir_index, half_dist, horiz_dir_index, delta_x, vert_dir_index, delta_y - half_dist))
-				if delta_x > 1:
-					half_dist = delta_x // 2
-					append_route((horiz_dir_index, half_dist, vert_dir_index, delta_y, horiz_dir_index, delta_x - half_dist))
-				if delta_y > 2:
-					append_route((vert_dir_index, 1, horiz_dir_index, delta_x, vert_dir_index, delta_y - 1))
-				if delta_x > 2:
-					append_route((horiz_dir_index, 1, vert_dir_index, delta_y, horiz_dir_index, delta_x - 1))
-			else:
-				candidate_routes = (horiz_dir_index, delta_x, vert_dir_index, delta_y, 0, 0), (vert_dir_index, delta_y, horiz_dir_index, delta_x, 0, 0)
+			candidate_routes = (horiz_dir_index, delta_x, vert_dir_index, delta_y, 0, 0), (vert_dir_index, delta_y, horiz_dir_index, delta_x, 0, 0)
 		else:
 			candidate_routes = (horiz_dir_index, delta_x, vert_dir_index, delta_y, 0, 0),
 	else:
@@ -16247,7 +16223,7 @@ def plan(head_tile, apple_x, apple_y, step_count, tail_free_step, needed_free_ti
 			check_room = 14
 	use_simple_check = 0 <= check_room <= 10
 	next_tail_free_step = tail_free_step + 1
-	extra_routes_built = is_fast_mode
+	extra_routes_built = False
 	while True:
 		for part1_dir, part1_steps, part2_dir, part2_steps, part3_dir, part3_steps in candidate_routes:
 			first_tile = head_neighbors[part1_dir]
@@ -16325,6 +16301,8 @@ def plan(head_tile, apple_x, apple_y, step_count, tail_free_step, needed_free_ti
 						bad_tile_step[dead_tile] = arrival_step
 				if is_fast_mode:
 					return path_tiles, ALL_DIRECTIONS[part1_dir], part1_steps, ALL_DIRECTIONS[part2_dir], part2_steps, ALL_DIRECTIONS[part3_dir], part3_steps
+				if not need_dirs:
+					return path_tiles, None
 				path_dirs = []
 				append_dir = path_dirs.append
 				segment_dir = ALL_DIRECTIONS[part1_dir]
@@ -16348,6 +16326,24 @@ def plan(head_tile, apple_x, apple_y, step_count, tail_free_step, needed_free_ti
 		if extra_routes_built:
 			return
 		extra_routes_built = True
+		if is_fast_mode:
+			if not delta_x or not delta_y:
+				return
+			candidate_routes = []
+			append_route = candidate_routes.append
+			if delta_y > 1:
+				half_dist = delta_y // 2
+				append_route((vert_dir_index, half_dist, horiz_dir_index, delta_x, vert_dir_index, delta_y - half_dist))
+			if delta_x > 1:
+				half_dist = delta_x // 2
+				append_route((horiz_dir_index, half_dist, vert_dir_index, delta_y, horiz_dir_index, delta_x - half_dist))
+			if delta_y > 2:
+				append_route((vert_dir_index, 1, horiz_dir_index, delta_x, vert_dir_index, delta_y - 1))
+			if delta_x > 2:
+				append_route((horiz_dir_index, 1, vert_dir_index, delta_y, horiz_dir_index, delta_x - 1))
+			if not candidate_routes:
+				return
+			continue
 		candidate_routes = []
 		append_route = candidate_routes.append
 		if delta_x:
@@ -16431,7 +16427,7 @@ def free_step(head_tile, apple_x, apple_y, tail_free_step, needed_free_tiles, st
 					best_move_score = move_score
 					best_dir_index = dir_index
 	return best_dir_index, SNAKE_EMPTY_DIR_LIST
-def leg(head_tile, apple_tile, step_count, snake_length):
+def leg(head_tile, apple_tile, step_count, snake_length, need_dirs=True):
 	global SNAKE_HELPER_CHAIN_LEN
 	global SNAKE_APPLE_TILE
 	SNAKE_APPLE_TILE = apple_tile
@@ -16441,7 +16437,7 @@ def leg(head_tile, apple_tile, step_count, snake_length):
 	needed_free_tiles = snake_length + SNAKE_EXTRA_SAFE_TILES
 	if needed_free_tiles > 14:
 		needed_free_tiles = 14
-	planned_path = plan(head_tile, apple_x, apple_y, step_count, tail_free_step, needed_free_tiles)
+	planned_path = plan(head_tile, apple_x, apple_y, step_count, tail_free_step, needed_free_tiles, False, need_dirs)
 	if planned_path:
 		planned_tiles, planned_dirs = planned_path
 		return planned_tiles, planned_dirs, True
@@ -16588,7 +16584,7 @@ def helper(start_tile, apple_tile, step_count, snake_length, incoming_path):
 	global SNAKE_HELPER_CHAIN_LEN
 	SNAKE_HELPER_CHAIN_LEN = 25
 	if incoming_path == 0:
-		next_leg_tiles, next_leg_dirs, next_leg_result = leg(start_tile, apple_tile, step_count, snake_length)
+		next_leg_tiles, next_leg_dirs, next_leg_result = leg(start_tile, apple_tile, step_count, snake_length, False)
 		return next_leg_tiles, next_leg_dirs, next_leg_result, None, SNAKE_HELPER_CHAIN_LEN, SNAKE_BLOCKED_TILE_STAMP
 	initial_bones = num_items(ITEM_BONE)
 	plan_drone = None
@@ -16627,7 +16623,7 @@ def helper(start_tile, apple_tile, step_count, snake_length, incoming_path):
 			step_count += 1
 			body_step_table[path_tile] = step_count
 	else:
-		arrival_leg_tiles, arrival_leg_dirs, arrival_leg_ok = leg(start_tile, apple_tile, step_count, snake_length)
+		arrival_leg_tiles, arrival_leg_dirs, arrival_leg_ok = leg(start_tile, apple_tile, step_count, snake_length, False)
 		step_count += len(arrival_leg_tiles)
 	next_helper_drone = None
 	if snake_length + 2 <= SNAKE_HELPER_CHAIN_LEN:
@@ -17200,9 +17196,14 @@ def play():
 				cells, w0, n1, w1, n2, w2, n3 = pl
 				if dm_want:
 					dm_want = dm_check_leg(cells, [SNAKE_VISITED_HISTORY], ch, k)
-				for _wn, _nn in ((w0, n1), (w1, n2), (w2, n3)):
-					for iter_idx in range(_nn):
-						move(_wn)
+				for iter_idx in range(n1):
+					move(w0)
+				if n2:
+					for iter_idx in range(n2):
+						move(w1)
+					if n3:
+						for iter_idx in range(n3):
+							move(w2)
 				t += len(cells)
 				SNAKE_VISITED_HISTORY += cells
 				ch = ca
