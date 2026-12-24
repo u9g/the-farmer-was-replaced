@@ -50251,13 +50251,87 @@ mod fast_exec {
                 }
             }
         }
+        /// Structural family key: hash of the sorted unique function names (when >= 4 functions).
+        /// Allows renamed copies or single-edit mutants of a script (e.g. `m119.py`, `cand.py`) to
+        /// inherit PrevNumbering, pure cache, and JIT records from `run_reset.py` even as `cfgs[0]`.
+        pub fn family_key_from_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<run_cache::Key> {
+            let mut v: Vec<&str> = names.into_iter().filter(|s| !s.is_empty()).collect();
+            v.sort_unstable();
+            v.dedup();
+            if v.len() < 4 {
+                return None;
+            }
+            let mut h = run_cache::H::new();
+            h.bytes(b"tfwr_fam_v1");
+            h.u64(v.len() as u64);
+            for s in v {
+                h.str(s);
+            }
+            Some(h.done())
+        }
+        pub fn family_key_from_prog(prog: &FProgram) -> Option<run_cache::Key> {
+            family_key_from_names(prog.func_names.iter().skip(1))
+        }
+        pub fn family_key_from_ast<'tree, N: AstNode>(root: &'tree N) -> Option<run_cache::Key> {
+            fn walk<'t, M: AstNode>(n: &'t M, out: &mut Vec<&'t str>) {
+                if let NK::Function { name, .. } = n.kind() {
+                    out.push(&**name);
+                }
+                for i in 0..n.num_slots() {
+                    walk(n.slot(i), out);
+                }
+            }
+            let mut names = Vec::new();
+            walk(root, &mut names);
+            family_key_from_names(names)
+        }
+
+        fn family_latest_path(dir: &std::path::Path, fam: run_cache::Key) -> std::path::PathBuf {
+            let src = run_cache::source_key();
+            let mut h = run_cache::H::new();
+            h.bytes(MAGIC);
+            h.bytes(b"fam_latest");
+            h.u64(src.0);
+            h.u64(src.1);
+            h.u64(fam.0);
+            h.u64(fam.1);
+            let k = h.done();
+            dir.join(format!("{:016x}{:016x}.fpl", k.0, k.1))
+        }
+        fn read_latest_family(dir: &std::path::Path, fam: run_cache::Key) -> Option<run_cache::Key> {
+            let b = std::fs::read(family_latest_path(dir, fam)).ok()?;
+            if b.len() != 16 {
+                return None;
+            }
+            Some(run_cache::Key(
+                u64::from_le_bytes(b[0..8].try_into().unwrap()),
+                u64::from_le_bytes(b[8..16].try_into().unwrap()),
+            ))
+        }
+        fn note_latest_family(dir: &std::path::Path, fam: Option<run_cache::Key>, key: run_cache::Key) {
+            let Some(fam) = fam else { return };
+            if !inherit_enabled() || read_latest_family(dir, fam) == Some(key) {
+                return;
+            }
+            let mut b = [0u8; 16];
+            b[0..8].copy_from_slice(&key.0.to_le_bytes());
+            b[8..16].copy_from_slice(&key.1.to_le_bytes());
+            let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp = dir.join(format!(".tmp.{}.{}.fl{:016x}", std::process::id(), seq, key.0));
+            if std::fs::write(&tmp, b).is_ok() {
+                if std::fs::rename(&tmp, family_latest_path(dir, fam)).is_err() {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            }
+        }
+
         /// Is this a script whose compiled program is kept on disk (and so numbered with `Numbering::Stable`)?
         pub fn stable_numbering(code_len: usize) -> bool {
             code_len >= 1024 && inherit_enabled() && cache_dir().is_some()
         }
-        /// The numbering of the program last used for the script `name`, if its file is still there.
-        /// In a multi-script batch, prefer the batch base's in-memory numbering directly.
-        pub fn prev_numbering(name: &str) -> Option<PrevNumbering> {
+        /// The numbering of the program last used for the script `name` (or its structural family),
+        /// if its file is still there. In a multi-script batch, prefer the batch base directly.
+        pub fn prev_numbering(name: &str, fam: Option<run_cache::Key>) -> Option<PrevNumbering> {
             if let Some(bb) = get_batch_base() {
                 if let Some(ref pn) = bb.prev_num {
                     return Some(PrevNumbering {
@@ -50268,7 +50342,7 @@ mod fast_exec {
                 }
             }
             let dir = cache_dir()?;
-            let key = read_latest(dir, name)?;
+            let key = read_latest(dir, name).or_else(|| fam.and_then(|f| read_latest_family(dir, f)))?;
             let data = std::fs::read(path_for(dir, key)).ok()?;
             #[cfg(target_os = "linux")]
             let p = deserialize(key, &data, None, None, false)?;
@@ -51043,8 +51117,11 @@ mod fast_exec {
                 let mb = std::sync::Arc::new(MmapBuf { ptr: ptr as *const u8, len });
                 let slice = std::slice::from_raw_parts(mb.ptr, mb.len);
                 let p = deserialize(key, slice, Some(std::sync::Arc::clone(&mb)), Some(file_name), ephemeral).map(std::sync::Arc::new);
-                if p.is_some() && !ephemeral {
-                    note_latest(dir, name, key);
+                if let Some(ref prog) = p {
+                    if !ephemeral {
+                        note_latest(dir, name, key);
+                        note_latest_family(dir, family_key_from_prog(prog), key);
+                    }
                 }
                 p
             }
@@ -51055,8 +51132,11 @@ mod fast_exec {
             let key = make_key(name, code_hash);
             let data = std::fs::read(path_for(dir, key)).ok()?;
             let p = deserialize(key, &data, Some(file_name), ephemeral).map(std::sync::Arc::new);
-            if p.is_some() && !ephemeral {
-                note_latest(dir, name, key);
+            if let Some(ref prog) = p {
+                if !ephemeral {
+                    note_latest(dir, name, key);
+                    note_latest_family(dir, family_key_from_prog(prog), key);
+                }
             }
             p
         }
@@ -51080,6 +51160,7 @@ mod fast_exec {
                     let _ = std::fs::remove_file(&tmp);
                 } else {
                     note_latest(dir, name, key);
+                    note_latest_family(dir, family_key_from_prog(prog), key);
                 }
             }
         }
@@ -51273,7 +51354,8 @@ mod fast_exec {
         if !prog_cache::stable_numbering(code_len) {
             return compile_program_from_ast(root, file, Numbering::Plain);
         }
-        let prev = prog_cache::prev_numbering(name);
+        let fam = prog_cache::family_key_from_ast(root);
+        let prev = prog_cache::prev_numbering(name, fam);
         icdiag::note(|| match &prev {
             Some(p) => format!("numbering: after the previous version ({} functions, {} globals, {} read-only slots)", p.func_names.len(), p.global_names.len(), p.n_ro),
             None => "numbering: fresh".to_string(),
@@ -55047,6 +55129,44 @@ mod fast_exec {
                 }
             }
         }
+        fn family_latest_path(dir: &std::path::Path, fam: run_cache::Key) -> std::path::PathBuf {
+            let src = run_cache::source_key();
+            let mut h = run_cache::H::new();
+            h.bytes(MAGIC);
+            h.bytes(b"fam_latest");
+            h.u64(src.0);
+            h.u64(src.1);
+            h.u64(fam.0);
+            h.u64(fam.1);
+            let k = h.done();
+            dir.join(format!("{:016x}{:016x}.purel", k.0, k.1))
+        }
+        fn read_latest_family(dir: &std::path::Path, fam: run_cache::Key) -> Option<run_cache::Key> {
+            let b = std::fs::read(family_latest_path(dir, fam)).ok()?;
+            if b.len() != 16 {
+                return None;
+            }
+            Some(run_cache::Key(
+                u64::from_le_bytes(b[0..8].try_into().unwrap()),
+                u64::from_le_bytes(b[8..16].try_into().unwrap()),
+            ))
+        }
+        fn write_latest_family(dir: &std::path::Path, fam: Option<run_cache::Key>, key: run_cache::Key) {
+            let Some(fam) = fam else { return };
+            if !inherit_enabled() || read_latest_family(dir, fam) == Some(key) {
+                return;
+            }
+            let mut b = [0u8; 16];
+            b[0..8].copy_from_slice(&key.0.to_le_bytes());
+            b[8..16].copy_from_slice(&key.1.to_le_bytes());
+            let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp = dir.join(format!(".tmp.{}.{}.fl{:016x}", std::process::id(), seq, key.0));
+            if std::fs::write(&tmp, b).is_ok() {
+                if std::fs::rename(&tmp, family_latest_path(dir, fam)).is_err() {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            }
+        }
 
         pub struct W(pub Vec<u8>);
         impl W {
@@ -56491,7 +56611,12 @@ mod fast_exec {
                         let old_key_opt = get_batch_base()
                             .and_then(|bb| bb.pure_key)
                             .filter(|&k| k != key)
-                            .or_else(|| read_latest(dir, name).filter(|&k| k != key));
+                            .or_else(|| read_latest(dir, name).filter(|&k| k != key))
+                            .or_else(|| {
+                                prog_cache::family_key_from_prog(prog)
+                                    .and_then(|f| read_latest_family(dir, f))
+                                    .filter(|&k| k != key)
+                            });
                         if let Some(old_key) = old_key_opt {
                             if let Some(backing) = map_file(&path_for(dir, old_key)) {
                                     match deserialize(old_key, backing, prog.funcs.len(), prog.global_names.len(), &mut l2, Some(fh)) {
@@ -56545,6 +56670,7 @@ mod fast_exec {
                         if inherit_enabled() && read_latest(dir, name) != Some(key) {
                             write_latest(dir, name, key);
                         }
+                        write_latest_family(dir, prog_cache::family_key_from_prog(prog), key);
                     }
                     return;
                 }
@@ -56578,6 +56704,7 @@ mod fast_exec {
                     let _ = std::fs::remove_file(&tmp);
                 } else if let Some((name, _)) = prog.content_key.get() {
                     write_latest(dir, name, key);
+                    write_latest_family(dir, prog_cache::family_key_from_prog(prog), key);
                 }
             }
         }
@@ -70447,7 +70574,7 @@ mod fast_exec {
         }
 
         #[inline(never)]
-        fn compute_live_tmp_into(func: &FFunc, insts: &[FInst], lt: &mut Vec<u64>) {
+        pub(super) fn compute_live_tmp_into(func: &FFunc, insts: &[FInst], lt: &mut Vec<u64>) {
             let n = insts.len();
             let nlocals = func.num_locals as usize;
             let nregs = func.num_regs as usize;
@@ -70810,6 +70937,22 @@ mod fast_exec {
                 let k = h.done();
                 Some(dir.join(format!("{:016x}{:016x}.fjl", k.0, k.1)))
             }
+            pub fn latest_family_path(prog: &FProgram, cpu_features: u64, opt_mask: u32) -> Option<std::path::PathBuf> {
+                let dir = cache_dir()?;
+                let fam = prog_cache::family_key_from_prog(prog)?;
+                let src = run_cache::source_key();
+                let mut h = run_cache::H::new();
+                h.bytes(MAGIC);
+                h.bytes(b"fam_latest");
+                h.u64(src.0);
+                h.u64(src.1);
+                h.u64(cpu_features);
+                h.u64(opt_mask as u64);
+                h.u64(fam.0);
+                h.u64(fam.1);
+                let k = h.done();
+                Some(dir.join(format!("{:016x}{:016x}.fjl", k.0, k.1)))
+            }
             pub fn read_latest(path: &std::path::Path) -> Option<run_cache::Key> {
                 let b = std::fs::read(path).ok()?;
                 if b.len() != 16 {
@@ -71151,8 +71294,12 @@ mod fast_exec {
             dep_hashes: std::sync::OnceLock<Box<[run_cache::Key]>>,
             /// File holding the key of the cache file last used for this script
             latest_path: Option<std::path::PathBuf>,
+            /// File holding the key of the cache file last used for this script's structural family
+            latest_family_path: Option<std::path::PathBuf>,
             /// A record was loaded from `inherit` (so this version's own file is worth writing)
             inherit_used: std::sync::atomic::AtomicBool,
+            /// Optional ephemeral per-PC prefix watchpoints (only on base watch-JIT, never persisted)
+            prefix_watches: Option<std::sync::Arc<FxMap<u32, Vec<(u32, prefix_opt::WatchHook)>>>>,
         }
         unsafe impl Send for JitModule {}
         unsafe impl Sync for JitModule {}
@@ -71304,6 +71451,11 @@ mod fast_exec {
                 if let Some(lp) = self.latest_path.as_deref() {
                     if (wrote || self.disk_cache.is_some()) && jit_cache::read_latest(lp) != Some(key) {
                         jit_cache::write_latest(lp, key);
+                    }
+                }
+                if let Some(lfp) = self.latest_family_path.as_deref() {
+                    if (wrote || self.disk_cache.is_some()) && jit_cache::read_latest(lfp) != Some(key) {
+                        jit_cache::write_latest(lfp, key);
                     }
                 }
             }
@@ -73135,6 +73287,7 @@ mod fast_exec {
             pub t2_loop_ptrs: *const usize,
             pub t2_pure_ptrs: *const usize,
             pub goal_item_target: f64,
+            pub prefix_watch: *mut prefix_opt::PrefixWatchMem,
         }
         impl JitShared {
             #[inline(always)]
@@ -73180,6 +73333,7 @@ mod fast_exec {
                     t2_loop_ptrs: jm.and_then(|j| j.tier2.as_ref()).map_or(ptr::null(), |t2| t2.fn_ptrs_ptr()),
                     t2_pure_ptrs: jm.and_then(|j| j.tier2.as_ref()).map_or(ptr::null(), |t2| t2.pure_ptrs_ptr()),
                     goal_item_target: 0.0,
+                    prefix_watch: ptr::null_mut(),
                 }
             }
         }
@@ -73402,6 +73556,7 @@ mod fast_exec {
         const OFF_SH_GOAL_ITEM_TARGET: i32 = std::mem::offset_of!(JitShared, goal_item_target) as i32;
         const OFF_SH_T2_LOOPS: i32 = std::mem::offset_of!(JitShared, t2_loop_ptrs) as i32;
         const OFF_SH_T2_PURE: i32 = std::mem::offset_of!(JitShared, t2_pure_ptrs) as i32;
+        const OFF_SH_PREFIX_WATCH: i32 = std::mem::offset_of!(JitShared, prefix_watch) as i32;
         const OFF_FF_FID: i32 = std::mem::offset_of!(FastFrame, fid) as i32;
         const OFF_FF_PC: i32 = std::mem::offset_of!(FastFrame, pc) as i32;
         const OFF_FF_FP: i32 = std::mem::offset_of!(FastFrame, fp) as i32;
@@ -79744,6 +79899,18 @@ mod fast_exec {
 
         // ---- Program JIT Compiler -----------------------------------------------------------
         pub fn compile_program_jit(prog: &FProgram) -> Option<JitModule> {
+            compile_program_jit_impl(prog, None)
+        }
+        pub fn compile_program_jit_watched(
+            prog: &FProgram,
+            watches: std::sync::Arc<FxMap<u32, Vec<(u32, prefix_opt::WatchHook)>>>,
+        ) -> Option<JitModule> {
+            compile_program_jit_impl(prog, Some(watches))
+        }
+        fn compile_program_jit_impl(
+            prog: &FProgram,
+            prefix_watches: Option<std::sync::Arc<FxMap<u32, Vec<(u32, prefix_opt::WatchHook)>>>>,
+        ) -> Option<JitModule> {
             let _t = icdiag::start(icdiag::JIT_MODULE);
             // Verify FList, FTuple, GridCell, Drone, and FIter layouts match our hardcoded offsets.
             if std::mem::offset_of!(FList, rc) != 0
@@ -92644,18 +92811,24 @@ mod fast_exec {
             let heap_regs: Box<[std::cell::UnsafeCell<Box<[u16]>>]> =
                 (0..nfuncs).map(|_| std::cell::UnsafeCell::new(Vec::new().into_boxed_slice())).collect::<Vec<_>>().into_boxed_slice();
 
+            let is_watched = prefix_watches.is_some();
             let prog_types: std::sync::OnceLock<ProgTypes> = std::sync::OnceLock::new();
-            let tier2 = tier2_c::build_or_load(
-                prog,
-                &prog_types,
-                off_cur,
-                off_stop,
-                off_step,
-                has_sse41,
-            );
+            let tier2 = if is_watched {
+                None
+            } else {
+                tier2_c::build_or_load(
+                    prog,
+                    &prog_types,
+                    off_cur,
+                    off_stop,
+                    off_step,
+                    has_sse41,
+                )
+            };
 
             let mut inherit: Option<JitDiskCache> = None;
             let mut latest_path: Option<std::path::PathBuf> = None;
+            let mut latest_family_path: Option<std::path::PathBuf> = None;
             let mut cache_cpu_features = 0u64;
             let mut cache_opt_mask = 0u32;
             let (cache_key, disk_cache) = if perf_map_mode() == 0 && jit_cache::cache_dir().is_some() {
@@ -92666,11 +92839,12 @@ mod fast_exec {
                 cache_opt_mask = opt_mask;
                 if let Some(k) = jit_cache::make_key(prog, cpu_features, opt_mask) {
                     let dc = jit_cache::open(k, Some(nfuncs), stub_labels.len());
-                    // Records of an earlier version of the script (or the batch base) are reused
-                    // between programs without tier-2 regions.
+                    // Records of an earlier version of the script (or the batch base, or structural family)
+                    // are reused between programs without tier-2 regions.
                     if tier2.is_none() && inherit_enabled() {
-                        if !prog.ephemeral {
+                        if !prog.ephemeral && !is_watched {
                             latest_path = jit_cache::latest_path(prog, cpu_features, opt_mask);
+                            latest_family_path = jit_cache::latest_family_path(prog, cpu_features, opt_mask);
                         }
                         if dc.is_none() {
                             let pk_opt = get_batch_base()
@@ -92682,13 +92856,19 @@ mod fast_exec {
                                         jit_cache::latest_path(prog, cpu_features, opt_mask).map(std::borrow::Cow::Owned)
                                     });
                                     lp.as_deref().and_then(jit_cache::read_latest).filter(|&pk| pk != k)
+                                })
+                                .or_else(|| {
+                                    let lfp = latest_family_path.as_deref().map(std::borrow::Cow::Borrowed).or_else(|| {
+                                        jit_cache::latest_family_path(prog, cpu_features, opt_mask).map(std::borrow::Cow::Owned)
+                                    });
+                                    lfp.as_deref().and_then(jit_cache::read_latest).filter(|&pk| pk != k)
                                 });
                             if let Some(pk) = pk_opt {
                                 inherit = jit_cache::open(pk, None, stub_labels.len());
                             }
                         }
                     }
-                    (Some(k), dc)
+                    (if is_watched { None } else { Some(k) }, dc)
                 } else {
                     (None, None)
                 }
@@ -92726,7 +92906,9 @@ mod fast_exec {
                 inherit,
                 dep_hashes: std::sync::OnceLock::new(),
                 latest_path,
+                latest_family_path,
                 inherit_used: std::sync::atomic::AtomicBool::new(false),
+                prefix_watches,
             })
         }
 
@@ -98799,6 +98981,11 @@ mod fast_exec {
             fn compile_fn_lazy(&self, prog: &FProgram, fid: u32) {
                 let flag = &self.fn_compiled[fid as usize];
                 let auditing = jit_dep_audit() && DEP_AUDIT_TABS.with(|c| !c.get().is_null());
+                let fn_watches: &[(u32, prefix_opt::WatchHook)] = self
+                    .prefix_watches
+                    .as_ref()
+                    .and_then(|m| m.get(&fid))
+                    .map_or(&[], |v| v.as_slice());
                 if !auditing {
                 match flag.compare_exchange(
                     0,
@@ -98821,6 +99008,7 @@ mod fast_exec {
                         return;
                     }
                 }
+                if fn_watches.is_empty() {
                 if let Some(ref dc) = self.disk_cache {
                     if self.try_load_cached_fn(prog, fid, dc) {
                         flag.store(2, std::sync::atomic::Ordering::Release);
@@ -98828,10 +99016,11 @@ mod fast_exec {
                     }
                 }
                 }
+                }
                 // No record for this text of the script: the one of the version run before, when
                 // everything the code of this function is made from is the same as it was then.
                 let mut inherit_check = false;
-                if !auditing {
+                if !auditing && fn_watches.is_empty() {
                 if let Some(ref ic) = self.inherit {
                     if self.inherit_valid(prog, fid, ic) {
                         if ic_inherit_check() {
@@ -99415,6 +99604,11 @@ mod fast_exec {
                             | FInst::CmpLoopCond(_, _, _, b, e)
                             | FInst::CmpImmLoopCond(_, _, _, b, e) => { mark(b); mark(e); }
                             _ => {}
+                        }
+                    }
+                    for &(wpc, _) in fn_watches {
+                        if (wpc as usize) <= n {
+                            is_tgt[wpc as usize] = true;
                         }
                     }
                     for pc in 0..n.saturating_sub(1) {
@@ -100736,6 +100930,62 @@ mod fast_exec {
                         pc_offs[ipc] = a.pos() as u32;
                     }
                     let mut had_entry_hook = false;
+                    if !fn_watches.is_empty() {
+                        for &(wpc, hook) in fn_watches {
+                            if wpc as usize != entry_pc {
+                                continue;
+                            }
+                            had_entry_hook = true;
+                            match hook {
+                                prefix_opt::WatchHook::Reach { slot } => {
+                                    let lbl_skip = a.new_label();
+                                    a.mov_rm(RAX, R15, OFF_SHARED);
+                                    a.mov_rm(RDI, RAX, OFF_SH_PREFIX_WATCH);
+                                    a.test_rr(RDI, RDI);
+                                    a.jcc(CC_E, lbl_skip);
+                                    a.mov_rm(RCX, RDI, 0);
+                                    a.movzx32_m16(RDX, RCX, (slot as i32) * 2);
+                                    a.cmp32_ri(RDX, 0xffff);
+                                    a.jcc(CC_NE, lbl_skip);
+                                    a.movzx32_m16(RDX, RDI, 8);
+                                    a.mov_m16_r16(RCX, (slot as i32) * 2, RDX);
+                                    a.bind(lbl_skip);
+                                }
+                                prefix_opt::WatchHook::CmpImm { cmp_idx, lhs_reg, lo_bits, hi_bits } => {
+                                    xmm_cache.clear();
+                                    let lbl_skip = a.new_label();
+                                    let lbl_call = a.new_label();
+                                    a.mov_rm(RAX, R15, OFF_SHARED);
+                                    a.mov_rm(RDI, RAX, OFF_SH_PREFIX_WATCH);
+                                    a.test_rr(RDI, RDI);
+                                    a.jcc(CC_E, lbl_skip);
+                                    a.mov_rm(RCX, RDI, 16);
+                                    a.cmp8_m_i8(RCX, cmp_idx as i32, 0);
+                                    a.jcc(CC_NE, lbl_skip);
+                                    a.mov_rm(RAX, R13, (lhs_reg as i32) * 8);
+                                    a.cmp_rm(RAX, R15, 0);
+                                    a.jcc(CC_AE, lbl_call);
+                                    a.movq_xr(0, RAX);
+                                    a.mov64_ri(RDX, lo_bits);
+                                    a.movq_xr(1, RDX);
+                                    a.ucomisd(0, 1);
+                                    a.jcc(CC_P, lbl_call);
+                                    a.jcc(CC_B, lbl_skip);
+                                    a.mov64_ri(RDX, hi_bits);
+                                    a.movq_xr(1, RDX);
+                                    a.ucomisd(0, 1);
+                                    a.jcc(CC_A, lbl_skip);
+                                    a.bind(lbl_call);
+                                    a.mov_rm(RDI, RDI, 24);
+                                    a.mov32_ri(RSI, cmp_idx as u32);
+                                    a.mov_rr(RDX, RAX);
+                                    a.mov64_ri(RAX, prefix_opt::jit_helper_prefix_cmp as usize as u64);
+                                    a.call_r(RAX);
+                                    a.bind(lbl_skip);
+                                }
+                            }
+                        }
+                    }
                     if pure_memo_enabled() {
                         if let Some(pl) = prog.pure_loops.iter().find(|p| p.fid == fid && p.end_pc == entry_pc as u32) {
                             had_entry_hook = true;
@@ -130093,6 +130343,100 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         static BASE_PROG: RwLock<Option<Arc<FProgram>>> = RwLock::new(None);
         static SEED_MAP: RwLock<Option<FxMap<i32, Arc<SeedPrefix>>>> = RwLock::new(None);
         static DIFF_CACHE: RwLock<Option<FxMap<usize, Arc<DiffPlan>>>> = RwLock::new(None);
+        static WATCH_PLAN: RwLock<Option<Arc<WatchPlan>>> = RwLock::new(None);
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        static WATCH_JIT: RwLock<Option<Arc<jit::JitModule>>> = RwLock::new(None);
+
+        #[derive(Clone, Copy)]
+        pub enum WatchHook {
+            Reach { slot: u16 },
+            CmpImm { cmp_idx: u16, lhs_reg: u16, lo_bits: u64, hi_bits: u64 },
+        }
+
+        pub struct CmpWatchSpec {
+            pub cop: u8,
+            pub base_val: f64,
+            pub entries: Vec<(u16, f64)>, // (watch_slot, cand_val)
+        }
+
+        pub struct WatchPlan {
+            pub num_slots: usize,
+            pub cmp_specs: Vec<CmpWatchSpec>,
+            pub by_fid: Arc<FxMap<u32, Vec<(u32, WatchHook)>>>,
+        }
+        unsafe impl Send for WatchPlan {}
+        unsafe impl Sync for WatchPlan {}
+
+        #[repr(C)]
+        pub struct PrefixWatchMem {
+            pub watch_touch_ptr: *mut u16,   // +0
+            pub cur_snap: u16,               // +8
+            pub _pad: [u8; 6],
+            pub watch_done_ptr: *mut u8,     // +16
+            pub rec_ptr: *mut PrefixRecState,// +24
+        }
+
+        #[inline(always)]
+        fn eval_cmp_f64(cop: u8, a: f64, b: f64) -> bool {
+            match cop {
+                COP_EQ => a == b,
+                COP_NE => a != b,
+                COP_LT => a < b,
+                COP_LE => a <= b,
+                COP_GT => a > b,
+                COP_GE => a >= b,
+                _ => false,
+            }
+        }
+        #[inline(always)]
+        fn flip_cop(cop: u8) -> u8 {
+            match cop {
+                COP_LT => COP_GT,
+                COP_LE => COP_GE,
+                COP_GT => COP_LT,
+                COP_GE => COP_LE,
+                other => other,
+            }
+        }
+
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        pub extern "C" fn jit_helper_prefix_cmp(rec_ptr: *mut PrefixRecState, cmp_idx: u32, x_u64: u64) {
+            unsafe {
+                if rec_ptr.is_null() {
+                    return;
+                }
+                let rec = &mut *rec_ptr;
+                let Some(ref wp) = rec.watch_plan else { return };
+                let Some(spec) = wp.cmp_specs.get(cmp_idx as usize) else { return };
+                let snap = rec.cur_snap;
+                let x_is_num = x_u64 < QNAN_BASE && !f64::from_bits(x_u64).is_nan();
+                let x = if x_is_num { f64::from_bits(x_u64) } else { 0.0 };
+                let mut all_done = true;
+                for &(slot, cand_val) in &spec.entries {
+                    let si = slot as usize;
+                    if rec.watch_touch[si] == u16::MAX {
+                        let differs = if !x_is_num {
+                            true
+                        } else {
+                            eval_cmp_f64(spec.cop, x, spec.base_val) != eval_cmp_f64(spec.cop, x, cand_val)
+                        };
+                        if differs {
+                            rec.watch_touch[si] = snap;
+                        } else {
+                            all_done = false;
+                        }
+                    }
+                }
+                if all_done {
+                    rec.watch_done[cmp_idx as usize] = 1;
+                }
+            }
+        }
+
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        pub fn get_watch_jit() -> Option<Arc<jit::JitModule>> {
+            WATCH_JIT.read().ok().and_then(|g| g.clone())
+        }
 
         static STAT_UNTOUCHED: AtomicU64 = AtomicU64::new(0);
         static STAT_RESUMED: AtomicU64 = AtomicU64::new(0);
@@ -130203,6 +130547,13 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
             }
             if let Ok(mut dc) = DIFF_CACHE.write() {
                 *dc = None;
+            }
+            if let Ok(mut wp) = WATCH_PLAN.write() {
+                *wp = None;
+            }
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            if let Ok(mut wj) = WATCH_JIT.write() {
+                *wj = None;
             }
             if diag_on() {
                 let u = STAT_UNTOUCHED.swap(0, Ordering::Relaxed);
@@ -131110,6 +131461,10 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
             pub cur_stall_seen: (Vec<u64>, usize),
             pub cur_stall_limit: i64,
             pub imm_dedup: FxMap<u64, Vec<Arc<[u64]>>>,
+            pub watch_plan: Option<Arc<WatchPlan>>,
+            pub watch_touch: Box<[u16]>,
+            pub watch_done: Box<[u8]>,
+            pub watch_mem: Box<PrefixWatchMem>,
             #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
             pub local_call_meta: Option<Box<[FastCallMeta]>>,
             #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
@@ -131121,6 +131476,19 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                 if !first_touch.is_empty() {
                     first_touch[0] = 0;
                 }
+                let watch_plan = WATCH_PLAN.read().ok().and_then(|g| g.clone());
+                let (nslots, ncmps) = watch_plan
+                    .as_ref()
+                    .map_or((0, 0), |wp| (wp.num_slots, wp.cmp_specs.len()));
+                let mut watch_touch = vec![u16::MAX; nslots].into_boxed_slice();
+                let mut watch_done = vec![0u8; ncmps].into_boxed_slice();
+                let watch_mem = Box::new(PrefixWatchMem {
+                    watch_touch_ptr: if nslots > 0 { watch_touch.as_mut_ptr() } else { ptr::null_mut() },
+                    cur_snap: 0,
+                    _pad: [0; 6],
+                    watch_done_ptr: if ncmps > 0 { watch_done.as_mut_ptr() } else { ptr::null_mut() },
+                    rec_ptr: ptr::null_mut(),
+                });
                 Self {
                     first_touch,
                     cur_snap: 0,
@@ -131131,11 +131499,25 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                     cur_stall_seen: (Vec::new(), 0),
                     cur_stall_limit: 0,
                     imm_dedup: FxMap::default(),
+                    watch_plan,
+                    watch_touch,
+                    watch_done,
+                    watch_mem,
                     #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
                     local_call_meta: None,
                     #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
                     jm_call_meta: ptr::null(),
                 }
+            }
+            #[inline]
+            pub fn watch_mem_ptr(&mut self) -> *mut PrefixWatchMem {
+                if self.watch_plan.is_none() {
+                    return ptr::null_mut();
+                }
+                let self_ptr = self as *mut PrefixRecState;
+                self.watch_mem.rec_ptr = self_ptr;
+                self.watch_mem.cur_snap = self.cur_snap;
+                &mut *self.watch_mem as *mut PrefixWatchMem
             }
             #[inline]
             pub fn should_snapshot(&self, cur_time: i64, ulog_len: usize) -> bool {
@@ -131205,6 +131587,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                 ) {
                     self.snaps.push(snap);
                     self.cur_snap = self.snaps.len() as u16;
+                    self.watch_mem.cur_snap = self.cur_snap;
                     self.last_unlock_len = sim.unlock_log.len();
                     self.last_snap_time = sim.current_time;
                 }
@@ -131214,6 +131597,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         pub struct SeedPrefix {
             pub base_result: RunResult,
             pub first_touch: Box<[u16]>,
+            pub watch_touch: Box<[u16]>,
             pub snaps: Vec<PrefixSimSnap>,
         }
         unsafe impl Send for SeedPrefix {}
@@ -131226,6 +131610,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
             let sp = Arc::new(SeedPrefix {
                 base_result: res.clone_plain(),
                 first_touch: rec.first_touch.into_boxed_slice(),
+                watch_touch: rec.watch_touch,
                 snaps: rec.snaps,
             });
             if let Ok(mut g) = SEED_MAP.write() {
@@ -131239,9 +131624,393 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
             Identical,
             Compatible {
                 dirty_fids: Vec<u32>,
+                watch_slots: Vec<u16>,
                 ro_patches: Vec<(u32, u64)>,
             },
             Incompatible,
+        }
+
+        fn func_gates_sig(f: &FFunc) -> (run_cache::Key, Vec<u32>) {
+            let mut h = run_cache::H::new();
+            let mut gids = Vec::new();
+            h.u64(f.time_gates.len() as u64);
+            for g in &f.time_gates {
+                h.u64(g.op as u64);
+                h.u64(g.adj_sign as i64 as u64);
+                fh_gate_atom(&mut h, &g.adj, &mut gids);
+                fh_gate_expr(&mut h, &g.rhs, &mut gids);
+            }
+            h.u64(f.item_gates.len() as u64);
+            for g in &f.item_gates {
+                h.u64(g.op as u64);
+                match &g.mod_atom {
+                    Some(a) => { h.u64(1); fh_gate_atom(&mut h, a, &mut gids); }
+                    None => h.u64(0),
+                }
+                h.u64(g.v_local as u64);
+                h.u64(g.loop_id as u64);
+                fh_gate_expr(&mut h, &g.rhs, &mut gids);
+            }
+            h.u64(f.wait_times.len() as u64);
+            for w in &f.wait_times {
+                fh_gate_atom(&mut h, &w.deadline, &mut gids);
+                h.u64(w.period as u64);
+            }
+            h.u64(f.clock_loops.len() as u64);
+            for cl in &f.clock_loops {
+                h.u64(cl.loop_id as u64);
+                h.u64(cl.v_local as u64);
+                h.u64(cl.uses_items as u64);
+                h.u64(cl.cmps.len() as u64);
+                for c in &cl.cmps {
+                    h.u64(fh_cop(c.cop));
+                    fh_fast_clock_expr(&mut h, &c.lhs, &mut gids);
+                    fh_fast_clock_expr(&mut h, &c.rhs, &mut gids);
+                    h.u64(c.lhs_has_var as u64);
+                    h.u64(c.rhs_has_var as u64);
+                }
+            }
+            h.u64(f.pass_loops.len() as u64);
+            for pl in &f.pass_loops {
+                h.u64(pl.len() as u64);
+                for &l in pl { h.u64(l as u64); }
+            }
+            (h.done(), gids)
+        }
+
+        fn inst_raw_hash(prog: &FProgram, inst: &FInst) -> run_cache::Key {
+            let mut h = run_cache::H::new();
+            let mut r = run_cache::H::new();
+            let mut rf = FnRefs::default();
+            fh_inst(&mut h, &mut r, prog, inst, &mut rf);
+            r.done()
+        }
+
+        struct WatchBuilder {
+            num_slots: usize,
+            reach_map: FxMap<(u32, u32), u16>,
+            // (fid, pc, lhs_reg, cop, base_val_bits) -> cmp_idx
+            cmp_map: FxMap<(u32, u32, u16, u8, u64), usize>,
+            cmp_specs: Vec<CmpWatchSpec>,
+            cmp_meta: Vec<(u32, u32, u16)>, // (fid, pc, lhs_reg)
+        }
+        impl WatchBuilder {
+            fn new() -> Self {
+                Self {
+                    num_slots: 0,
+                    reach_map: FxMap::default(),
+                    cmp_map: FxMap::default(),
+                    cmp_specs: Vec::new(),
+                    cmp_meta: Vec::new(),
+                }
+            }
+            fn add_reach(&mut self, fid: u32, pc: u32) -> Option<u16> {
+                if let Some(&s) = self.reach_map.get(&(fid, pc)) {
+                    return Some(s);
+                }
+                if self.num_slots >= 2048 {
+                    return None;
+                }
+                let s = self.num_slots as u16;
+                self.num_slots += 1;
+                self.reach_map.insert((fid, pc), s);
+                Some(s)
+            }
+            fn add_cmp(&mut self, fid: u32, pc: u32, lhs_reg: u16, cop: u8, base_val: f64, cand_val: f64) -> Option<u16> {
+                let key = (fid, pc, lhs_reg, cop, base_val.to_bits());
+                let cidx = if let Some(&ci) = self.cmp_map.get(&key) {
+                    ci
+                } else {
+                    if self.cmp_specs.len() >= 1024 {
+                        return None;
+                    }
+                    let ci = self.cmp_specs.len();
+                    self.cmp_map.insert(key, ci);
+                    self.cmp_specs.push(CmpWatchSpec { cop, base_val, entries: Vec::new() });
+                    self.cmp_meta.push((fid, pc, lhs_reg));
+                    ci
+                };
+                for &(slot, cv) in &self.cmp_specs[cidx].entries {
+                    if cv.to_bits() == cand_val.to_bits() {
+                        return Some(slot);
+                    }
+                }
+                if self.num_slots >= 2048 {
+                    return None;
+                }
+                let s = self.num_slots as u16;
+                self.num_slots += 1;
+                self.cmp_specs[cidx].entries.push((s, cand_val));
+                Some(s)
+            }
+            fn finish(self) -> WatchPlan {
+                let mut by_fid: FxMap<u32, Vec<(u32, WatchHook)>> = FxMap::default();
+                for ((fid, pc), slot) in self.reach_map {
+                    by_fid.entry(fid).or_default().push((pc, WatchHook::Reach { slot }));
+                }
+                for (ci, spec) in self.cmp_specs.iter().enumerate() {
+                    let (fid, pc, lhs_reg) = self.cmp_meta[ci];
+                    let mut lo = spec.base_val;
+                    let mut hi = spec.base_val;
+                    for &(_, cv) in &spec.entries {
+                        if cv < lo { lo = cv; }
+                        if cv > hi { hi = cv; }
+                    }
+                    by_fid.entry(fid).or_default().push((
+                        pc,
+                        WatchHook::CmpImm {
+                            cmp_idx: ci as u16,
+                            lhs_reg,
+                            lo_bits: lo.to_bits(),
+                            hi_bits: hi.to_bits(),
+                        },
+                    ));
+                }
+                for v in by_fid.values_mut() {
+                    v.sort_by_key(|&(pc, _)| pc);
+                }
+                WatchPlan {
+                    num_slots: self.num_slots,
+                    cmp_specs: self.cmp_specs,
+                    by_fid: Arc::new(by_fid),
+                }
+            }
+        }
+
+        fn try_watch_func(
+            base: &FProgram,
+            cand: &FProgram,
+            fid: u32,
+            ro_patch_f64: &FxMap<u32, (f64, f64)>,
+            wb: &mut WatchBuilder,
+            out_slots: &mut Vec<u16>,
+        ) -> bool {
+            #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+            {
+                let _ = (base, cand, fid, ro_patch_f64, wb, out_slots);
+                return false;
+            }
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            {
+                let bf = &base.funcs[fid as usize];
+                let cf = &cand.funcs[fid as usize];
+                // Only instrument strictly impure functions (pure functions may bypass execution via pure_l2)
+                if bf.pure_drone_kind != 0 || bf.pure_sync_kind != 0 || cf.pure_drone_kind != 0 || cf.pure_sync_kind != 0 {
+                    return false;
+                }
+                if bf.num_params != cf.num_params
+                    || bf.num_defaults != cf.num_defaults
+                    || bf.num_locals != cf.num_locals
+                    || bf.num_regs != cf.num_regs
+                    || bf.has_static_local != cf.has_static_local
+                    || bf.has_loop != cf.has_loop
+                    || bf.cell_locals != cf.cell_locals
+                    || bf.captures.len() != cf.captures.len()
+                    || bf.default_entry_pcs != cf.default_entry_pcs
+                    || bf.cmp_chains != cf.cmp_chains
+                {
+                    return false;
+                }
+                let bi = base.func_insts(bf);
+                let ci = cand.func_insts(cf);
+                if bi.len() != ci.len() || bi.is_empty() {
+                    return false;
+                }
+                let (bg_sig, bg_gids) = func_gates_sig(bf);
+                let (cg_sig, _) = func_gates_sig(cf);
+                let gates_same = bg_sig == cg_sig
+                    && !bg_gids.iter().any(|g| ro_patch_f64.contains_key(g));
+
+                let mut diff_pcs: Vec<usize> = Vec::new();
+                for pc in 0..bi.len() {
+                    let mut differs = inst_raw_hash(base, &bi[pc]) != inst_raw_hash(cand, &ci[pc]);
+                    if !differs {
+                        // Also check CmpImm* cmp_consts differences (fh_inst hashes const index, not value)
+                        match (bi[pc], ci[pc]) {
+                            (FInst::CmpImmJumpFirst(_, _, _, ci1, _), FInst::CmpImmJumpFirst(_, _, _, ci2, _))
+                            | (FInst::CmpImmLoopCond(_, _, ci1, _, _), FInst::CmpImmLoopCond(_, _, ci2, _, _)) => {
+                                if bf.cmp_consts.get(ci1 as usize) != cf.cmp_consts.get(ci2 as usize) {
+                                    differs = true;
+                                }
+                            }
+                            (FInst::LoadGlobal(_, g), _)
+                            | (FInst::AugGlobal(g, _, _), _)
+                            | (FInst::CallGlobal(_, g, _, _), _)
+                                if ro_patch_f64.contains_key(&g) =>
+                            {
+                                differs = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if differs {
+                        diff_pcs.push(pc);
+                        if diff_pcs.len() > 16 {
+                            return false;
+                        }
+                    }
+                }
+                if diff_pcs.is_empty() {
+                    // Only metadata differed (e.g., gate-only or capture-only): fall back to fid-level
+                    return false;
+                }
+                // Precompute jump targets & temp liveness lazily if we might match Pattern B
+                let mut is_tgt: Option<Vec<bool>> = None;
+                let mut live_tmp: Option<Vec<u64>> = None;
+                let nl = bf.num_locals;
+                let mut local_slots: Vec<u16> = Vec::new();
+                for &pc in &diff_pcs {
+                    // Pattern A: CmpImmJumpFirst / CmpImmLoopCond with only finite f64 cmp_const changed
+                    let pat_a = if gates_same {
+                        match (bi[pc], ci[pc]) {
+                            (
+                                FInst::CmpImmJumpFirst(ra1, dt1, code1, ci1, els1),
+                                FInst::CmpImmJumpFirst(ra2, dt2, code2, ci2, els2),
+                            ) if ra1 == ra2 && dt1 == dt2 && code1 == code2 && els1 == els2
+                                && (code1 & 0x80) == 0 && (code1 & 0x7f) <= COP_GE =>
+                            {
+                                let v1 = bf.cmp_consts[ci1 as usize];
+                                let v2 = cf.cmp_consts[ci2 as usize];
+                                if v1 < QNAN_BASE && v2 < QNAN_BASE {
+                                    let f1 = f64::from_bits(v1);
+                                    let f2 = f64::from_bits(v2);
+                                    if !f1.is_nan() && !f2.is_nan() {
+                                        Some((ra1, code1 & 0x7f, f1, f2))
+                                    } else {
+                                        None
+                                    }
+                                } else {
+                                    None
+                                }
+                            }
+                            (
+                                FInst::CmpImmLoopCond(ra1, code1, ci1, b1, e1),
+                                FInst::CmpImmLoopCond(ra2, code2, ci2, b2, e2),
+                            ) if ra1 == ra2 && code1 == code2 && b1 == b2 && e1 == e2
+                                && (code1 & 0x80) == 0 && (code1 & 0x7f) <= COP_GE =>
+                            {
+                                let v1 = bf.cmp_consts[ci1 as usize];
+                                let v2 = cf.cmp_consts[ci2 as usize];
+                                if v1 < QNAN_BASE && v2 < QNAN_BASE {
+                                    let f1 = f64::from_bits(v1);
+                                    let f2 = f64::from_bits(v2);
+                                    if !f1.is_nan() && !f2.is_nan() {
+                                        Some((ra1, code1 & 0x7f, f1, f2))
+                                    } else {
+                                        None
+                                    }
+                                } else {
+                                    None
+                                }
+                            }
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some((lhs_reg, cop, f1, f2)) = pat_a {
+                        let Some(slot) = wb.add_cmp(fid, pc as u32, lhs_reg, cop, f1, f2) else {
+                            return false;
+                        };
+                        local_slots.push(slot);
+                        continue;
+                    }
+                    // Pattern B: LoadConst(r_c, f1->f2) or LoadGlobal(r_c, patched_gid) fed exclusively
+                    // into an immediately following comparison at pc+1, with r_c dead on all exits.
+                    let pat_b_load = if gates_same && pc + 1 < bi.len() && !diff_pcs.contains(&(pc + 1)) {
+                        match (bi[pc], ci[pc]) {
+                            (FInst::LoadConst(r1, v1), FInst::LoadConst(r2, v2))
+                            | (FInst::LoadConstStatic(r1, v1), FInst::LoadConstStatic(r2, v2))
+                                if r1 == r2 && v1 < QNAN_BASE && v2 < QNAN_BASE =>
+                            {
+                                let f1 = f64::from_bits(v1);
+                                let f2 = f64::from_bits(v2);
+                                if !f1.is_nan() && !f2.is_nan() { Some((r1, f1, f2)) } else { None }
+                            }
+                            (FInst::LoadGlobal(r1, g1), FInst::LoadGlobal(r2, g2))
+                                if r1 == r2 && g1 == g2 =>
+                            {
+                                ro_patch_f64.get(&g1).map(|&(f1, f2)| (r1, f1, f2))
+                            }
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    let mut matched_b = false;
+                    if let Some((r_c, f1, f2)) = pat_b_load {
+                        if r_c >= nl && (r_c - nl) < 64 {
+                            let tgts = is_tgt.get_or_insert_with(|| {
+                                let mut t = vec![false; bi.len() + 1];
+                                for &dp in &bf.default_entry_pcs {
+                                    if (dp as usize) < t.len() { t[dp as usize] = true; }
+                                }
+                                for &inst in bi {
+                                    let mut mk = |x: u32| { if (x as usize) < t.len() { t[x as usize] = true; } };
+                                    match inst {
+                                        FInst::Jump(x) | FInst::BrkCont(x) | FInst::JumpIfFalseCharge(_, x)
+                                        | FInst::JumpIfTrueCharge(_, x) | FInst::CondJumpFirst(_, x, _)
+                                        | FInst::IfLit(_, x) | FInst::ForRangeNext(_, x) | FInst::ForNext(_, x)
+                                        | FInst::CmpJumpFirst(_, _, _, _, x) | FInst::CmpImmJumpFirst(_, _, _, _, x) => mk(x),
+                                        FInst::LoopCond(_, a, b, _) | FInst::CmpLoopCond(_, _, _, a, b)
+                                        | FInst::CmpImmLoopCond(_, _, _, a, b) => { mk(a); mk(b); }
+                                        _ => {}
+                                    }
+                                }
+                                t
+                            });
+                            if !tgts[pc + 1] {
+                                let lt = live_tmp.get_or_insert_with(|| {
+                                    let mut v = Vec::new();
+                                    jit::compute_live_tmp_into(bf, bi, &mut v);
+                                    v
+                                });
+                                let bit = 1u64 << (r_c - nl);
+                                let cmp_ok = match bi[pc + 1] {
+                                    FInst::Cmp2(dst, ra, rb, cop)
+                                        if cop <= COP_GE && ra != rb && (r_c == ra || r_c == rb)
+                                            && (lt[pc + 2] & bit) == 0 && dst != r_c =>
+                                    {
+                                        Some((ra, rb, cop))
+                                    }
+                                    FInst::CmpJumpFirst(ra, rb, dt, code, els)
+                                        if (code & 0x80) == 0 && (code & 0x7f) <= COP_GE
+                                            && ra != rb && (r_c == ra || r_c == rb)
+                                            && dt != r_c
+                                            && ((lt[pc + 2] | lt[els as usize]) & bit) == 0 =>
+                                    {
+                                        Some((ra, rb, code & 0x7f))
+                                    }
+                                    FInst::CmpLoopCond(ra, rb, code, body, els)
+                                        if (code & 0x80) == 0 && (code & 0x7f) <= COP_GE
+                                            && ra != rb && (r_c == ra || r_c == rb)
+                                            && ((lt[body as usize] | lt[els as usize]) & bit) == 0 =>
+                                    {
+                                        Some((ra, rb, code & 0x7f))
+                                    }
+                                    _ => None,
+                                };
+                                if let Some((ra, rb, cop)) = cmp_ok {
+                                    let (lhs_reg, eff_cop) = if r_c == rb { (ra, cop) } else { (rb, flip_cop(cop)) };
+                                    let Some(slot) = wb.add_cmp(fid, (pc + 1) as u32, lhs_reg, eff_cop, f1, f2) else {
+                                        return false;
+                                    };
+                                    local_slots.push(slot);
+                                    matched_b = true;
+                                }
+                            }
+                        }
+                    }
+                    if !matched_b {
+                        let Some(slot) = wb.add_reach(fid, pc as u32) else {
+                            return false;
+                        };
+                        local_slots.push(slot);
+                    }
+                }
+                out_slots.extend(local_slots);
+                true
+            }
         }
 
         fn insts_read_gid(prog: &FProgram, f: &FFunc, gid: u32) -> bool {
@@ -131274,6 +132043,10 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         }
 
         fn compute_diff(base: &FProgram, cand: &FProgram) -> DiffPlan {
+            compute_diff_impl(base, cand, None)
+        }
+
+        fn compute_diff_impl(base: &FProgram, cand: &FProgram, mut wb: Option<&mut WatchBuilder>) -> DiffPlan {
             if base.funcs.len() != cand.funcs.len()
                 || base.n_ro_globals != cand.n_ro_globals
                 || base.name_gid != cand.name_gid
@@ -131317,6 +132090,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
             // Check fid 0 (module top-level): either identical, or differs ONLY in immediate
             // scalar assignments to read-only globals that fid 0 itself never reads.
             let mut ro_patches: Vec<(u32, u64)> = Vec::new();
+            let mut ro_patch_f64: FxMap<u32, (f64, f64)> = FxMap::default();
             if bfh.sem[0] != cfh.sem[0] {
                 let bf0 = &base.funcs[0];
                 let cf0 = &cand.funcs[0];
@@ -131344,18 +132118,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                     return DiffPlan::Incompatible;
                 }
                 for pc in 0..bi.len() {
-                    let same_inst = {
-                        let mut h1 = run_cache::H::new();
-                        let mut r1 = run_cache::H::new();
-                        let mut rf1 = FnRefs::default();
-                        fh_inst(&mut h1, &mut r1, base, &bi[pc], &mut rf1);
-                        let mut h2 = run_cache::H::new();
-                        let mut r2 = run_cache::H::new();
-                        let mut rf2 = FnRefs::default();
-                        fh_inst(&mut h2, &mut r2, cand, &ci[pc], &mut rf2);
-                        r1.done() == r2.done()
-                    };
-                    if same_inst {
+                    if inst_raw_hash(base, &bi[pc]) == inst_raw_hash(cand, &ci[pc]) {
                         continue;
                     }
                     let (r, v1, v2) = match (bi[pc], ci[pc]) {
@@ -131384,10 +132147,19 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                     } else {
                         ro_patches.push((gid, v2));
                     }
+                    if v1 < QNAN_BASE && v2 < QNAN_BASE {
+                        let f1 = f64::from_bits(v1);
+                        let f2 = f64::from_bits(v2);
+                        let store_cnt = bi.iter().filter(|i| matches!(i, FInst::StoreGlobal(g, _) if *g == gid)).count();
+                        if !f1.is_nan() && !f2.is_nan() && store_cnt == 1 {
+                            ro_patch_f64.insert(gid, (f1, f2));
+                        }
+                    }
                 }
             }
 
             let mut dirty_fids: Vec<u32> = Vec::new();
+            let mut watch_slots: Vec<u16> = Vec::new();
             for fid in 1..base.funcs.len() {
                 let mut dirty = bfh.sem[fid] != cfh.sem[fid];
                 if !dirty && !ro_patches.is_empty() {
@@ -131397,13 +132169,150 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                     }
                 }
                 if dirty {
-                    dirty_fids.push(fid as u32);
+                    let mut watched = false;
+                    if let Some(ref mut wbuilder) = wb {
+                        // If a ro_patch touches this fid with a non-f64 patch, fall back to fid-level
+                        let all_ro_f64 = ro_patches.iter().all(|(g, _)| {
+                            bfh.gids[fid].binary_search(g).is_err() || ro_patch_f64.contains_key(g)
+                        });
+                        if all_ro_f64 {
+                            watched = try_watch_func(
+                                base,
+                                cand,
+                                fid as u32,
+                                &ro_patch_f64,
+                                wbuilder,
+                                &mut watch_slots,
+                            );
+                        }
+                    }
+                    if !watched {
+                        dirty_fids.push(fid as u32);
+                    }
                 }
             }
-            if dirty_fids.is_empty() && ro_patches.is_empty() {
+            if dirty_fids.is_empty() && watch_slots.is_empty() && ro_patches.is_empty() {
                 DiffPlan::Identical
             } else {
-                DiffPlan::Compatible { dirty_fids, ro_patches }
+                DiffPlan::Compatible { dirty_fids, watch_slots, ro_patches }
+            }
+        }
+
+        fn compile_script_path(path: &std::path::Path) -> Option<Arc<FProgram>> {
+            let (real, defines) = split_variant(path);
+            let name = real.file_stem().and_then(|s| s.to_str()).unwrap_or("main").to_string();
+            let code = match std::fs::read_to_string(&real) {
+                Ok(t) if defines.is_empty() => t,
+                Ok(t) => apply_defines(&t, &defines).ok()?,
+                Err(_) => return None,
+            };
+            get_or_compile_shared_kept(&name, &std::rc::Rc::new(code)).ok().flatten()
+        }
+
+        /// Pre-compile base & candidates (for batches <= 32 scripts) and build an ephemeral
+        /// per-PC reach / comparison-threshold watch-JIT for base recording.
+        pub fn prepare_batch(
+            base_path: &std::path::Path,
+            cand_paths: &[std::path::PathBuf],
+            use_ephemeral: bool,
+            workers: usize,
+        ) {
+            #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+            {
+                let _ = (base_path, cand_paths, use_ephemeral, workers);
+                return;
+            }
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            {
+                if !enabled() || !jit::jit_enabled() || cand_paths.is_empty() || cand_paths.len() > 32 {
+                    return;
+                }
+                if std::env::var("TFWR_PREFIX_WATCH").is_ok_and(|v| v == "0") {
+                    return;
+                }
+                // 1. Load/compile base first and register BATCH_BASE so candidates inherit numbering.
+                set_batch_ephemeral(false);
+                let Some(base_prog) = compile_script_path(base_path) else { return };
+                register_batch_base(base_path);
+                register_base_prog(base_prog.clone());
+
+                // 2. Compile unique candidate scripts in parallel into SHARED_PROGS (zero wasted work).
+                set_batch_ephemeral(use_ephemeral);
+                let mut uniq: Vec<std::path::PathBuf> = Vec::new();
+                for p in cand_paths {
+                    if p != base_path && !uniq.contains(p) {
+                        uniq.push(p.clone());
+                    }
+                }
+                if uniq.is_empty() {
+                    return;
+                }
+                let nthreads = workers.min(uniq.len()).max(1);
+                let next = std::sync::atomic::AtomicUsize::new(0);
+                let compiled: std::sync::Mutex<Vec<Arc<FProgram>>> = std::sync::Mutex::new(Vec::with_capacity(uniq.len()));
+                std::thread::scope(|s| {
+                    for _ in 0..nthreads {
+                        s.spawn(|| loop {
+                            let i = next.fetch_add(1, Ordering::Relaxed);
+                            if i >= uniq.len() {
+                                break;
+                            }
+                            if let Some(p) = compile_script_path(&uniq[i]) {
+                                if let Ok(mut g) = compiled.lock() {
+                                    g.push(p);
+                                }
+                            }
+                        });
+                    }
+                });
+                let cprogs = compiled.into_inner().unwrap_or_default();
+                if cprogs.is_empty() {
+                    return;
+                }
+
+                // 3. Diff each candidate against base, building deduplicated per-PC watchpoints.
+                let mut wb = WatchBuilder::new();
+                let mut plans: Vec<(usize, Arc<DiffPlan>)> = Vec::with_capacity(cprogs.len());
+                for cp in &cprogs {
+                    let plan = Arc::new(compute_diff_impl(&base_prog, cp, Some(&mut wb)));
+                    plans.push((Arc::as_ptr(cp) as usize, plan));
+                }
+                if wb.num_slots == 0 {
+                    // No per-PC watchpoints needed (still keep precomputed DiffPlans in DIFF_CACHE)
+                    if let Ok(mut dc) = DIFF_CACHE.write() {
+                        let m = dc.get_or_insert_with(FxMap::default);
+                        for (k, p) in plans {
+                            m.insert(k, p);
+                        }
+                    }
+                    return;
+                }
+                let n_reach = wb.reach_map.len();
+                let n_cmp = wb.cmp_specs.len();
+                let n_slots = wb.num_slots;
+                let wp = Arc::new(wb.finish());
+                let n_fids = wp.by_fid.len();
+                let Some(wjm) = jit::compile_program_jit_watched(&base_prog, wp.by_fid.clone()) else {
+                    return;
+                };
+                if diag_on() {
+                    eprintln!(
+                        "[prefix] watch plan: {} fids, {} reach, {} cmp ({} slots)",
+                        n_fids, n_reach, n_cmp, n_slots
+                    );
+                }
+                if let Ok(mut g) = WATCH_PLAN.write() {
+                    *g = Some(wp);
+                }
+                if let Ok(mut g) = WATCH_JIT.write() {
+                    *g = Some(Arc::new(wjm));
+                }
+                if let Ok(mut dc) = DIFF_CACHE.write() {
+                    let m = dc.get_or_insert_with(FxMap::default);
+                    for (k, p) in plans {
+                        m.insert(k, p);
+                    }
+                }
             }
         }
 
@@ -131452,10 +132361,16 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                     STAT_TOT_MS.fetch_add(tot_ms, Ordering::Relaxed);
                     CandidateAction::Untouched(sp.base_result.clone_plain())
                 }
-                DiffPlan::Compatible { dirty_fids, ro_patches } => {
+                DiffPlan::Compatible { dirty_fids, watch_slots, ro_patches } => {
                     let mut min_touch = u16::MAX;
                     for &fid in dirty_fids {
                         let t = sp.first_touch.get(fid as usize).copied().unwrap_or(0);
+                        if t < min_touch {
+                            min_touch = t;
+                        }
+                    }
+                    for &slot in watch_slots {
+                        let t = sp.watch_touch.get(slot as usize).copied().unwrap_or(0);
                         if t < min_touch {
                             min_touch = t;
                         }
@@ -131808,8 +132723,18 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
         let mut jit_on = jit::jit_enabled() && !matches!(prog.jit.get(), Some(None));
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        let watch_jm_arc = if jit_on && prefix_rec.is_some() {
+            prefix_opt::get_watch_jit()
+        } else {
+            None
+        };
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
         let mut jm = if jit_on {
-            prog.jit.get().and_then(|o| o.as_ref())
+            if let Some(ref wj) = watch_jm_arc {
+                Some(&**wj)
+            } else {
+                prog.jit.get().and_then(|o| o.as_ref())
+            }
         } else {
             None
         };
@@ -131824,6 +132749,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
             if let Some(p) = rec.attach_jit(j) {
                 jit_shared.call_meta = p;
             }
+            jit_shared.prefix_watch = rec.watch_mem_ptr();
         }
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
         {
@@ -133920,6 +134846,11 @@ fn run_rounds(cfgs: &[Config], first_seed: i32, plan: &seq_stop::Plan, workers: 
     fast_exec::clear_batch_base();
     fast_exec::prefix_opt::end_batch();
     let mut base_registered = false;
+    if use_prefix && ns <= 32 && *plan.looks.last().unwrap_or(&0) >= 4 {
+        let cpaths: Vec<std::path::PathBuf> = cfgs[1..].iter().map(|c| c.script.clone()).collect();
+        fast_exec::prefix_opt::prepare_batch(&cfgs[0].script, &cpaths, use_ephemeral, workers);
+        base_registered = true;
+    }
     let mut lo = 0usize;
     for (look, &hi) in plan.looks.iter().enumerate() {
         let active: Vec<usize> = (1..ns).filter(|&c| dec[c].is_none()).collect();
@@ -134170,6 +135101,11 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
         fast_exec::clear_batch_base();
         fast_exec::prefix_opt::end_batch();
         let mut base_registered = false;
+        {
+            let cpaths: Vec<std::path::PathBuf> = cfgs[1..].iter().map(|c| c.script.clone()).collect();
+            fast_exec::prefix_opt::prepare_batch(&cfgs[0].script, &cpaths, use_ephemeral, workers);
+            base_registered = true;
+        }
         let mut w0 = 0usize;
         while w0 < total_n {
             let w1 = (w0 + 64).min(total_n);
@@ -134223,6 +135159,11 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
     if early_runs.is_none() && windowed_runs.is_none() {
         fast_exec::clear_batch_base();
         fast_exec::prefix_opt::end_batch();
+        if use_prefix_fixed && cfgs.len() <= 32 && fixed_runs.unwrap_or(0) >= 4 {
+            let use_eph = cfgs.len() >= 3 && !cache_write_forced;
+            let cpaths: Vec<std::path::PathBuf> = cfgs[1..].iter().map(|c| c.script.clone()).collect();
+            fast_exec::prefix_opt::prepare_batch(&cfgs[0].script, &cpaths, use_eph, workers);
+        }
     }
     for (ci, cfg_in) in cfgs.iter().enumerate() {
         let cfg_owned = Config {
