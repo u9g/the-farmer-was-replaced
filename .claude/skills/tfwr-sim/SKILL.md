@@ -70,6 +70,7 @@ $S --trace 'at mz_serve3: caller(); ret _free_slot_13'          # calls and retu
 
 ## Gotchas
 
+- **Hung runs:** a `fastest_reset` run with no item gained or spent for 120 s of game time (healthy runs never exceed ~20 s) fails as `hangs`; no need for `TFWR_MAX_RUN_S`. After a script's first failed seed its later runs are dropped.
 - **Run cache (`~/.cache/tfwr_sim_runs`):** Auto-bypassed for `--profile`, `--audit`, and most diagnostic env vars, **except** `LB_ALL_RUNS`, `STOCK_PRICE`, `UNLOCK_TSV` (report-only) and `COMPUTE_FN*`, `GIVE_AT`, `GIVE_MODULE`, `TFWR_MAX_RUN_S` (keyed). Do not set `TFWR_RUN_CACHE=0` for those.
 - **Incremental caches (`~/.cache/tfwr_sim_pure`, `~/.cache/tfwr_sim_jit`):** After editing `run_reset.py`, unchanged functions reuse their ids, pure-memo entries, and JIT machine code automatically (`TFWR_CACHE_INHERIT=0` disables).
 - **Memory limit:** Memory grows ~0.5 MB per run in one process (JIT values). Keep `scripts * seeds <= 10,000` per invocation (`reset.py verify` and `rarecheck.py` chunk automatically).

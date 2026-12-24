@@ -35724,6 +35724,18 @@ const LEADERBOARD_TOTAL_SECONDS: f64 = 7200.0;
 const LEADERBOARD_MAX_RUN_SECONDS: f64 = 7200.0;
 /// Real seconds one leaderboard run may take (it simulates far more than the usual minute).
 const LEADERBOARD_WALL_LIMIT_SECONDS: f64 = 120.0;
+/// A fastest_reset run in which no item was gained or spent and nothing unlocked for this long hangs
+/// (its drones wait for something that never comes) and fails there, not at the time limit: spinning
+/// drones cost ~40x the CPU of a normal run per game second. Water, fertilizer and power do not count,
+/// they change on their own. Checked every STALL_SECONDS, so a hang is stopped after one to two of them.
+const STALL_SECONDS: f64 = 120.0;
+
+fn stall_state(sim: &Sim) -> (Vec<u64>, usize) {
+    let own = [item_id("water"), item_id("fertilizer"), item_id("power")];
+    let held = sim.items.iter().enumerate().map(|(i, x)| if own.contains(&i) { 0 } else { x.to_bits() }).collect();
+    (held, sim.unlock_fast.iter().map(|&l| l as usize).sum())
+}
+
 /// LEADERBOARD_MAX_RUN_SECONDS, or TFWR_MAX_RUN_S game seconds when set (a search aid, not the
 /// game: mutation searches cap hung variants at a little over the baseline's time instead of
 /// simulating two hours of a stuck farm).
@@ -35860,6 +35872,14 @@ const PROGRESS_IDLE: u64 = u64::MAX;
 thread_local! {
     /// the run_stream job this thread runs and its progress word (none outside run_stream)
     static RUN_JOB: Cell<(usize, *const std::sync::atomic::AtomicU64)> = const { Cell::new((usize::MAX, std::ptr::null())) };
+    /// this thread's job and the first job whose result nobody will look at (null outside run_stream
+    /// and run_jobs): a run under way stops once an earlier run of its script has failed
+    static RUN_CUT: Cell<(usize, *const std::sync::atomic::AtomicUsize)> = const { Cell::new((0, std::ptr::null())) };
+}
+
+fn run_unwanted() -> bool {
+    let (job, cut) = RUN_CUT.with(|c| c.get());
+    !cut.is_null() && job >= unsafe { (*cut).load(std::sync::atomic::Ordering::Relaxed) }
 }
 
 /// TFWR_CHECK_OUT / TFWR_CHECK_SEEDS / TFWR_PROBES: the runs of rarecheck.py (its docstring says what for).
@@ -130372,6 +130392,14 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         }
         'outer: while sim.current_time < limit && sim.error.is_none() && !sim.finished && !sim.paused {
             *frame_ctr = frame_ctr.wrapping_add(1);
+            if (*frame_ctr & 255) == 0 && run_unwanted() {
+                #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                if fe.m_sched_dirty != 0 { flush_sched_dirty_mask(&mut fe, &prog, !0u64); }
+                if !fe.cell_sleep_hot.is_empty() { fe.flush_all_cell_sleepers(); }
+                fe.const_strs = const_strs;
+                sim.fast_exec = Some(fe);
+                return Err("abandoned".into());
+            }
             if (*frame_ctr & 255) == 0 && check::over_limit(&wall_start, wall_limit) {
                 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
                 if fe.m_sched_dirty != 0 { flush_sched_dirty_mask(&mut fe, &prog, !0u64); }
@@ -130907,6 +130935,17 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
     };
     // MainSim.Update: goalTime = sim.CurrentTime + min(deltaTime, 0.2) * TimeFactor, once per frame
     let frame = dur_from_seconds((1.0 / cfg.fps).min(0.2));
+    // whole frames from the start, so that stopping to look moves no frame boundary
+    let stall_step = match lb {
+        Some(l) if matches!(l.kind, LbKind::Reset) => (dur_from_seconds(STALL_SECONDS) / frame).max(1) * frame,
+        _ => 0,
+    };
+    let mut stall_seen = (Vec::new(), 0);
+    let mut stalled = false;
+    if stall_step > 0 {
+        stall_seen = stall_state(&sim);
+        limit = (sim.current_time + stall_step).min(max_limit);
+    }
     let wall_start = std::time::Instant::now();
     let mut frame_ctr: u32 = 0;
     loop {
@@ -130925,6 +130964,9 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
                 )?;
             } else {
                 frame_ctr = frame_ctr.wrapping_add(1);
+                if frame_ctr & 255 == 0 && run_unwanted() {
+                    return Err("abandoned".into());
+                }
                 if frame_ctr & 255 == 0 && check::over_limit(&wall_start, wall_limit) {
                     sim.error = Some(format!(
                         "something in this run is taking too long, make an optimization that keeps this run under {}s for whatever code you are running and push it (stopped after {:.1}s of real time at {:.1}s game time){}",
@@ -130992,6 +131034,11 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
                         cp.reset();
                     }
                     start_prog(&mut sim, fork_prog.take().unwrap());
+                    if stall_step > 0 {
+                        // the fork came within a frame: whole frames count from here now
+                        stall_seen = stall_state(&sim);
+                        limit = (sim.current_time + stall_step).min(max_limit);
+                    }
                     continue;
                 } else if sim.finished {
                     sim.error = Some("--fork-at: the base script ended before it bought the fork unlock".into());
@@ -131021,10 +131068,20 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
             }
         }
         if lb.is_some() {
+            if !sim.finished && sim.error.is_none() && limit < max_limit {
+                let now = stall_state(&sim);
+                stalled = now == stall_seen;
+                if !stalled {
+                    stall_seen = now;
+                    limit = (limit + stall_step).min(max_limit);
+                    continue;
+                }
+            }
             if !sim.finished && sim.error.is_none() {
                 sim.error = Some(format!(
-                    "the script had not ended after {:.0}s of game time; a leaderboard run only ends when every drone has returned{}",
-                    lb_max_run_seconds(),
+                    "the script had not ended after {:.0}s of game time{}; a leaderboard run only ends when every drone has returned{}",
+                    if stalled { dur_seconds(sim.current_time) } else { lb_max_run_seconds() },
+                    if stalled { format!(" and hangs (no item gained or spent for {:.0}s)", STALL_SECONDS) } else { String::new() },
                     sim.drone_report()
                 ));
             }
@@ -131390,7 +131447,9 @@ fn run_stream(cfg: &Config, first_seed: i32, workers: usize, limit: Option<usize
                     slot.store((job as u64) << PROGRESS_TIME_BITS, Ordering::Relaxed);
                     RUN_JOB.with(|j| j.set((job, slot as *const _)));
                 }
+                RUN_CUT.with(|c| c.set((job, &STOP_FROM)));
                 let r = run_once(&sh.cfg, check::seed_of(first_seed, job));
+                RUN_CUT.with(|c| c.set((0, std::ptr::null())));
                 if tracked {
                     RUN_JOB.with(|j| j.set((usize::MAX, std::ptr::null())));
                     slot.store(PROGRESS_IDLE, Ordering::Relaxed);
@@ -132187,7 +132246,8 @@ fn clone_config(c: &Config) -> Config {
 }
 
 /// Runs every (config, seed) job on `workers` threads of the SimPool and returns the results in
-/// job order (whatever order they finish in).
+/// job order (whatever order they finish in). Each config's jobs come in seed order: once one has
+/// failed, its later ones are not run (or stop where they are), and their results are errors.
 fn run_jobs(cfgs: &std::sync::Arc<Vec<Config>>, jobs: Vec<(usize, i32)>, workers: usize) -> Vec<R<RunResult>> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
@@ -132197,6 +132257,8 @@ fn run_jobs(cfgs: &std::sync::Arc<Vec<Config>>, jobs: Vec<(usize, i32)>, workers
     }
     let jobs = Arc::new(jobs);
     let next = Arc::new(AtomicUsize::new(0));
+    // per config: the first job after its first failed one
+    let cut: Arc<Vec<AtomicUsize>> = Arc::new(cfgs.iter().map(|_| AtomicUsize::new(usize::MAX)).collect());
     let (tx, rx) = std::sync::mpsc::channel::<(usize, R<RunResult>)>();
     let nworkers = workers.max(1).min(n);
     let pool = SimPool::global();
@@ -132206,14 +132268,25 @@ fn run_jobs(cfgs: &std::sync::Arc<Vec<Config>>, jobs: Vec<(usize, i32)>, workers
     pool.ensure_threads(nworkers);
     let mut batch: Vec<Box<dyn FnOnce() + Send>> = Vec::with_capacity(nworkers);
     for _ in 0..nworkers {
-        let (tx, jobs, next, cfgs) = (tx.clone(), jobs.clone(), next.clone(), cfgs.clone());
+        let (tx, jobs, next, cfgs, cut) = (tx.clone(), jobs.clone(), next.clone(), cfgs.clone(), cut.clone());
         batch.push(Box::new(move || loop {
             let j = next.fetch_add(1, Ordering::Relaxed);
             if j >= jobs.len() {
                 break;
             }
             let (c, seed) = jobs[j];
-            let r = run_once(&cfgs[c], seed);
+            let r = if j >= cut[c].load(Ordering::Relaxed) {
+                Err("abandoned".into())
+            } else {
+                RUN_CUT.with(|x| x.set((j, &cut[c])));
+                let r = run_once(&cfgs[c], seed);
+                RUN_CUT.with(|x| x.set((0, std::ptr::null())));
+                if !matches!(&r, Ok(r) if r.lb_success) {
+                    // an abandoned run is past the cut already
+                    cut[c].fetch_min(j + 1, Ordering::Relaxed);
+                }
+                r
+            };
             if tx.send((j, r)).is_err() {
                 break;
             }
@@ -132235,7 +132308,7 @@ fn run_jobs(cfgs: &std::sync::Arc<Vec<Config>>, jobs: Vec<(usize, i32)>, workers
 /// The decision depends only on those results in seed order (never on which run finished first),
 /// so it is the same for any --jobs and with or without the run cache. As without the option, a
 /// script stops at its first failed run (an error or a run that missed the goal), which is kept
-/// last in its results; a candidate with a failed run is decided Failed, and a failed base run
+/// last in its results (run_jobs drops the later runs); a candidate with a failed run is decided Failed, and a failed base run
 /// leaves every candidate still running BaseFailed. With STOCK_PRICE the differences are the
 /// stock-adjusted ones (time minus the end-stock difference at those prices), as mutsearch ranks.
 fn run_rounds(cfgs: &[Config], first_seed: i32, plan: &seq_stop::Plan, workers: usize, stock_price: &[(usize, f64)]) -> (Vec<Vec<(i32, R<RunResult>)>>, Vec<Option<seq_stop::Decision>>, Vec<usize>) {
@@ -132245,8 +132318,6 @@ fn run_rounds(cfgs: &[Config], first_seed: i32, plan: &seq_stop::Plan, workers: 
     let mut res: Vec<Vec<(i32, R<RunResult>)>> = (0..ns).map(|_| Vec::new()).collect();
     let mut stopped = vec![false; ns];
     let mut dec: Vec<Option<Decision>> = vec![None; ns];
-    // runs started per script (a round's runs after a failed one included)
-    let mut started = vec![0usize; ns];
     // only the first run (and a failed one) is printed in full unless LB_ALL_RUNS is set
     let keep_output = std::env::var("LB_ALL_RUNS").is_ok();
     let stop = |verdict: Verdict, n: usize, look: usize| Decision { verdict, n, look, t: 0.0, tb: f64::INFINITY, tw: f64::INFINITY, tf: f64::INFINITY, t_min: 0.0 };
@@ -132264,7 +132335,6 @@ fn run_rounds(cfgs: &[Config], first_seed: i32, plan: &seq_stop::Plan, workers: 
         // pure/JIT caches, and we avoid running candidates if the base fails.
         fast_exec::set_batch_ephemeral(false);
         let base_jobs: Vec<(usize, i32)> = (lo..hi).map(|s| (0usize, first_seed.wrapping_add(s as i32))).collect();
-        started[0] += base_jobs.len();
         let base_out = run_jobs(&shared, base_jobs.clone(), workers);
         for (&(_, seed), r) in base_jobs.iter().zip(base_out.into_iter()) {
             if stopped[0] {
@@ -132307,9 +132377,6 @@ fn run_rounds(cfgs: &[Config], first_seed: i32, plan: &seq_stop::Plan, workers: 
                 .iter()
                 .flat_map(|&c| (lo..hi).map(move |s| (c, first_seed.wrapping_add(s as i32))))
                 .collect();
-            for &(c, _) in jobs.iter() {
-                started[c] += 1;
-            }
             let out = run_jobs(&shared, jobs.clone(), workers);
             for (&(c, seed), r) in jobs.iter().zip(out.into_iter()) {
                 if stopped[c] {
@@ -132353,6 +132420,7 @@ fn run_rounds(cfgs: &[Config], first_seed: i32, plan: &seq_stop::Plan, workers: 
         lo = hi;
     }
     fast_exec::clear_batch_base();
+    let started = res.iter().map(|r| r.len()).collect();
     (res, dec, started)
 }
 
@@ -133147,6 +133215,8 @@ leaderboard_run() does: the board's fixed unlocks and items instead of save.json
 until the script ends, repeated until the runs cover two hours of game time, and scored by their
 mean time. A script that calls leaderboard_run(Leaderboards.X, \"file\", speedup) is run that way
 without the option. --seeds N runs exactly N times instead of covering two hours.
+A fastest_reset run in which no item is gained or spent (water, fertilizer and power aside) and
+nothing unlocked for 120 s of game time hangs: it fails there instead of at the 7200 s limit.
 
 --profile runs the script --seeds times (default 4) and reports where the time goes: the main
 drone's time (which is the run's time) and every drone's, split into actions, compute, polling
