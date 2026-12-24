@@ -46570,6 +46570,9 @@ mod fast_exec {
         /// with different numberings (it follows the version compiled before), and files that hold
         /// ids as numbers (machine code, memo entries) are keyed by text AND numbering.
         pub numbering_sig: run_cache::Key,
+        /// Batch candidate (cfgs[1..] in a >=3-script sweep): inherits from cfgs[0] in RAM/disk,
+        /// does not serialize/flush throwaway .fprog/.pure/.fjits files to disk.
+        pub ephemeral: bool,
         /// per-function content hashes, made on first use (only cold paths need them)
         pub fn_hashes: std::sync::OnceLock<FnHashes>,
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
@@ -49945,6 +49948,80 @@ mod fast_exec {
     static SHARED_PATH_PROGS: std::sync::OnceLock<std::sync::Mutex<FxMap<(std::path::PathBuf, String), SharedProgCell>>> =
         std::sync::OnceLock::new();
     static POOL_MULTI_THREAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    struct BatchBase {
+        prev_num: Option<PrevNumbering>,
+        pure_key: Option<run_cache::Key>,
+        jit_key: Option<(run_cache::Key, u64, u32)>,
+    }
+    static BATCH_BASE: std::sync::RwLock<Option<std::sync::Arc<BatchBase>>> = std::sync::RwLock::new(None);
+    static BATCH_EPHEMERAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    #[inline]
+    pub fn set_batch_ephemeral(on: bool) {
+        BATCH_EPHEMERAL.store(on, std::sync::atomic::Ordering::Release);
+    }
+    #[inline]
+    fn is_batch_ephemeral() -> bool {
+        BATCH_EPHEMERAL.load(std::sync::atomic::Ordering::Acquire)
+    }
+    pub fn clear_batch_base() {
+        set_batch_ephemeral(false);
+        if let Ok(mut g) = BATCH_BASE.write() {
+            *g = None;
+        }
+    }
+    fn get_batch_base() -> Option<std::sync::Arc<BatchBase>> {
+        BATCH_BASE.read().ok().and_then(|g| g.clone())
+    }
+    /// Captures cfgs[0]'s compiled program numbering and flushed disk-cache keys so subsequent
+    /// batch candidates (m0.py, m1.py, --sweep variants, ...) inherit directly from it regardless
+    /// of filename.
+    pub fn register_batch_base(path: &std::path::Path) {
+        if !inherit_enabled() {
+            return;
+        }
+        let (real, defines) = split_variant(path);
+        let name = real.file_stem().and_then(|s| s.to_str()).unwrap_or("main").to_string();
+        let code = match std::fs::read_to_string(&real) {
+            Ok(t) if defines.is_empty() => t,
+            Ok(t) => match apply_defines(&t, &defines) {
+                Ok(t) => t,
+                Err(_) => return,
+            },
+            Err(_) => return,
+        };
+        let h = run_cache::hash_bytes(code.as_bytes()).0;
+        let prog = SHARED_PROGS
+            .get()
+            .and_then(|m| m.lock().ok().and_then(|g| g.get(&(name, h)).cloned()))
+            .and_then(|cell| cell.get().and_then(|r| r.as_ref().ok().and_then(|o| o.clone())));
+        let Some(p) = prog else { return };
+        // Ensure cfgs[0]'s pure and JIT caches are on disk for candidates to inherit from.
+        pure_disk::flush_prog(&p);
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        let jit_key = if let Some(Some(jm)) = p.jit.get() {
+            jm.flush_disk_cache(&p);
+            jm.batch_jit_key()
+        } else {
+            None
+        };
+        #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+        let jit_key = None;
+        let prev_num = if p.numbering_sig != run_cache::Key(0, 0) {
+            Some(PrevNumbering {
+                func_names: p.func_names.iter().map(Box::from).collect(),
+                global_names: p.global_names.iter().map(Box::from).collect(),
+                n_ro: p.n_ro_globals,
+            })
+        } else {
+            None
+        };
+        let pure_key = p.pure_l2.read().ok().and_then(|l2| l2.disk_key);
+        if let Ok(mut g) = BATCH_BASE.write() {
+            *g = Some(std::sync::Arc::new(BatchBase { prev_num, pure_key, jit_key }));
+        }
+    }
     #[inline(always)]
     pub fn note_multi_worker() {
         if !POOL_MULTI_THREAD.load(std::sync::atomic::Ordering::Relaxed) {
@@ -50075,7 +50152,7 @@ mod fast_exec {
         }
 
         #[inline]
-        fn make_key(name: &str, code_hash: run_cache::Key) -> run_cache::Key {
+        fn make_key(_name: &str, code_hash: run_cache::Key) -> run_cache::Key {
             let src = run_cache::source_key();
             let mut h = run_cache::H::new();
             h.bytes(MAGIC);
@@ -50083,7 +50160,6 @@ mod fast_exec {
             h.u64(src.1);
             h.u64(code_hash.0);
             h.u64(code_hash.1);
-            h.str(name);
             h.done()
         }
 
@@ -50134,14 +50210,24 @@ mod fast_exec {
             code_len >= 1024 && inherit_enabled() && cache_dir().is_some()
         }
         /// The numbering of the program last used for the script `name`, if its file is still there.
+        /// In a multi-script batch, prefer the batch base's in-memory numbering directly.
         pub fn prev_numbering(name: &str) -> Option<PrevNumbering> {
+            if let Some(bb) = get_batch_base() {
+                if let Some(ref pn) = bb.prev_num {
+                    return Some(PrevNumbering {
+                        func_names: pn.func_names.clone(),
+                        global_names: pn.global_names.clone(),
+                        n_ro: pn.n_ro,
+                    });
+                }
+            }
             let dir = cache_dir()?;
             let key = read_latest(dir, name)?;
             let data = std::fs::read(path_for(dir, key)).ok()?;
             #[cfg(target_os = "linux")]
-            let p = deserialize(key, &data, None)?;
+            let p = deserialize(key, &data, None, None, false)?;
             #[cfg(not(target_os = "linux"))]
-            let p = deserialize(key, &data)?;
+            let p = deserialize(key, &data, None, false)?;
             if p.numbering_sig == run_cache::Key(0, 0) {
                 return None;
             }
@@ -50611,6 +50697,8 @@ mod fast_exec {
             data: &[u8],
             #[cfg(target_os = "linux")]
             mmap_buf: Option<std::sync::Arc<MmapBuf>>,
+            file_name_override: Option<&str>,
+            ephemeral: bool,
         ) -> Option<FProgram> {
             if data.len() < HEADER_LEN { return None; }
             let mut rh = R { b: data, p: 0 };
@@ -50642,7 +50730,11 @@ mod fast_exec {
                 return None;
             }
             let mut r = R { b: &data[..meta_end], p: HEADER_LEN };
-            let file_name = r.str_trusted()?;
+            let cached_file_name = r.str_trusted()?;
+            let file_name = match file_name_override {
+                Some(s) => Box::from(s),
+                None => cached_file_name,
+            };
             let tree_node_count = r.u64()? as usize;
             let uses_quick_print = r.bool()?;
             let numbering_sig = run_cache::Key(r.u64()?, r.u64()?);
@@ -50875,6 +50967,7 @@ mod fast_exec {
                 content_key: std::sync::OnceLock::new(),
                 cfn_fns: std::sync::OnceLock::new(),
                 numbering_sig,
+                ephemeral,
                 fn_hashes: std::sync::OnceLock::new(),
                 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
                 jit: std::sync::OnceLock::new(),
@@ -50882,7 +50975,7 @@ mod fast_exec {
         }
 
         #[cfg(target_os = "linux")]
-        pub fn load(name: &str, code_hash: run_cache::Key) -> Option<std::sync::Arc<FProgram>> {
+        pub fn load(file_name: &str, name: &str, code_hash: run_cache::Key, ephemeral: bool) -> Option<std::sync::Arc<FProgram>> {
             use std::os::unix::io::AsRawFd;
             let _t = icdiag::start(icdiag::PROG_LOAD);
             extern "C" {
@@ -50903,26 +50996,29 @@ mod fast_exec {
                 }
                 let mb = std::sync::Arc::new(MmapBuf { ptr: ptr as *const u8, len });
                 let slice = std::slice::from_raw_parts(mb.ptr, mb.len);
-                let p = deserialize(key, slice, Some(std::sync::Arc::clone(&mb))).map(std::sync::Arc::new);
-                if p.is_some() {
+                let p = deserialize(key, slice, Some(std::sync::Arc::clone(&mb)), Some(file_name), ephemeral).map(std::sync::Arc::new);
+                if p.is_some() && !ephemeral {
                     note_latest(dir, name, key);
                 }
                 p
             }
         }
         #[cfg(not(target_os = "linux"))]
-        pub fn load(name: &str, code_hash: run_cache::Key) -> Option<std::sync::Arc<FProgram>> {
+        pub fn load(file_name: &str, name: &str, code_hash: run_cache::Key, ephemeral: bool) -> Option<std::sync::Arc<FProgram>> {
             let dir = cache_dir()?;
             let key = make_key(name, code_hash);
             let data = std::fs::read(path_for(dir, key)).ok()?;
-            let p = deserialize(key, &data).map(std::sync::Arc::new);
-            if p.is_some() {
+            let p = deserialize(key, &data, Some(file_name), ephemeral).map(std::sync::Arc::new);
+            if p.is_some() && !ephemeral {
                 note_latest(dir, name, key);
             }
             p
         }
 
         pub fn store(name: &str, code_hash: run_cache::Key, prog: &FProgram) {
+            if prog.ephemeral {
+                return;
+            }
             let Some(dir) = cache_dir() else { return };
             let _t = icdiag::start(icdiag::PROG_STORE);
             let key = make_key(name, code_hash);
@@ -50963,7 +51059,8 @@ mod fast_exec {
         if !cfn_on() {
             return (name.to_string(), h);
         }
-        (format!("{}#cfn", name), run_cache::hash_bytes(format!("{:016x}{:016x}|1|{}", h.0, h.1, cfn_env()).as_bytes()))
+        let in_mod = CFN_MOD.get().and_then(|o| o.as_deref()).map_or(true, |m| name == m) as u8;
+        (format!("{}#cfn", name), run_cache::hash_bytes(format!("{:016x}{:016x}|1|{}|{}", h.0, h.1, in_mod, cfn_env()).as_bytes()))
     }
 
     pub fn get_or_load_fast_path(path: &std::path::Path, name: &str) -> R<Option<std::sync::Arc<FProgram>>> {
@@ -50996,8 +51093,9 @@ mod fast_exec {
                         .clone()
                 };
                 cell.get_or_init(|| {
+                    let eph = is_batch_ephemeral();
                     if raw.len() >= 1024 {
-                        if let Some(hit) = prog_cache::load(&pname, code_hash) {
+                        if let Some(hit) = prog_cache::load(name, &pname, code_hash, eph) {
                             let ck = hit.set_content_key(&pname, code_hash);
                             if pure_disk_enabled() {
                                 pure_disk::init_prog_key(&pname, ck, &hit);
@@ -51070,8 +51168,9 @@ mod fast_exec {
         // Singleflight per (name, hash): thread 0 compiles once while peers for the same script
         // wait without burning duplicate parse/compile CPU, while distinct scripts compile in parallel.
         cell.get_or_init(|| {
+            let eph = is_batch_ephemeral();
             if code.len() >= 1024 {
-                if let Some(hit) = prog_cache::load(&pname, code_hash) {
+                if let Some(hit) = prog_cache::load(name, &pname, code_hash, eph) {
                     let ck = hit.set_content_key(&pname, code_hash);
                     if pure_disk_enabled() {
                         pure_disk::init_prog_key(&pname, ck, &hit);
@@ -51752,6 +51851,7 @@ mod fast_exec {
             content_key: std::sync::OnceLock::new(),
             cfn_fns: std::sync::OnceLock::new(),
             numbering_sig,
+            ephemeral: is_batch_ephemeral(),
             fn_hashes: std::sync::OnceLock::new(),
             #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
             jit: std::sync::OnceLock::new(),
@@ -54851,7 +54951,7 @@ mod fast_exec {
         }
 
         #[inline]
-        fn make_key(name: &str, code_hash: run_cache::Key) -> run_cache::Key {
+        fn make_key(_name: &str, code_hash: run_cache::Key) -> run_cache::Key {
             let src = run_cache::source_key();
             let mut h = run_cache::H::new();
             h.bytes(MAGIC);
@@ -54859,7 +54959,6 @@ mod fast_exec {
             h.u64(src.1);
             h.u64(code_hash.0);
             h.u64(code_hash.1);
-            h.str(name);
             h.done()
         }
 
@@ -56337,15 +56436,18 @@ mod fast_exec {
                         loaded = true;
                     }
                 }
-                // No file for this text of the script: take what is still valid from the file of the
-                // version that was run last (entries that ran only functions that are unchanged).
+                // No file for this text of the script: take what is still valid from the batch base
+                // (when comparing scripts) or from the version that was run last.
                 if !loaded && inherit_enabled() {
                     if let Some((name, _)) = prog.content_key.get() {
                         let _t = icdiag::start(icdiag::PURE_INHERIT);
                         let fh = prog.fn_hashes();
-                        if let Some(old_key) = read_latest(dir, name) {
-                            if old_key != key {
-                                if let Some(backing) = map_file(&path_for(dir, old_key)) {
+                        let old_key_opt = get_batch_base()
+                            .and_then(|bb| bb.pure_key)
+                            .filter(|&k| k != key)
+                            .or_else(|| read_latest(dir, name).filter(|&k| k != key));
+                        if let Some(old_key) = old_key_opt {
+                            if let Some(backing) = map_file(&path_for(dir, old_key)) {
                                     match deserialize(old_key, backing, prog.funcs.len(), prog.global_names.len(), &mut l2, Some(fh)) {
                                         Some(heur_kept) => {
                                             let stored = l2.total_entries;
@@ -56381,11 +56483,13 @@ mod fast_exec {
                         }
                     }
                 }
-            }
             prog.pure_disk_pending.store(false, Ordering::Release);
         }
 
         pub fn flush_prog(prog: &FProgram) {
+            if prog.ephemeral {
+                return;
+            }
             let Some(dir) = cache_dir() else { return };
             let (key, bytes) = {
                 let Ok(mut l2) = prog.pure_l2.write() else { return };
@@ -70619,7 +70723,7 @@ mod fast_exec {
 
             #[inline]
             pub fn make_key(prog: &FProgram, cpu_features: u64, opt_mask: u32) -> Option<run_cache::Key> {
-                let (name, code_hash) = prog.content_key.get()?;
+                let (_name, code_hash) = prog.content_key.get()?;
                 let src = run_cache::source_key();
                 let mut h = run_cache::H::new();
                 h.bytes(MAGIC);
@@ -70629,7 +70733,6 @@ mod fast_exec {
                 h.u64(code_hash.1);
                 h.u64(cpu_features);
                 h.u64(opt_mask as u64);
-                h.str(name);
                 Some(h.done())
             }
 
@@ -70983,6 +71086,8 @@ mod fast_exec {
             compile_lock: std::sync::Mutex<JitCursors>,
             disk_cache: Option<JitDiskCache>,
             cache_key: Option<run_cache::Key>,
+            cache_cpu_features: u64,
+            cache_opt_mask: u32,
             pending_cache: std::sync::Mutex<Vec<(u32, CachedFnRec)>>,
             tier2: Option<tier2_c::Tier2Module>,
             /// The cache file of the version of the script that was run before this one (there is
@@ -71081,7 +71186,17 @@ mod fast_exec {
                     }
                 }
             }
+            pub fn batch_jit_key(&self) -> Option<(run_cache::Key, u64, u32)> {
+                if self.tier2.is_none() {
+                    self.cache_key.map(|k| (k, self.cache_cpu_features, self.cache_opt_mask))
+                } else {
+                    None
+                }
+            }
             pub fn flush_disk_cache(&self, prog: &FProgram) {
+                if prog.ephemeral {
+                    return;
+                }
                 let _t = icdiag::start(icdiag::JIT_FLUSH);
                 let Some(key) = self.cache_key else { return };
                 self.precompile_for_next_run(prog);
@@ -92461,21 +92576,35 @@ mod fast_exec {
 
             let mut inherit: Option<JitDiskCache> = None;
             let mut latest_path: Option<std::path::PathBuf> = None;
+            let mut cache_cpu_features = 0u64;
+            let mut cache_opt_mask = 0u32;
             let (cache_key, disk_cache) = if perf_map_mode() == 0 && jit_cache::cache_dir().is_some() {
                 let t2_sig = tier2.as_ref().map_or(0u64, |t2| t2.cache_sig());
                 let cpu_features = (has_sse41 as u64) ^ (t2_sig.wrapping_mul(0x9e3779b97f4a7c15u64) << 1);
                 let opt_mask = jit_opt_mask() | ((pure_memo_enabled() as u32) << 16);
+                cache_cpu_features = cpu_features;
+                cache_opt_mask = opt_mask;
                 if let Some(k) = jit_cache::make_key(prog, cpu_features, opt_mask) {
                     let dc = jit_cache::open(k, Some(nfuncs), stub_labels.len());
-                    // Records of an earlier version of the script are reused only between programs
-                    // without tier-2 regions (those change the code of the functions around them).
+                    // Records of an earlier version of the script (or the batch base) are reused
+                    // between programs without tier-2 regions.
                     if tier2.is_none() && inherit_enabled() {
-                        latest_path = jit_cache::latest_path(prog, cpu_features, opt_mask);
+                        if !prog.ephemeral {
+                            latest_path = jit_cache::latest_path(prog, cpu_features, opt_mask);
+                        }
                         if dc.is_none() {
-                            if let Some(pk) = latest_path.as_deref().and_then(jit_cache::read_latest) {
-                                if pk != k {
-                                    inherit = jit_cache::open(pk, None, stub_labels.len());
-                                }
+                            let pk_opt = get_batch_base()
+                                .and_then(|bb| bb.jit_key)
+                                .filter(|&(pk, cf, om)| pk != k && cf == cpu_features && om == opt_mask)
+                                .map(|(pk, _, _)| pk)
+                                .or_else(|| {
+                                    let lp = latest_path.as_deref().map(std::borrow::Cow::Borrowed).or_else(|| {
+                                        jit_cache::latest_path(prog, cpu_features, opt_mask).map(std::borrow::Cow::Owned)
+                                    });
+                                    lp.as_deref().and_then(jit_cache::read_latest).filter(|&pk| pk != k)
+                                });
+                            if let Some(pk) = pk_opt {
+                                inherit = jit_cache::open(pk, None, stub_labels.len());
                             }
                         }
                     }
@@ -92510,6 +92639,8 @@ mod fast_exec {
                 compile_lock: std::sync::Mutex::new(JitCursors { hot: hot_start, cold: cold_base }),
                 disk_cache,
                 cache_key,
+                cache_cpu_features,
+                cache_opt_mask,
                 pending_cache: std::sync::Mutex::new(Vec::new()),
                 tier2,
                 inherit,
@@ -108918,13 +109049,14 @@ mod fast_exec {
                 res
             }
 
-            fn extract_regions(prog: &FProgram, ptypes: &ProgTypes, sc: &mut CompileScratch) -> Vec<T2Region> {
+            fn extract_regions(prog: &FProgram, prog_types_lock: &std::sync::OnceLock<ProgTypes>, sc: &mut CompileScratch) -> Vec<T2Region> {
                 let max_li = max_loop_insts();
                 let max_cnt = max_loops();
                 let budget = max_total_insts();
                 let pm_on = pure_memo_enabled();
                 let dbg = debug_level();
                 let cand_pure_fids = vec![false; prog.funcs.len()];
+                let any_cand_pure = cand_pure_fids.iter().any(|&b| b);
                 let mut cands: Vec<T2Region> = Vec::new();
 
                 for fid in 1..prog.funcs.len() {
@@ -109145,11 +109277,17 @@ mod fast_exec {
                         let mut has_while = is_while && !is_whole_fn;
                         for p in start_pc..end_pc {
                             let inst = finsts[p];
-                            let is_pure_cg = matches!(
-                                inst,
-                                FInst::CallGlobal(_, gid, _, argc)
-                                    if pure_call_cfid(prog, ptypes, fid as u32, gid, argc, &cand_pure_fids).is_some()
-                            );
+                            let is_pure_cg = if any_cand_pure {
+                                match inst {
+                                    FInst::CallGlobal(_, gid, _, argc) => {
+                                        let ptypes = prog_types_lock.get_or_init(|| compute_program_types(prog));
+                                        pure_call_cfid(prog, ptypes, fid as u32, gid, argc, &cand_pure_fids).is_some()
+                                    }
+                                    _ => false,
+                                }
+                            } else {
+                                false
+                            };
                             if !inst_is_supported(func, inst) && !is_pure_cg {
                                 is_bail_inst[p - start_pc] = true;
                                 n_unsup += 1;
@@ -109476,7 +109614,7 @@ mod fast_exec {
                         }
                     }
                 }
-                let _ = (ptypes, sc);
+                let _ = (prog_types_lock, sc);
                 selected
             }
 
@@ -115674,7 +115812,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                 let nfuncs = prog.funcs.len();
 
                 let cache_dir = jit_cache::cache_dir();
-                let cache_path = if let (Some(dir), Some((name, code_hash))) = (cache_dir, prog.content_key.get()) {
+                let cache_path = if let (Some(dir), Some((_name, code_hash))) = (cache_dir, prog.content_key.get()) {
                     let src = run_cache::source_key();
                     let mut h = run_cache::H::new();
                     h.str(T2_VERSION);
@@ -115689,7 +115827,6 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                     h.u64(max_loops() as u64);
                     h.u64(max_total_insts() as u64);
                     h.str(opt_flag_str());
-                    h.str(name);
                     let k = h.done();
                     Some(dir.join(format!("{:016x}{:016x}.t2.so", k.0, k.1)))
                 } else {
@@ -115714,13 +115851,14 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                 }
 
                 let t0 = std::time::Instant::now();
-                let ptypes = prog_types_lock.get_or_init(|| compute_program_types(prog));
                 let mut sg = ScratchGuard(COMPILE_SCRATCH.with(|c| std::mem::take(&mut *c.borrow_mut())));
                 let sc = &mut sg.0;
-                let selected = extract_regions(prog, ptypes, sc);
+                let selected = extract_regions(prog, prog_types_lock, sc);
                 if selected.is_empty() {
-                    if let Some(ref p) = cache_path {
-                        let _ = std::fs::write(p.with_extension("none"), b"0");
+                    if !prog.ephemeral {
+                        if let Some(ref p) = cache_path {
+                            let _ = std::fs::write(p.with_extension("none"), b"0");
+                        }
                     }
                     return None;
                 }
@@ -115751,6 +115889,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                 }
 
                 let selected_pure_fids = vec![false; nfuncs];
+                let ptypes = prog_types_lock.get_or_init(|| compute_program_types(prog));
                 let t2_const_dir_dict = compute_t2_const_dir_dict(prog, ptypes);
                 let mut lnames: Vec<(u32, u32, u32, u32, Vec<u32>, String)> = Vec::with_capacity(selected.len());
                 let mut total_c_bytes = hdr_src.len();
@@ -132111,22 +132250,24 @@ fn run_rounds(cfgs: &[Config], first_seed: i32, plan: &seq_stop::Plan, workers: 
     // only the first run (and a failed one) is printed in full unless LB_ALL_RUNS is set
     let keep_output = std::env::var("LB_ALL_RUNS").is_ok();
     let stop = |verdict: Verdict, n: usize, look: usize| Decision { verdict, n, look, t: 0.0, tb: f64::INFINITY, tw: f64::INFINITY, tf: f64::INFINITY, t_min: 0.0 };
+    let cache_write_forced = std::env::var("TFWR_CACHE_WRITE").map_or(false, |v| !v.is_empty() && v != "0");
+    let use_ephemeral = ns >= 3 && !cache_write_forced;
+    fast_exec::clear_batch_base();
+    let mut base_registered = false;
     let mut lo = 0usize;
     for (look, &hi) in plan.looks.iter().enumerate() {
         let active: Vec<usize> = (1..ns).filter(|&c| dec[c].is_none()).collect();
         if active.is_empty() {
             break;
         }
-        let mut who = vec![0usize];
-        who.extend(active.iter().copied());
-        let jobs: Vec<(usize, i32)> = (lo..hi).flat_map(|s| who.iter().map(move |&c| (c, first_seed.wrapping_add(s as i32)))).collect();
-        for &(c, _) in jobs.iter() {
-            started[c] += 1;
-        }
-        let out = run_jobs(&shared, jobs.clone(), workers);
-        // jobs go seed by seed, so each script's results arrive in seed order
-        for (&(c, seed), r) in jobs.iter().zip(out.into_iter()) {
-            if stopped[c] {
+        // Run the base script first for this round so candidates inherit its numbering and
+        // pure/JIT caches, and we avoid running candidates if the base fails.
+        fast_exec::set_batch_ephemeral(false);
+        let base_jobs: Vec<(usize, i32)> = (lo..hi).map(|s| (0usize, first_seed.wrapping_add(s as i32))).collect();
+        started[0] += base_jobs.len();
+        let base_out = run_jobs(&shared, base_jobs.clone(), workers);
+        for (&(_, seed), r) in base_jobs.iter().zip(base_out.into_iter()) {
+            if stopped[0] {
                 continue;
             }
             let failed = match &r {
@@ -132134,15 +132275,19 @@ fn run_rounds(cfgs: &[Config], first_seed: i32, plan: &seq_stop::Plan, workers: 
                 Err(_) => true,
             };
             let mut r = r;
-            if !failed && !keep_output && !res[c].is_empty() {
+            if !failed && !keep_output && !res[0].is_empty() {
                 if let Ok(x) = r.as_mut() {
                     x.output = Vec::new();
                 }
             }
-            res[c].push((seed, r));
+            res[0].push((seed, r));
             if failed {
-                stopped[c] = true;
+                stopped[0] = true;
             }
+        }
+        if !base_registered {
+            fast_exec::register_batch_base(&cfgs[0].script);
+            base_registered = true;
         }
         if stopped[0] {
             let seed = res[0].last().map(|x| x.0).unwrap_or(first_seed);
@@ -132151,33 +132296,63 @@ fn run_rounds(cfgs: &[Config], first_seed: i32, plan: &seq_stop::Plan, workers: 
             }
             break;
         }
-        for &c in active.iter() {
-            if stopped[c] {
-                let seed = res[c].last().map(|x| x.0).unwrap_or(first_seed);
-                dec[c] = Some(stop(Verdict::Failed(seed), res[c].len(), look));
-                continue;
-            }
-            let d: Vec<f64> = res[c]
+        // Run active candidates in small groups (filling worker threads while keeping live JIT
+        // arenas minimal) and evict decided candidates immediately.
+        fast_exec::set_batch_ephemeral(use_ephemeral);
+        let round_seeds = (hi - lo).max(1);
+        let group_sz = (workers / round_seeds).max(1);
+        let no_fork = cfgs.iter().all(|c| c.fork.is_none());
+        for grp in active.chunks(group_sz) {
+            let jobs: Vec<(usize, i32)> = grp
                 .iter()
-                .zip(res[0].iter())
-                .map(|((_, a), (_, b))| match (a, b) {
-                    (Ok(a), Ok(b)) => a.elapsed - b.elapsed - stock_price.iter().map(|(id, price)| price * (a.end_items[*id] - b.end_items[*id])).sum::<f64>(),
-                    _ => 0.0, // not reached: failed runs end a script's results
-                })
+                .flat_map(|&c| (lo..hi).map(move |s| (c, first_seed.wrapping_add(s as i32))))
                 .collect();
-            dec[c] = seq_stop::decide(plan, look, &d);
-        }
-        // a candidate that has its decision runs no more: let go of its program (unless the base
-        // or a candidate still running is the same file, or a --fork-at base is in play)
-        if cfgs.iter().all(|c| c.fork.is_none()) {
-            for &c in active.iter() {
-                if dec[c].is_some() && !(0..ns).any(|j| j != c && (j == 0 || dec[j].is_none()) && cfgs[j].script == cfgs[c].script) {
+            for &(c, _) in jobs.iter() {
+                started[c] += 1;
+            }
+            let out = run_jobs(&shared, jobs.clone(), workers);
+            for (&(c, seed), r) in jobs.iter().zip(out.into_iter()) {
+                if stopped[c] {
+                    continue;
+                }
+                let failed = match &r {
+                    Ok(r) => !r.lb_success,
+                    Err(_) => true,
+                };
+                let mut r = r;
+                if !failed && !keep_output && !res[c].is_empty() {
+                    if let Ok(x) = r.as_mut() {
+                        x.output = Vec::new();
+                    }
+                }
+                res[c].push((seed, r));
+                if failed {
+                    stopped[c] = true;
+                }
+            }
+            for &c in grp {
+                if stopped[c] {
+                    let seed = res[c].last().map(|x| x.0).unwrap_or(first_seed);
+                    dec[c] = Some(stop(Verdict::Failed(seed), res[c].len(), look));
+                } else {
+                    let d: Vec<f64> = res[c]
+                        .iter()
+                        .zip(res[0].iter())
+                        .map(|((_, a), (_, b))| match (a, b) {
+                            (Ok(a), Ok(b)) => a.elapsed - b.elapsed - stock_price.iter().map(|(id, price)| price * (a.end_items[*id] - b.end_items[*id])).sum::<f64>(),
+                            _ => 0.0,
+                        })
+                        .collect();
+                    dec[c] = seq_stop::decide(plan, look, &d);
+                }
+                if no_fork && dec[c].is_some() && !(0..ns).any(|j| j != c && (j == 0 || dec[j].is_none()) && cfgs[j].script == cfgs[c].script) {
                     evict_script(&cfgs[c].script);
                 }
             }
         }
         lo = hi;
     }
+    fast_exec::clear_batch_base();
     (res, dec, started)
 }
 
@@ -132278,6 +132453,10 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
             .collect();
         run_rounds(&owned, first_seed, plan, workers, &stock_price)
     });
+    let cache_write_forced = std::env::var("TFWR_CACHE_WRITE").map_or(false, |v| !v.is_empty() && v != "0");
+    if early_runs.is_none() {
+        fast_exec::clear_batch_base();
+    }
     for (ci, cfg_in) in cfgs.iter().enumerate() {
         let cfg_owned = Config {
             script: cfg_in.script.clone(),
@@ -132339,7 +132518,15 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
                 }
             }
             None => {
+                if ci > 0 && cfgs.len() >= 3 && !cache_write_forced && cfg_in.script != cfgs[0].script {
+                    fast_exec::set_batch_ephemeral(true);
+                } else {
+                    fast_exec::set_batch_ephemeral(false);
+                }
                 run_stream(cfg, first_seed, workers, limit, budget, &mut accept);
+                if ci == 0 && cfgs.len() >= 2 {
+                    fast_exec::register_batch_base(&cfg_in.script);
+                }
                 // its runs are done: let go of its program unless a later script is the same file
                 // (or a --fork-at base, which every run starts from)
                 if ci + 1 < cfgs.len() && cfgs.iter().all(|c| c.fork.is_none()) && !cfgs[ci + 1..].iter().any(|c| c.script == cfg_in.script) {
@@ -132456,6 +132643,7 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
             println!("  {}", line);
         }
     }
+    fast_exec::clear_batch_base();
     if brief {
         rows.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
         for (_, line) in rows.iter() {
