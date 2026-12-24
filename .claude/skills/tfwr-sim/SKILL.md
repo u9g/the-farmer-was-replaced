@@ -5,6 +5,17 @@ description: Run, profile, trace, and benchmark run_reset.py offline using the h
 
 # Offline Simulator (`tfwr-sim`)
 
+For `run_reset.py`, prefer the unified wrapper [`reset.py`](.claude/skills/tfwr-sim/reset.py) (encodes safe `--fork-at`/`--until` windows, `STOCK_PRICE`, AST limits, all 14 regression canaries, `TFWR_FAST=0` parity, chunked `--sync` confirmation, and `rarecheck.py`):
+
+```bash
+R="python3 .claude/skills/tfwr-sim/reset.py"
+$R status
+$R screen --window full|early|mid|cactus12|cactus16|late cand.py
+$R verify cand.py --seeds 1024
+```
+
+Direct simulator invocation:
+
 ```bash
 SIM="cargo +nightly -Zscript .claude/skills/tfwr-sim/tfwr_sim.rs"
 $SIM run_reset.py --leaderboard fastest_reset --seeds 64 --sync --brief
@@ -26,6 +37,7 @@ Run `$SIM --help` for all CLI flags. Search `env::var` in `tfwr_sim.rs` for extr
 
 | Script | Purpose | Quick usage |
 |---|---|---|
+| `reset.py` | Unified `status`, safe-window `screen`, `canaries`, and full pre-push `verify` gate | `python3 .claude/skills/tfwr-sim/reset.py status\|screen\|canaries\|verify ...` |
 | `rarecheck.py` | Fast 32k-seed rare-crash/hang check | `python3 .claude/skills/tfwr-sim/rarecheck.py OLD.py NEW.py` |
 | `cov_report.py` | AST budget, dead/cold/repeated code (`COVERAGE=<tsv>`) | `python3 .claude/skills/tfwr-sim/cov_report.py /tmp/cov.tsv run_reset.py` |
 | `unlock_dist.py` | Per-stretch timing, `var%`, `slow-rest`, `tail3sd`, histograms (`UNLOCK_TSV`) | `python3 .claude/skills/tfwr-sim/unlock_dist.py /tmp/unl.tsv [stretch \| a:b]` |

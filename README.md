@@ -134,6 +134,5 @@ gets in the way. Don't read `save.json` any other way while the game is running.
 - The game seeds its randomness from the clock, so no seed reproduces a particular game run.
 - `import` only finds `.py` files in the script's folder.
 
-[`tfwr-sim/SKILL.md`](.claude/skills/tfwr-sim/SKILL.md) and
-[`reset-opt/SKILL.md`](.claude/skills/reset-opt/SKILL.md) document the simulator workflow, companion
-analysis tools, and `run_reset.py` optimization playbook.
+[`tfwr-sim/SKILL.md`](.claude/skills/tfwr-sim/SKILL.md) and [`AGENTS.md`](AGENTS.md) document the
+simulator workflow, `reset.py` screening/verification CLI, and known ceilings for `run_reset.py`.
