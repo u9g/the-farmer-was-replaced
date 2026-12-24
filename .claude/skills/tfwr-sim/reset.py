@@ -1,26 +1,5 @@
 #!/usr/bin/env python3
-"""Unified analysis, screening, and verification CLI for run_reset.py (Leaderboards.Fastest_Reset).
-
-Subcommands:
-  reset.py status   [SCRIPT] [--seeds 8] [--seed 1]
-      Live AST count/headroom, subsystem wall-time budget, and top variance stretches.
-  reset.py ast      [SCRIPT] [--seeds 16] [--seed 1] [--top 20] [--rare 0.25] [--low 2]
-                    [--cov TSV] [--annotate OUT]
-      Reclaim AST headroom: dead/rare/low-hit blocks, unused names, cold/one-shot fns, repeated code.
-  reset.py tails    [SCRIPT] [--seeds 64] [--seed 1] [--stretch NAME | --span A:B | --line N]
-                    [--side run|skip] [--z 4] [--top 25] [--slow 0.25] [--unl TSV] [--cov TSV]
-      Stretch distributions, variance share, slow-run branches, and extra-round counters.
-  reset.py screen   [--window full|early|mid|cactus12|cactus16|late] [--base run_reset.py]
-                    [--seeds 64] [--seed S] [--stop-early [OPTS]] [--no-stop-early]
-                    [--extra "..."] CAND [CAND ...]
-      Screen candidate(s) paired against base using safe checkpoint flags and STOCK_PRICE.
-  reset.py canaries [SCRIPT] [--jobs N]
-      Run all 14 regression canary seeds in parallel.
-  reset.py verify   NEW.py [--base run_reset.py] [--seeds 512] [--seed 10000]
-                    [--plain] [--parity-seeds 1,45] [--rare-seeds 32768] [--skip-rare]
-      Full pre-push gate: static check -> AST<=100k -> 14 canaries -> TFWR_FAST=0 parity
-      -> chunked paired --sync confirmation -> rarecheck.py. Exits non-zero on failure.
-"""
+"""Unified analysis, screening, and verification CLI for run_reset.py."""
 import argparse
 import ast
 import builtins
@@ -62,15 +41,8 @@ CANARIES = [
     (200066, "1-round cactus livelock"),
 ]
 
-# Safe screening windows: avoids late/corrupt --fork-at checkpoints and stock-drain bias.
 WINDOWS = {
-    "full": {
-        "flags": ["--sync"],
-        "default_seed": 1,
-        "max_run_s": "1250",
-        "env": {},
-        "desc": "whole runs with --sync",
-    },
+    "full": {"flags": ["--sync"], "default_seed": 1, "max_run_s": "1250", "env": {}, "desc": "whole runs with --sync"},
     "early": {
         "flags": ["--until", "megafarm=1", "--sync"],
         "default_seed": 1,
@@ -83,21 +55,21 @@ WINDOWS = {
         "default_seed": 1,
         "max_run_s": "900",
         "env": {},
-        "desc": "Megafarm 1 -> Cactus 3 (no --crn; avoids +0.46s fork bias)",
+        "desc": "Megafarm 1 -> Cactus 3 (no --crn)",
     },
     "cactus12": {
         "flags": ["--fork-at", "pumpkins=5", "--until", "megafarm=3"],
         "default_seed": 1,
         "max_run_s": "900",
         "env": {},
-        "desc": "Pumpkins 5 -> Megafarm 3 (12x12 cactus batch)",
+        "desc": "Pumpkins 5 -> Megafarm 3 (12x12 cactus)",
     },
     "cactus16": {
         "flags": ["--fork-at", "expand=7", "--until", "mazes=5"],
         "default_seed": 1,
         "max_run_s": "1150",
         "env": {},
-        "desc": "Expand 7 -> Mazes 5 (16x16 cactus batch; use full for power-round planting)",
+        "desc": "Expand 7 -> Mazes 5 (16x16 cactus)",
     },
     "late": {
         "flags": ["--fork-at", "mazes=5", "--crn"],
@@ -108,20 +80,53 @@ WINDOWS = {
     },
 }
 
+# Section headers emitted by tfwr_sim.rs --profile and --audit.
+PROFILE_HEADERS = [
+    ("summary", "Profile of "),
+    ("unlocks", "Unlocks."),
+    ("fns", "Top main-drone overhead"),
+    ("fns", "Functions on the main drone's path"),
+    ("fns", "Functions by drone time"),
+    ("fns", "Worker Load Balance"),
+    ("lines", "Lines by the main drone's time"),
+    ("lines", "Lines by main-drone compute + reads"),
+    ("lines", "Lines by drone time, all drones"),
+    ("audit_hdr", "=== AUDIT of "),
+    ("economy", "1. Item Economy"),
+    ("economy", "1b. Phase-Boundary Surplus"),
+    ("economy", "1c. Tech-Tree Multiplier Delay"),
+    ("crops", "2. Crops:"),
+    ("water", "2b. Water Pour Efficiency"),
+    ("water", "2c. Dry Harvests"),
+    ("water", "2d. Water Timeline"),
+    ("crops", "2f. Ripe Wait at Harvest"),
+    ("crops", "2e. Drone Hand-offs"),
+    ("power", "3. Sunflowers & Power"),
+    ("moves", "4a. Main Drone Move Waste"),
+    ("moves", "4b. All Drones Move Waste"),
+    ("maze", "5. Mazes"),
+    ("dino", "6. Dinosaur Snake"),
+    ("cactus", "7. Pumpkins & Cactus"),
+]
+AUDIT_SECTIONS = {"economy", "crops", "water", "power", "moves", "maze", "dino", "cactus", "pumpkins"}
+PROFILE_SECTION_NAMES = ["summary", "unlocks", "fns", "lines", "economy", "crops", "water", "power", "moves", "maze", "dino", "cactus", "pumpkins", "all"]
+
 UNPORTED_BUILTINS = {"round", "simulate", "dig", "push", "place", "hover", "prospect_iron", "prospect_quartz"}
 AST_RE = re.compile(r"AST\s+([\d,]+)\s*/\s*([\d,]+)")
 SCORE_RE = re.compile(r"score\s+\S+\s+\((\d+\.\d+)s\)\s+=\s+mean of\s+(\d+)\s+runs?")
-PAIR_RE = re.compile(r"^\s*([+-]\d+\.\d+)s ± (\d+\.\d+)s\s+\(faster on (\d+) of (\d+) seeds")
+NOISE_LINES = ("note: save.json not found, starting with nothing unlocked",)
 
 
-def run_sim(scripts, flags, env_extra=None, stream=False):
+def run_sim(scripts, flags, env_extra=None):
     env = os.environ.copy()
     if env_extra:
         env.update(env_extra)
     cmd = SIM_CMD + list(scripts) + ["--leaderboard", "fastest_reset"] + list(flags)
-    if stream:
-        return subprocess.run(cmd, env=env)
     return subprocess.run(cmd, env=env, capture_output=True, text=True)
+
+
+def strip_noise(text):
+    return "\n".join(ln for ln in text.splitlines() if ln.strip() not in NOISE_LINES)
 
 
 # --- Static analysis ---
@@ -131,8 +136,7 @@ def load_tfwr_builtins():
     ruff_path = os.path.join(REPO, "ruff.toml")
     if os.path.exists(ruff_path):
         with open(ruff_path, "rb") as f:
-            cfg = tomllib.load(f)
-        names.update(cfg.get("builtins", []))
+            names.update(tomllib.load(f).get("builtins", []))
     return names - UNPORTED_BUILTINS
 
 
@@ -275,7 +279,7 @@ def load_unlock_tsv(path):
     return rows
 
 
-def print_unlock_summary(unl_path, slow=0.25, top_var=None):
+def print_unlock_summary(unl_path, slow=0.25, top_n=12):
     rows = load_unlock_tsv(unl_path)
     seeds = sorted(rows)
     n = len(seeds)
@@ -300,8 +304,8 @@ def print_unlock_summary(unl_path, slow=0.25, top_var=None):
         % (n, mt, st.median(ts), _quantile(ts, 0.1), _quantile(ts, 0.9), vt ** 0.5, 100 * slow, ns, st.mean(tot[s] for s in slow_set))
     )
     print(
-        "%-22s %5s %7s %7s %7s %7s %7s %7s %7s %6s %6s %9s"
-        % ("stretch", "n", "mean", "median", "p10", "p90", "max", "mn-med", "tail3sd", "sd", "var%", "slow-rest")
+        "%-20s %5s %7s %7s %7s %7s %7s %7s %6s %6s %9s"
+        % ("stretch", "n", "mean", "median", "p10", "p90", "max", "tail3sd", "sd", "var%", "slow-rest")
     )
     order = sorted(d, key=lambda l: st.mean(T[s][l] for s in d[l]))
     table = []
@@ -311,21 +315,22 @@ def print_unlock_summary(unl_path, slow=0.25, top_var=None):
         if len(ss) < 2:
             continue
         v = [d[l][s] for s in ss]
-        m, md, p10, p90, mx, mm, tail, sd = _stretch_stats(v, n)
+        m, md, p10, p90, mx, _mm, tail, sd = _stretch_stats(v, n)
         tot_tail += tail
         cov = sum((d[l][s] - m) * (tot[s] - mt) for s in ss) / max(len(ss) - 1, 1)
         var_pct = 100.0 * cov / vt if vt else 0.0
         a = [d[l][s] for s in ss if s in slow_set]
         b = [d[l][s] for s in ss if s not in slow_set]
         gap = (st.mean(a) - st.mean(b)) if (a and b) else 0.0
-        table.append((var_pct, "%-22s %5d %7.2f %7.2f %7.2f %7.2f %7.2f %7.2f %7.2f %6.2f %5.1f%% %+9.2f" % (l, len(ss), m, md, p10, p90, mx, mm, tail, sd, var_pct, gap)))
-    if top_var is not None:
-        for _, line in sorted(table, key=lambda x: -x[0])[:top_var]:
+        table.append((max(var_pct, 0.0) + tail * 5.0, "%-20s %5d %7.2f %7.2f %7.2f %7.2f %7.2f %7.2f %6.2f %5.1f%% %+9.2f" % (l, len(ss), m, md, p10, p90, mx, tail, sd, var_pct, gap)))
+    if top_n is not None and len(table) > top_n:
+        for _, line in sorted(table, key=lambda x: -x[0])[:top_n]:
             print(line)
+        print(f"(showing top {top_n} of {len(table)} stretches by var%/tail; pass --all for all; sum tail3sd {tot_tail:.2f})")
     else:
         for _, line in table:
             print(line)
-        print("sum tail3sd %.2f (stretches that trade time with a neighbour count twice: check --span)" % tot_tail)
+        print("sum tail3sd %.2f (use --span to check neighboring stretch trade-offs)" % tot_tail)
 
 
 def print_unlock_detail(unl_path, stretches, spans):
@@ -366,7 +371,7 @@ def print_unlock_detail(unl_path, stretches, spans):
 
 # --- Per-seed coverage correlation (COV_SEEDS) ---
 
-def print_cov_branches(seeds_path, script_path, unl_path, min_frac=0.01, zmin=4.0, top=25):
+def print_cov_branches(seeds_path, script_path, unl_path, min_frac=0.01, zmin=4.0, top=10):
     src = open(script_path).read().split("\n")
     T = {}
     hits = collections.defaultdict(set)
@@ -380,6 +385,8 @@ def print_cov_branches(seeds_path, script_path, unl_path, min_frac=0.01, zmin=4.
             hits[int(kv.split(":")[0])].add(s)
     seeds = sorted(T)
     n = len(seeds)
+    if n < 2:
+        return
     allT = [T[s] for s in seeds]
     mu, tot, tot2 = st.mean(allT), sum(allT), sum(x * x for x in allT)
     stretch = {}
@@ -432,16 +439,13 @@ def print_cov_branches(seeds_path, script_path, unl_path, min_frac=0.01, zmin=4.
                 where = " | %s %+.1fs" % best
         rng = "%d-%d" % (ls[0], ls[-1]) if len(ls) > 1 else str(ls[0])
         ex = sorted(ss, key=lambda s: -T[s])[:3]
-        print(
-            "%+7.2f %+7.2f %6.2f %+6.1f %5.1f%% %-4s L%s (%d): %s%s | %s"
-            % (cost, d, se, d / se, 100 * k / n, side, rng, len(ls), src[ls[0] - 1].strip()[:55], where, ex)
-        )
+        print("%+7.2f %+7.2f %6.2f %+6.1f %5.1f%% %-4s L%s (%d): %s%s | %s" % (cost, d, se, d / se, 100 * k / n, side, rng, len(ls), src[ls[0] - 1].strip()[:50], where, ex))
         shown += 1
         if shown >= top:
             break
 
 
-def print_cov_counts(seeds_path, script_path, unl_path, max_values=8, zmin=4.0, top=25):
+def print_cov_counts(seeds_path, script_path, unl_path, max_values=8, zmin=4.0, top=10):
     src = open(script_path).read().split("\n")
     T = {}
     cnt = collections.defaultdict(dict)
@@ -456,6 +460,8 @@ def print_cov_counts(seeds_path, script_path, unl_path, max_values=8, zmin=4.0, 
             cnt[int(l)][s] = int(c)
     seeds = sorted(T)
     n = len(seeds)
+    if n < 2:
+        return
     y = [T[s] for s in seeds]
     stretch = collections.defaultdict(dict)
     if unl_path:
@@ -505,7 +511,7 @@ def print_cov_counts(seeds_path, script_path, unl_path, max_values=8, zmin=4.0, 
             if best:
                 where = " | %s %+.2fs/extra" % best
         rng = "%d-%d" % (ls[0], ls[-1]) if len(ls) > 1 else str(ls[0])
-        print("%+7.2f %+8.2f %+6.1f  L%s (%d): %s | %s%s" % (cost, b, b / se, rng, len(ls), src[ls[0] - 1].strip()[:48], ds, where))
+        print("%+7.2f %+8.2f %+6.1f  L%s (%d): %s | %s%s" % (cost, b, b / se, rng, len(ls), src[ls[0] - 1].strip()[:45], ds, where))
 
 
 def print_cov_line(seeds_path, unl_path, line, side="run"):
@@ -527,8 +533,7 @@ def print_cov_line(seeds_path, unl_path, line, side="run"):
         print("%d runs %s line %d, %d do not (need both sides)" % (len(A), side, line, len(B)))
         return
     print("%d runs %s line %d, %d do not; run time %+.2f s" % (len(A), side, line, len(B), st.mean(T[s] for s in A) - st.mean(T[s] for s in B)))
-    d = collections.defaultdict(dict)
-    at = collections.defaultdict(dict)
+    d, at = collections.defaultdict(dict), collections.defaultdict(dict)
     for s, v in load_unlock_tsv(unl_path).items():
         p = 0.0
         for l, t in v:
@@ -548,8 +553,8 @@ def print_cov_line(seeds_path, unl_path, line, side="run"):
 
 # --- AST coverage report (COVERAGE) ---
 
-def print_ast_report(tsv, src, top=20, rare=0.25, low=2.0, annot=None, module=None):
-    stem = module or os.path.basename(src).rsplit(".", 1)[0]
+def print_ast_report(tsv, src, top=8, rare=0.25, low=2.0, annot=None, only=None):
+    stem = os.path.basename(src).rsplit(".", 1)[0]
     runs = 1
     L, F = {}, []
     for row in open(tsv):
@@ -587,7 +592,7 @@ def print_ast_report(tsv, src, top=20, rare=0.25, low=2.0, annot=None, module=No
         prev = s
 
     def text(ln):
-        return lines[ln - 1].strip()[:90] if 0 < ln <= len(lines) else ""
+        return lines[ln - 1].strip()[:75] if 0 < ln <= len(lines) else ""
 
     def blocks(pred):
         out, cur = [], None
@@ -606,143 +611,120 @@ def print_ast_report(tsv, src, top=20, rare=0.25, low=2.0, annot=None, module=No
                 cur = None
         return out
 
-    print(f"== {src}: {runs} runs, {total:,} / {AST_LIMIT:,} AST nodes (headroom: {AST_LIMIT - total:,}) ==\n")
+    want = set(only.split(",")) if only else {"dead", "rare", "vars", "low", "rep"}
+    print(f"== {src}: {runs} runs, {total:,} / {AST_LIMIT:,} AST (headroom: {AST_LIMIT - total:,}) ==")
 
-    dead_fns = sorted((f for f in F if f[5] == 0), key=lambda f: -f[4])
-    print(f"1. Functions never called ({len(dead_fns)}, {sum(f[4] for f in dead_fns):,} AST incl. nested):")
-    for f in dead_fns[:top]:
-        print(f"   {f[4]:6,}  L{f[0]:<6} {f[1]}  (lines {f[2]}-{f[3]})")
-    print()
+    if "dead" in want:
+        dead_fns = sorted((f for f in F if f[5] == 0), key=lambda f: -f[4])
+        print(f"\n[dead] Never-called fns ({len(dead_fns)}, {sum(f[4] for f in dead_fns):,} AST):")
+        for f in dead_fns[:top]:
+            print(f"  {f[4]:5,}  L{f[0]:<5} {f[1]} ({f[2]}-{f[3]})")
+        dead = sorted(blocks(lambda ln: status[ln][0] == 0 and not in_dead_func(ln)), key=lambda b: -b["nodes"])
+        print(f"[dead] Dead blocks in live fns ({len(dead)}, {sum(b['nodes'] for b in dead):,} AST):")
+        for b in dead[:top]:
+            print(f"  {b['nodes']:5,}  L{b['lo']}-{b['hi']:<5} {b['fname']}: {text(b['lo'])}")
 
-    dead = sorted(blocks(lambda ln: status[ln][0] == 0 and not in_dead_func(ln)), key=lambda b: -b["nodes"])
-    print(f"2. Dead blocks in called functions ({len(dead)}, {sum(b['nodes'] for b in dead):,} AST):")
-    for b in dead[:top]:
-        print(f"   {b['nodes']:6,}  L{b['lo']}-{b['hi']:<6} in {b['fname']}: {text(b['lo'])}")
-    print()
+    if "rare" in want:
+        lim = max(1, int(rare * runs))
+        rb = sorted(blocks(lambda ln: 0 < status[ln][0] < lim), key=lambda b: -b["nodes"])
+        if rb:
+            print(f"\n[rare] Rare blocks (1..{lim - 1}/{runs} runs) ({len(rb)}, {sum(b['nodes'] for b in rb):,} AST):")
+            for b in rb[:top]:
+                h = max(x[0] for x in b["hits"])
+                print(f"  {b['nodes']:5,}  L{b['lo']}-{b['hi']:<5} {h}/{runs} runs  {b['fname']}: {text(b['lo'])}")
 
-    lim = max(1, int(rare * runs))
-    rb = sorted(blocks(lambda ln: 0 < status[ln][0] < lim), key=lambda b: -b["nodes"])
-    print(f"3. Rare blocks (1..{lim - 1} of {runs} runs) ({len(rb)}, {sum(b['nodes'] for b in rb):,} AST):")
-    for b in rb[:top]:
-        h = max(x[0] for x in b["hits"])
-        c = max(x[1] for x in b["hits"])
-        print(f"   {b['nodes']:6,}  L{b['lo']}-{b['hi']:<6} {h:3}/{runs} runs, {c / runs:9.2f}/run  in {b['fname']}: {text(b['lo'])}")
-    print()
+    if "vars" in want:
+        tree = ast.parse(open(src).read())
+        stores, loads = collections.defaultdict(list), collections.defaultdict(list)
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Name):
+                (loads if isinstance(n.ctx, ast.Load) else stores)[n.id].append(n.lineno)
+            elif isinstance(n, ast.arg):
+                stores[n.arg].append(n.lineno)
+            elif isinstance(n, ast.FunctionDef):
+                stores[n.name].append(n.lineno)
+        live = lambda ln: status.get(ln, (1, 1))[0] > 0
+        never = [(name, ss) for name, ss in stores.items() if not loads.get(name)]
+        deadread = [(name, ss, loads[name]) for name, ss in stores.items() if loads.get(name) and not any(live(x) for x in loads[name]) and any(live(x) for x in ss)]
+        print(f"\n[vars] Stored never read ({len(never)}), read only on dead lines ({len(deadread)}):")
+        for name, ss in sorted(never, key=lambda x: -len(x[1]))[:top]:
+            print(f"  never   {name:22} L{', L'.join(map(str, ss[:6]))}{' ...' if len(ss) > 6 else ''}")
+        for name, ss, ld in sorted(deadread, key=lambda x: -len(x[1]))[:top]:
+            print(f"  dead-rd {name:22} live L{', '.join(str(x) for x in ss if live(x))[:35]}  dead L{', '.join(map(str, ld[:4]))}")
 
-    tree = ast.parse(open(src).read())
-    stores, loads = collections.defaultdict(list), collections.defaultdict(list)
-    for n in ast.walk(tree):
-        if isinstance(n, ast.Name):
-            (loads if isinstance(n.ctx, ast.Load) else stores)[n.id].append(n.lineno)
-        elif isinstance(n, ast.arg):
-            stores[n.arg].append(n.lineno)
-        elif isinstance(n, ast.FunctionDef):
-            stores[n.name].append(n.lineno)
-    live = lambda ln: status.get(ln, (1, 1))[0] > 0
-    never = [(name, ss) for name, ss in stores.items() if not loads.get(name)]
-    deadread = [(name, ss, loads[name]) for name, ss in stores.items() if loads.get(name) and not any(live(x) for x in loads[name]) and any(live(x) for x in ss)]
-    print(f"4a. Names stored but never read ({len(never)}):")
-    for name, ss in sorted(never, key=lambda x: -len(x[1]))[:top]:
-        print(f"   {name:24} L{', L'.join(map(str, ss[:8]))}{' ...' if len(ss) > 8 else ''}")
-    print(f"\n4b. Live stores read only on dead lines ({len(deadread)}):")
-    for name, ss, ld in sorted(deadread, key=lambda x: -len(x[1]))[:top]:
-        print(f"   {name:24} live L{', L'.join(str(x) for x in ss if live(x))[:50]}  dead L{', L'.join(map(str, ld[:6]))}")
-    print()
+    if "low" in want:
+        lowb = sorted(blocks(lambda ln: status[ln][0] > 0 and status[ln][1] / runs <= low), key=lambda b: -b["nodes"])
+        print(f"\n[low] Low-hit blocks (<={low:g}/run) ({len(lowb)}, {sum(b['nodes'] for b in lowb):,} AST):")
+        for b in lowb[:top]:
+            print(f"  {b['nodes']:5,}  L{b['lo']}-{b['hi']:<5} <={max(x[1] for x in b['hits']) / runs:.1f}/run  {b['fname']}: {text(b['lo'])}")
+        oneshot = sorted(
+            ((f[4], f) for f in F if f[5] > 0 and max((status[ln][1] / runs for ln in range(f[2], f[3] + 1) if ln in status and owner.get(ln) is f), default=0) <= low),
+            key=lambda r: -r[0],
+        )
+        print(f"[low] One-shot fns (<={low:g}/run) ({len(oneshot)}, {sum(r[0] for r in oneshot):,} AST):")
+        for nodes, f in oneshot[:top]:
+            print(f"  {nodes:5,}  L{f[0]:<5} {f[1]:22} {f[5] / runs:.2f} calls/run")
 
-    cold = sorted((f for f in F if 0 < f[5] and f[5] / runs <= 2 and f[4] < 400), key=lambda f: f[4])
-    print(f"5. Cold small functions (<=2 calls/run, <400 AST) ({len(cold)}):")
-    for f in cold[:top]:
-        print(f"   {f[4]:6,}  L{f[0]:<6} {f[1]:24} {f[5] / runs:5.2f} calls/run ({f[6]}/{runs} runs)")
-    print()
-
-    lowb = sorted(blocks(lambda ln: status[ln][0] > 0 and status[ln][1] / runs <= low), key=lambda b: -b["nodes"])
-    print(f"6. Low-hit live blocks (<= {low:g}/run) ({len(lowb)}, {sum(b['nodes'] for b in lowb):,} AST):")
-    for b in lowb[:top]:
-        h = min(x[0] for x in b["hits"])
-        c = max(x[1] for x in b["hits"]) / runs
-        print(f"   {b['nodes']:6,}  L{b['lo']}-{b['hi']:<6} {h:3}/{runs} runs, <= {c:5.2f}/run  in {b['fname']}: {text(b['lo'])}")
-    print()
-
-    oneshot = []
-    for f in F:
-        if f[5] == 0:
-            continue
-        mx = max((status[ln][1] / runs for ln in range(f[2], f[3] + 1) if ln in status and owner.get(ln) is f), default=0)
-        if mx <= low:
-            oneshot.append((f[4], f, mx))
-    oneshot.sort(key=lambda r: -r[0])
-    print(f"7. One-shot functions (all lines <= {low:g}/run) ({len(oneshot)}, {sum(r[0] for r in oneshot):,} AST):")
-    for nodes, f, mx in oneshot[:top]:
-        print(f"   {nodes:6,}  L{f[0]:<6} {f[1]:24} calls {f[5] / runs:5.2f}/run, hottest {mx:5.2f}/run")
-    print()
-
-    tok = re.compile(r"\b(North|South|East|West)\b|-?\b\d+(\.\d+)?\b")
-    norm = {
-        ln: (len(lines[ln - 1]) - len(lines[ln - 1].lstrip("\t")), tok.sub("#", lines[ln - 1].strip()))
-        for ln in sorted(L)
-        if lines[ln - 1].strip() and not lines[ln - 1].strip().startswith("#")
-    }
-    seq = sorted(norm)
-    K = 3
-    idx = collections.defaultdict(list)
-    for i in range(len(seq) - K + 1):
-        w = seq[i : i + K]
-        if w[-1] - w[0] > K + 2:
-            continue
-        base = norm[w[0]][0]
-        key = tuple((norm[x][0] - base, norm[x][1]) for x in w)
-        if not all(k[1] in ("pass", "else:", "break", "continue", "return") for k in key):
-            idx[key].append(i)
-    seen, reps = set(), []
-    for key, starts in idx.items():
-        if len(starts) < 2 or starts[0] in seen:
-            continue
-        n = K
-        while all(s + n < len(seq) and seq[s + n] - seq[s + n - 1] <= 2 for s in starts):
-            b0 = norm[seq[starts[0]]][0]
-            ref = (norm[seq[starts[0] + n]][0] - b0, norm[seq[starts[0] + n]][1])
-            if not all((norm[seq[s + n]][0] - norm[seq[s]][0], norm[seq[s + n]][1]) == ref for s in starts):
-                break
-            n += 1
-        occ = []
-        for s0 in starts:
-            if not occ or s0 >= occ[-1] + n:
-                occ.append(s0)
-        if len(occ) < 2:
-            continue
-        for s0 in occ:
-            for j in range(n):
-                seen.add(s0 + j)
-        ast_each = sum(L[seq[occ[0] + j]][0] for j in range(n))
-        hot = max(status[seq[s0 + j]][1] / runs for s0 in occ for j in range(n))
-        reps.append(((len(occ) - 1) * ast_each, n, occ, ast_each, hot))
-    reps.sort(key=lambda r: -r[0])
-    cool = [r for r in reps if r[4] <= 20]
-    print(f"8. Cold repeated code (<=20/run, >=3 lines) ({len(cool)}, ~{sum(r[0] for r in cool):,} AST):")
-    for save, n, occ, each, hot in cool[:top]:
-        where = ", ".join(f"L{seq[s0]}" for s0 in occ[:6]) + (" ..." if len(occ) > 6 else "")
-        fn = owner.get(seq[occ[0]])
-        print(f"   {save:6,}  {len(occ)}x {n} lines ({each} AST each, hottest {hot:5.2f}/run) in {fn[1] if fn else '<module>'}: {where}: {text(seq[occ[0]])}")
+    if "rep" in want:
+        tok = re.compile(r"\b(North|South|East|West)\b|-?\b\d+(\.\d+)?\b")
+        norm = {
+            ln: (len(lines[ln - 1]) - len(lines[ln - 1].lstrip("\t")), tok.sub("#", lines[ln - 1].strip()))
+            for ln in sorted(L)
+            if lines[ln - 1].strip() and not lines[ln - 1].strip().startswith("#")
+        }
+        seq = sorted(norm)
+        K = 3
+        idx = collections.defaultdict(list)
+        for i in range(len(seq) - K + 1):
+            w = seq[i : i + K]
+            if w[-1] - w[0] > K + 2:
+                continue
+            base = norm[w[0]][0]
+            key = tuple((norm[x][0] - base, norm[x][1]) for x in w)
+            if not all(k[1] in ("pass", "else:", "break", "continue", "return") for k in key):
+                idx[key].append(i)
+        seen, reps = set(), []
+        for key, starts in idx.items():
+            if len(starts) < 2 or starts[0] in seen:
+                continue
+            n = K
+            while all(s + n < len(seq) and seq[s + n] - seq[s + n - 1] <= 2 for s in starts):
+                b0 = norm[seq[starts[0]]][0]
+                ref = (norm[seq[starts[0] + n]][0] - b0, norm[seq[starts[0] + n]][1])
+                if not all((norm[seq[s + n]][0] - norm[seq[s]][0], norm[seq[s + n]][1]) == ref for s in starts):
+                    break
+                n += 1
+            occ = []
+            for s0 in starts:
+                if not occ or s0 >= occ[-1] + n:
+                    occ.append(s0)
+            if len(occ) < 2:
+                continue
+            for s0 in occ:
+                for j in range(n):
+                    seen.add(s0 + j)
+            ast_each = sum(L[seq[occ[0] + j]][0] for j in range(n))
+            hot = max(status[seq[s0 + j]][1] / runs for s0 in occ for j in range(n))
+            if hot <= 20:
+                reps.append(((len(occ) - 1) * ast_each, n, occ, ast_each, hot))
+        reps.sort(key=lambda r: -r[0])
+        print(f"\n[rep] Cold repeated code (<=20/run, >=3 lines) ({len(reps)}, ~{sum(r[0] for r in reps):,} AST):")
+        for save, n, occ, each, hot in reps[:top]:
+            where = ", ".join(f"L{seq[s0]}" for s0 in occ[:5]) + (" ..." if len(occ) > 5 else "")
+            fn = owner.get(seq[occ[0]])
+            print(f"  {save:5,}  {len(occ)}x{n}L ({each} AST, {hot:.1f}/run) {fn[1] if fn else '<mod>'}: {where}: {text(seq[occ[0]])}")
 
     if annot:
         with open(annot, "w") as o:
             for ln, t in enumerate(lines, 1):
-                if ln in status:
-                    h, c = status[ln]
-                    g = f"{h:3}/{runs} {c / runs:10.1f} " if h else "  ##DEAD##      "
-                else:
-                    g = " " * 16
+                g = (f"{status[ln][0]:3}/{runs} {status[ln][1] / runs:10.1f} " if status[ln][0] else "  ##DEAD##      ") if ln in status else " " * 16
                 o.write(f"{ln:6} {g}| {t}\n")
 
 
 # --- Subcommands ---
 
 def run_one_canary(script, seed, max_run_s="1250"):
-    pr = run_sim(
-        [script],
-        ["--seed", str(seed), "--seeds", "1", "--jobs", "1", "--quiet"],
-        env_extra={"TFWR_MAX_RUN_S": max_run_s},
-    )
+    pr = run_sim([script], ["--seed", str(seed), "--seeds", "1", "--jobs", "1", "--quiet"], env_extra={"TFWR_MAX_RUN_S": max_run_s})
     out = pr.stdout + "\n" + pr.stderr
     m = SCORE_RE.search(out)
     failed = pr.returncode != 0 or "FAILED" in out or "ERROR:" in out or m is None
@@ -759,48 +741,43 @@ def run_one_canary(script, seed, max_run_s="1250"):
 
 
 def cmd_canaries(args):
-    script = args.script
     jobs = args.jobs or min(os.cpu_count() or 4, len(CANARIES))
-    print(f"Canaries ({len(CANARIES)} seeds) on {script} (jobs={jobs}):")
-    ok_all = True
     results = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as ex:
-        futs = {ex.submit(run_one_canary, script, s): s for s, _ in CANARIES}
+        futs = [ex.submit(run_one_canary, args.script, s) for s, _ in CANARIES]
         for fut in concurrent.futures.as_completed(futs):
             s, ok, t, err = fut.result()
             results.append((s, ok, t, err, dict(CANARIES)[s]))
     order = {s: i for i, (s, _) in enumerate(CANARIES)}
     results.sort(key=lambda r: order[r[0]])
-    for s, ok, t, err, why in results:
-        if ok:
-            print(f"  PASS  seed {s:<7d} {t:7.2f}s  ({why})")
-        else:
-            ok_all = False
-            print(f"  FAIL  seed {s:<7d} {err}  ({why})")
-    passed = sum(1 for r in results if r[1])
-    print(f"Canaries: {passed}/{len(CANARIES)} passed")
-    return 0 if ok_all else 1
+    fails = [r for r in results if not r[1]]
+    times = [r[2] for r in results if r[1] and r[2] is not None]
+    if getattr(args, "verbose", False) or fails:
+        for s, ok, t, err, why in results:
+            if ok and getattr(args, "verbose", False):
+                print(f"  PASS  seed {s:<7d} {t:7.2f}s  ({why})")
+            elif not ok:
+                print(f"  FAIL  seed {s:<7d} {err}  ({why})")
+    span = f" ({min(times):.1f}s..{max(times):.1f}s)" if times else ""
+    print(f"Canaries: {len(results) - len(fails)}/{len(results)} passed{span}")
+    return 0 if not fails else 1
 
 
 def cmd_status(args):
     with tempfile.NamedTemporaryFile(prefix="reset_unl_", suffix=".tsv", delete=False) as tf:
         unl_path = tf.name
     try:
-        pr = run_sim(
-            [args.script],
-            ["--seed", str(args.seed), "--seeds", str(args.seeds), "--sync", "--profile", "--audit", "--quiet"],
-            env_extra={"UNLOCK_TSV": unl_path},
-        )
+        pr = run_sim([args.script], ["--seed", str(args.seed), "--seeds", str(args.seeds), "--sync", "--profile", "--audit", "--quiet"], env_extra={"UNLOCK_TSV": unl_path})
         out = pr.stdout + "\n" + pr.stderr
         if pr.returncode != 0:
-            print(out, file=sys.stderr)
+            print(strip_noise(out), file=sys.stderr)
             return pr.returncode
         ast_m = AST_RE.search(out)
         if ast_m:
             n_ast = int(ast_m.group(1).replace(",", ""))
             lim = int(ast_m.group(2).replace(",", ""))
             headroom = lim - n_ast
-            note = "  [TIGHT: run `reset.py ast` to reclaim AST before adding code]" if headroom < 200 else ""
+            note = "  [TIGHT: run `reset.py ast`]" if headroom < 200 else ""
             print(f"AST: {n_ast:,} / {lim:,} (headroom: {headroom:,}){note}")
         lines = out.splitlines()
         for i, ln in enumerate(lines):
@@ -815,10 +792,45 @@ def cmd_status(args):
                 break
         if os.path.exists(unl_path) and os.path.getsize(unl_path) > 0:
             print()
-            print_unlock_summary(unl_path, top_var=10)
+            print_unlock_summary(unl_path, top_n=10)
     finally:
         if os.path.exists(unl_path):
             os.remove(unl_path)
+    return 0
+
+
+def cmd_profile(args):
+    raw_secs = [s.strip().lower() for tok in (args.sections or ["summary"]) for s in tok.split(",") if s.strip()]
+    bad = [s for s in raw_secs if s not in PROFILE_SECTION_NAMES]
+    if bad:
+        print(f"unknown section(s): {', '.join(bad)}; choices: {', '.join(PROFILE_SECTION_NAMES)}", file=sys.stderr)
+        return 2
+    want = set(raw_secs)
+    if "pumpkins" in want:
+        want.add("cactus")
+    show_all = "all" in want
+    need_audit = show_all or bool(want & AUDIT_SECTIONS)
+    flags = ["--seed", str(args.seed), "--seeds", str(args.seeds), "--sync", "--profile", "--quiet"]
+    if need_audit:
+        flags.append("--audit")
+    pr = run_sim([args.script], flags)
+    out = strip_noise(pr.stdout + "\n" + pr.stderr)
+    if pr.returncode != 0:
+        print(out, file=sys.stderr)
+        return pr.returncode
+    if show_all:
+        print(out)
+        return 0
+    cur_sec = None
+    buf = []
+    for ln in out.splitlines():
+        for sec, prefix in PROFILE_HEADERS:
+            if ln.startswith(prefix):
+                cur_sec = sec
+                break
+        if cur_sec in want:
+            buf.append(ln)
+    print("\n".join(buf).strip())
     return 0
 
 
@@ -830,15 +842,11 @@ def cmd_ast(args):
             tf = tempfile.NamedTemporaryFile(prefix="reset_cov_", suffix=".tsv", delete=False)
             cov_path = tmp = tf.name
             tf.close()
-            pr = run_sim(
-                [args.script],
-                ["--seed", str(args.seed), "--seeds", str(args.seeds), "--sync", "--quiet"],
-                env_extra={"COVERAGE": cov_path},
-            )
+            pr = run_sim([args.script], ["--seed", str(args.seed), "--seeds", str(args.seeds), "--sync", "--quiet"], env_extra={"COVERAGE": cov_path})
             if pr.returncode != 0:
-                print(pr.stdout + "\n" + pr.stderr, file=sys.stderr)
+                print(strip_noise(pr.stdout + "\n" + pr.stderr), file=sys.stderr)
                 return pr.returncode
-        print_ast_report(cov_path, args.script, top=args.top, rare=args.rare, low=args.low, annot=args.annotate)
+        print_ast_report(cov_path, args.script, top=args.top, rare=args.rare, low=args.low, annot=args.annotate, only=args.only)
     finally:
         if tmp and os.path.exists(tmp):
             os.remove(tmp)
@@ -863,13 +871,9 @@ def cmd_tails(args):
                 f2.close()
                 env["COVERAGE"] = os.devnull
                 env["COV_SEEDS"] = cov_path
-            pr = run_sim(
-                [args.script],
-                ["--seed", str(args.seed), "--seeds", str(args.seeds), "--sync", "--quiet"],
-                env_extra=env,
-            )
+            pr = run_sim([args.script], ["--seed", str(args.seed), "--seeds", str(args.seeds), "--sync", "--quiet"], env_extra=env)
             if pr.returncode != 0:
-                print(pr.stdout + "\n" + pr.stderr, file=sys.stderr)
+                print(strip_noise(pr.stdout + "\n" + pr.stderr), file=sys.stderr)
                 return pr.returncode
 
         if args.line is not None:
@@ -877,7 +881,7 @@ def cmd_tails(args):
         elif args.stretch or args.span:
             print_unlock_detail(unl_path, args.stretch or [], args.span or [])
         else:
-            print_unlock_summary(unl_path, slow=args.slow)
+            print_unlock_summary(unl_path, slow=args.slow, top_n=None if args.all else 12)
             print()
             print_cov_branches(cov_path, args.script, unl_path, zmin=args.z, top=args.top)
             print()
@@ -893,11 +897,10 @@ def cmd_screen(args):
     w = WINDOWS[args.window]
     seed = args.seed if args.seed is not None else w["default_seed"]
     if args.window == "late" and seed < 100:
-        print("warning: --window late should use --seed >= 100 (seed 17 hangs as a fork artifact)", file=sys.stderr)
+        print("warning: --window late should use --seed >= 100 (seed 17 hangs as fork artifact)", file=sys.stderr)
     scripts = [args.base] + args.candidates
-    total_runs = len(scripts) * args.seeds
-    if total_runs > 10_000:
-        print(f"warning: {len(scripts)} scripts x {args.seeds} seeds = {total_runs} runs (>10,000 may OOM; split candidates)", file=sys.stderr)
+    if len(scripts) * args.seeds > 10_000:
+        print(f"warning: {len(scripts)}x{args.seeds} > 10,000 runs may OOM", file=sys.stderr)
     flags = list(w["flags"]) + ["--seed", str(seed), "--seeds", str(args.seeds), "--brief", "--quiet"]
     if not args.no_stop_early:
         flags.append(f"--stop-early={args.stop_early}" if args.stop_early else "--stop-early")
@@ -905,36 +908,41 @@ def cmd_screen(args):
         flags.extend(args.extra.split())
     env = dict(w["env"])
     env.setdefault("TFWR_MAX_RUN_S", w["max_run_s"])
-    print(f"Window `{args.window}` ({w['desc']}), seed {seed} x {args.seeds}:", flush=True)
-    return run_sim(scripts, flags, env_extra=env, stream=True).returncode
+    pr = run_sim(scripts, flags, env_extra=env)
+    out = strip_noise(pr.stdout + "\n" + pr.stderr)
+    print(f"[{args.window}] seed {seed} x {args.seeds} ({w['desc']})")
+    if out:
+        print(out)
+    return pr.returncode
 
 
 def check_parity(script, seeds):
-    print(f"Parity check (fast vs TFWR_FAST=0) on seeds {seeds}:")
     ok_all = True
+    parts = []
     for s in seeds:
         a = run_sim([script], ["--seed", str(s), "--seeds", "1", "--jobs", "1", "--quiet"], env_extra={"TFWR_RUN_CACHE": "0", "TFWR_MAX_RUN_S": "1250"})
         b = run_sim([script], ["--seed", str(s), "--seeds", "1", "--jobs", "1", "--quiet"], env_extra={"TFWR_FAST": "0", "TFWR_RUN_CACHE": "0", "TFWR_MAX_RUN_S": "1250"})
         if a.returncode != 0 or b.returncode != 0 or a.stdout != b.stdout:
             ok_all = False
-            print(f"  FAIL  seed {s}: fast rc={a.returncode}, ref rc={b.returncode}, stdout_match={a.stdout == b.stdout}")
+            print(f"  FAIL  parity seed {s}: fast rc={a.returncode}, ref rc={b.returncode}, match={a.stdout == b.stdout}")
         else:
             ma = SCORE_RE.search(a.stdout)
-            print(f"  PASS  seed {s} ({ma.group(1) if ma else '?'}s bit-exact)")
+            parts.append(f"{s}={ma.group(1) if ma else '?'}s")
+    if ok_all:
+        print(f"Parity (TFWR_FAST=0): PASS ({', '.join(parts)})")
     return ok_all
 
 
 def run_paired_confirm(base, cand, seed0, n_seeds, plain=False):
     mode = "plain" if plain else "--sync"
     chunk_seeds = max(1, MAX_RUNS_PER_CMD // 2)
-    print(f"Paired confirmation ({n_seeds} fresh {mode} seeds from {seed0}):")
     diffs, base_times, cand_times = [], [], []
     cur, rem = seed0, n_seeds
     while rem > 0:
         k = min(rem, chunk_seeds)
         flags = ["--seed", str(cur), "--seeds", str(k), "--quiet"] + ([] if plain else ["--sync"])
         pr = run_sim([base, cand], flags, env_extra={"LB_ALL_RUNS": "1", "TFWR_MAX_RUN_S": "1250"})
-        out = pr.stdout + "\n" + pr.stderr
+        out = strip_noise(pr.stdout + "\n" + pr.stderr)
         if pr.returncode != 0 or "FAILED" in out or "ERROR:" in out:
             print(out, file=sys.stderr)
             return False
@@ -946,22 +954,18 @@ def run_paired_confirm(base, cand, seed0, n_seeds, plain=False):
                 base_times.extend(bt)
                 cand_times.extend(ct)
                 diffs.extend(c - b for b, c in zip(bt, ct))
-        for ln in out.splitlines():
-            if PAIR_RE.match(ln) or "score " in ln:
-                print("  " + ln.strip())
         cur += k
         rem -= k
 
     if len(diffs) == n_seeds and n_seeds > 1:
         mb, mc, md = st.mean(base_times), st.mean(cand_times), st.mean(diffs)
-        var = sum((x - md) ** 2 for x in diffs) / (n_seeds - 1)
-        se = math.sqrt(var / n_seeds)
+        se = math.sqrt(sum((x - md) ** 2 for x in diffs) / (n_seeds - 1) / n_seeds)
         z = md / se if se > 0 else 0.0
         faster = sum(1 for x in diffs if x < 0)
         slower = sum(1 for x in diffs if x > 0)
         print(
-            f"  TOTAL ({n_seeds} {mode} seeds): base {mb:.3f}s -> new {mc:.3f}s  "
-            f"delta {md:+.4f}s ± {se:.4f}s (z={z:+.2f}, faster {faster}, slower {slower}, same {n_seeds - faster - slower})"
+            f"Paired ({n_seeds} {mode} seeds from {seed0}): {mb:.3f}s -> {mc:.3f}s  "
+            f"delta {md:+.4f}s ± {se:.4f}s (z={z:+.2f}, +{faster}/-{slower}/={n_seeds - faster - slower})"
         )
     return True
 
@@ -969,123 +973,121 @@ def run_paired_confirm(base, cand, seed0, n_seeds, plain=False):
 def cmd_verify(args):
     new_py, base_py = args.script, args.base
 
-    print(f"=== 1/6 Static check ({new_py}) ===")
     errs = static_check(new_py)
     if errs:
         for ln, msg in errs[:20]:
             print(f"  L{ln}: {msg}", file=sys.stderr)
-        print(f"FAIL: {len(errs)} static error(s)", file=sys.stderr)
+        print(f"Static: FAIL ({len(errs)} error(s))", file=sys.stderr)
         return 1
-    print("  PASS (syntax + no undefined names or unported builtins)")
+    print("Static: PASS")
 
-    print(f"=== 2/6 Exact AST budget ({new_py}) ===")
     pr = run_sim([new_py], ["--seed", "1", "--seeds", "1", "--jobs", "1", "--audit", "--quiet"], env_extra={"TFWR_MAX_RUN_S": "1250"})
-    out = pr.stdout + "\n" + pr.stderr
+    out = strip_noise(pr.stdout + "\n" + pr.stderr)
     ast_m = AST_RE.search(out)
     if pr.returncode != 0 or "FAILED" in out or "ERROR:" in out or not ast_m:
         print(out, file=sys.stderr)
         return 1
-    n_ast = int(ast_m.group(1).replace(",", ""))
-    lim = int(ast_m.group(2).replace(",", ""))
+    n_ast, lim = int(ast_m.group(1).replace(",", "")), int(ast_m.group(2).replace(",", ""))
     if n_ast > lim:
-        print(f"  FAIL: AST {n_ast:,} exceeds limit {lim:,}", file=sys.stderr)
+        print(f"AST: FAIL ({n_ast:,} > {lim:,})", file=sys.stderr)
         return 1
-    print(f"  PASS: AST {n_ast:,} / {lim:,} (headroom: {lim - n_ast:,})")
+    print(f"AST: PASS ({n_ast:,} / {lim:,}, headroom {lim - n_ast:,})")
 
-    print(f"=== 3/6 Canary seeds ({len(CANARIES)}) ===")
-    if cmd_canaries(argparse.Namespace(script=new_py, jobs=args.jobs)) != 0:
+    if cmd_canaries(argparse.Namespace(script=new_py, jobs=args.jobs, verbose=False)) != 0:
         return 1
 
-    print("=== 4/6 TFWR_FAST=0 parity ===")
     parity_seeds = [int(x) for x in args.parity_seeds.split(",") if x.strip()]
     if parity_seeds and not check_parity(new_py, parity_seeds):
         return 1
 
-    if args.seeds > 0:
-        print("=== 5/6 Paired confirmation ===")
-        if not run_paired_confirm(base_py, new_py, args.seed, args.seeds, plain=args.plain):
-            return 1
-    else:
-        print("=== 5/6 Paired confirmation (skipped: --seeds 0) ===")
+    if args.seeds > 0 and not run_paired_confirm(base_py, new_py, args.seed, args.seeds, plain=args.plain):
+        return 1
 
     if not args.skip_rare:
-        print(f"=== 6/6 Rare-crash check (rarecheck.py, {args.rare_seeds} seeds) ===")
         rc = subprocess.run(
             [sys.executable, os.path.join(HERE, "rarecheck.py"), base_py, new_py, "--seeds", str(args.rare_seeds)]
             + (["--plain"] if args.plain else [])
         )
         if rc.returncode != 0:
             return rc.returncode
-    else:
-        print("=== 6/6 Rare-crash check (skipped: --skip-rare) ===")
 
-    print("ALL VERIFICATION GATES PASSED")
+    print("VERIFY: ALL GATES PASSED")
     return 0
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(description="Analyze, screen, and verify run_reset.py.")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p_st = sub.add_parser("status", help="Live AST headroom, subsystem profile, and top variance stretches")
-    p_st.add_argument("script", nargs="?", default="run_reset.py")
-    p_st.add_argument("--seeds", type=int, default=8)
-    p_st.add_argument("--seed", type=int, default=1)
-    p_st.set_defaults(fn=cmd_status)
+    p = sub.add_parser("status", help="AST headroom, subsystem budget, top variance stretches")
+    p.add_argument("script", nargs="?", default="run_reset.py")
+    p.add_argument("--seeds", type=int, default=8)
+    p.add_argument("--seed", type=int, default=1)
+    p.set_defaults(fn=cmd_status)
 
-    p_ast = sub.add_parser("ast", help="Reclaim AST headroom from COVERAGE (dead/cold/repeated code)")
-    p_ast.add_argument("script", nargs="?", default="run_reset.py")
-    p_ast.add_argument("--seeds", type=int, default=16)
-    p_ast.add_argument("--seed", type=int, default=1)
-    p_ast.add_argument("--top", type=int, default=20)
-    p_ast.add_argument("--rare", type=float, default=0.25)
-    p_ast.add_argument("--low", type=float, default=2.0)
-    p_ast.add_argument("--cov", default=None, help="Existing COVERAGE TSV (skip running sim)")
-    p_ast.add_argument("--annotate", default=None, help="Write per-line hit-count annotated script")
-    p_ast.set_defaults(fn=cmd_ast)
+    p = sub.add_parser("profile", help="Sliced --profile/--audit section(s): summary,unlocks,fns,lines,economy,crops,water,power,moves,maze,dino,cactus,all")
+    p.add_argument("sections", nargs="*", help="Section name(s), e.g. fns or maze,dino (default: summary)")
+    p.add_argument("--script", default="run_reset.py")
+    p.add_argument("--seeds", type=int, default=8)
+    p.add_argument("--seed", type=int, default=1)
+    p.set_defaults(fn=cmd_profile)
 
-    p_tl = sub.add_parser("tails", help="Stretch distributions, slow-run branches, and extra-round counters")
-    p_tl.add_argument("script", nargs="?", default="run_reset.py")
-    p_tl.add_argument("--seeds", type=int, default=64)
-    p_tl.add_argument("--seed", type=int, default=1)
-    p_tl.add_argument("--stretch", action="append", help="Histogram for one stretch (e.g. megafarm2)")
-    p_tl.add_argument("--span", action="append", help="Distribution for an unlock span (e.g. start:megafarm1)")
-    p_tl.add_argument("--line", type=int, default=None, help="Per-stretch delta for runs hitting/skipping LINE")
-    p_tl.add_argument("--side", choices=["run", "skip"], default="run")
-    p_tl.add_argument("--z", type=float, default=4.0)
-    p_tl.add_argument("--top", type=int, default=25)
-    p_tl.add_argument("--slow", type=float, default=0.25)
-    p_tl.add_argument("--unl", default=None, help="Existing UNLOCK_TSV file")
-    p_tl.add_argument("--cov", default=None, help="Existing COV_SEEDS file")
-    p_tl.set_defaults(fn=cmd_tails)
+    p = sub.add_parser("ast", help="Reclaim AST headroom (dead/rare/low/vars/rep)")
+    p.add_argument("script", nargs="?", default="run_reset.py")
+    p.add_argument("--seeds", type=int, default=16)
+    p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--top", type=int, default=8)
+    p.add_argument("--only", default=None, help="Comma-separated: dead,rare,vars,low,rep")
+    p.add_argument("--rare", type=float, default=0.25)
+    p.add_argument("--low", type=float, default=2.0)
+    p.add_argument("--cov", default=None)
+    p.add_argument("--annotate", default=None)
+    p.set_defaults(fn=cmd_ast)
 
-    p_sc = sub.add_parser("screen", help="Screen candidate(s) against base in a safe window")
-    p_sc.add_argument("candidates", nargs="+")
-    p_sc.add_argument("--window", choices=list(WINDOWS), default="full")
-    p_sc.add_argument("--base", default="run_reset.py")
-    p_sc.add_argument("--seeds", type=int, default=64)
-    p_sc.add_argument("--seed", type=int, default=None)
-    p_sc.add_argument("--stop-early", default="", help="Optional --stop-early params, e.g. min=0.05,same=0")
-    p_sc.add_argument("--no-stop-early", action="store_true")
-    p_sc.add_argument("--extra", default="", help="Extra flags passed verbatim to tfwr_sim.rs")
-    p_sc.set_defaults(fn=cmd_screen)
+    p = sub.add_parser("tails", help="Top variance stretches, slow branches, extra-round counters")
+    p.add_argument("script", nargs="?", default="run_reset.py")
+    p.add_argument("--seeds", type=int, default=64)
+    p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--all", action="store_true", help="Show all 62 stretches")
+    p.add_argument("--stretch", action="append")
+    p.add_argument("--span", action="append")
+    p.add_argument("--line", type=int, default=None)
+    p.add_argument("--side", choices=["run", "skip"], default="run")
+    p.add_argument("--z", type=float, default=4.0)
+    p.add_argument("--top", type=int, default=10)
+    p.add_argument("--slow", type=float, default=0.25)
+    p.add_argument("--unl", default=None)
+    p.add_argument("--cov", default=None)
+    p.set_defaults(fn=cmd_tails)
 
-    p_ca = sub.add_parser("canaries", help="Run all 14 regression canary seeds")
-    p_ca.add_argument("script", nargs="?", default="run_reset.py")
-    p_ca.add_argument("--jobs", type=int, default=None)
-    p_ca.set_defaults(fn=cmd_canaries)
+    p = sub.add_parser("screen", help="Safe-window paired screening (--sync --stop-early)")
+    p.add_argument("candidates", nargs="+")
+    p.add_argument("--window", choices=list(WINDOWS), default="full")
+    p.add_argument("--base", default="run_reset.py")
+    p.add_argument("--seeds", type=int, default=64)
+    p.add_argument("--seed", type=int, default=None)
+    p.add_argument("--stop-early", default="")
+    p.add_argument("--no-stop-early", action="store_true")
+    p.add_argument("--extra", default="")
+    p.set_defaults(fn=cmd_screen)
 
-    p_vf = sub.add_parser("verify", help="Full pre-push verification gate")
-    p_vf.add_argument("script", help="Candidate script to verify")
-    p_vf.add_argument("--base", default="run_reset.py")
-    p_vf.add_argument("--seeds", type=int, default=512, help="Fresh paired confirmation seeds (0 to skip)")
-    p_vf.add_argument("--seed", type=int, default=10000, help="Starting seed for paired confirmation")
-    p_vf.add_argument("--plain", action="store_true", help="Use plain RNG instead of --sync")
-    p_vf.add_argument("--parity-seeds", default="1,45", help="Comma-separated seeds for TFWR_FAST=0 parity")
-    p_vf.add_argument("--rare-seeds", type=int, default=32768)
-    p_vf.add_argument("--skip-rare", action="store_true")
-    p_vf.add_argument("--jobs", type=int, default=None)
-    p_vf.set_defaults(fn=cmd_verify)
+    p = sub.add_parser("canaries", help="Run all 14 regression canary seeds")
+    p.add_argument("script", nargs="?", default="run_reset.py")
+    p.add_argument("--jobs", type=int, default=None)
+    p.add_argument("--verbose", action="store_true")
+    p.set_defaults(fn=cmd_canaries)
+
+    p = sub.add_parser("verify", help="Full pre-push gate (static, AST, canaries, parity, --sync, rarecheck)")
+    p.add_argument("script")
+    p.add_argument("--base", default="run_reset.py")
+    p.add_argument("--seeds", type=int, default=512)
+    p.add_argument("--seed", type=int, default=10000)
+    p.add_argument("--plain", action="store_true")
+    p.add_argument("--parity-seeds", default="1,45")
+    p.add_argument("--rare-seeds", type=int, default=32768)
+    p.add_argument("--skip-rare", action="store_true")
+    p.add_argument("--jobs", type=int, default=None)
+    p.set_defaults(fn=cmd_verify)
 
     args = ap.parse_args()
     sys.exit(args.fn(args))

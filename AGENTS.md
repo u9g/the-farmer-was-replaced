@@ -5,8 +5,9 @@ Primary target: `run_reset.py` (`Leaderboards.Fastest_Reset`). Read `.claude/ski
 ```bash
 R="python3 .claude/skills/tfwr-sim/reset.py"
 $R status                                                          # live AST headroom, profile, top variance stretches
+$R profile fns|lines|unlocks|maze|dino|cactus|water|moves          # sliced --profile/--audit section (avoids 15k-token dump)
 $R ast                                                             # reclaim AST from dead/cold/repeated code
-$R tails --seeds 64                                                # stretch distributions, slow-run branches, extra-round counters
+$R tails --seeds 64                                                # top variance stretches, slow branches, extra-round counters
 $R screen --window full|early|mid|cactus12|cactus16|late cand.py   # safe checkpoint + --sync --stop-early
 $R verify cand.py --seeds 1024                                     # static check, AST<=100k, 14 canaries, TFWR_FAST=0 parity, paired --sync, rarecheck (32k)
 ```

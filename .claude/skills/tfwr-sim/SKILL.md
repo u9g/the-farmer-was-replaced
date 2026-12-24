@@ -10,8 +10,9 @@ For `run_reset.py`, use [`reset.py`](.claude/skills/tfwr-sim/reset.py) — it en
 ```bash
 R="python3 .claude/skills/tfwr-sim/reset.py"
 $R status                                                          # AST headroom, profile, top variance stretches
-$R ast                                                             # dead/rare/low-hit/repeated AST report
-$R tails --seeds 64                                                # stretch distributions, slow branches, extra-round counters
+$R profile fns|lines|unlocks|maze|dino|cactus|water|moves          # sliced --profile/--audit section
+$R ast [--only dead|rare|vars|low|rep]                             # dead/rare/low-hit/repeated AST report
+$R tails --seeds 64                                                # top variance stretches, slow branches, extra-round counters
 $R screen --window full|early|mid|cactus12|cactus16|late cand.py   # safe window + --sync --stop-early
 $R verify cand.py --seeds 1024                                     # full pre-push gate (incl. 14 canaries + rarecheck 32k)
 ```
@@ -28,7 +29,7 @@ Run `$SIM --help` for all CLI flags. Search `env::var` in `tfwr_sim.rs` for extr
 ## Benchmarking & Ceiling Checks
 
 1. **Pass baseline and all candidates in one command** so seeds are paired and executed in parallel across CPU cores. Never shell-loop or spawn subagents to parallelize runs.
-2. **Profile & audit first:** `$SIM run_reset.py --leaderboard fastest_reset --seeds 8 --sync --profile --audit --whatif`.
+2. **Profile & audit one section at a time:** `$R profile maze,dino` (raw `--profile --audit` is ~690 lines / 15k tokens); use `$SIM ... --whatif` for the 20% sensitivity table.
 3. **Price ceilings before rewriting:** Use `--tweak`, `COMPUTE_FN=fn:0.05` (with `COMPUTE_FN_MODULE`), or `GIVE_AT` + `GIVE_MODULE`. Pair per-seed times (`LB_ALL_RUNS=1`) of a `--sync` run with and without the switch (22–55x lower variance).
 4. **Screen fast with `--sync --stop-early`, confirm on fresh `--sync` seeds:**
    - `--sync` restarts every random stream at each unlock, maze, treasure move, snake, and apple from `(seed, event)`. Times keep the game's distribution (12,288 seeds: mean 1105.80 vs 1105.77s, sd 16.3 vs 16.1), while paired error drops ~3x (median 6.8x less CPU; snake-path-only edits gain less).
