@@ -22,7 +22,6 @@ REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 SIM_RS = os.path.join(HERE, "tfwr_sim.rs")
 SIM_CMD = ["cargo", "+nightly", "-Zscript", SIM_RS]
 AST_LIMIT = 100_000
-MAX_RUNS_PER_CMD = 8192
 
 CANARIES = [
     (45, "carrot/seed hang"),
@@ -934,30 +933,47 @@ def check_parity(script, seeds):
 
 
 def run_paired_confirm(base, cand, seed0, n_seeds, plain=False):
+    # TFWR_CHECK_OUT writes one line per run; the text report lists per-seed times for 20 seeds at most.
     mode = "plain" if plain else "--sync"
-    chunk_seeds = max(1, MAX_RUNS_PER_CMD // 2)
-    diffs, base_times, cand_times = [], [], []
-    cur, rem = seed0, n_seeds
-    while rem > 0:
-        k = min(rem, chunk_seeds)
-        flags = ["--seed", str(cur), "--seeds", str(k), "--quiet"] + ([] if plain else ["--sync"])
-        pr = run_sim([base, cand], flags, env_extra={"LB_ALL_RUNS": "1", "TFWR_MAX_RUN_S": "1250"})
-        out = strip_noise(pr.stdout + "\n" + pr.stderr)
-        if pr.returncode != 0 or "FAILED" in out or "ERROR:" in out:
-            print(out, file=sys.stderr)
-            return False
-        blocks = re.findall(r"run times:\s+([0-9.\s]+)", out)
-        if len(blocks) == 2:
-            bt = [float(x) for x in blocks[0].split()]
-            ct = [float(x) for x in blocks[1].split()]
-            if len(bt) == k and len(ct) == k:
-                base_times.extend(bt)
-                cand_times.extend(ct)
-                diffs.extend(c - b for b, c in zip(bt, ct))
-        cur += k
-        rem -= k
 
-    if len(diffs) == n_seeds and n_seeds > 1:
+    def run_times(script):
+        times, bad = {}, []
+        for cur in range(seed0, seed0 + n_seeds, 1024):
+            k = min(1024, seed0 + n_seeds - cur)
+            flags = ["--seed", str(cur), "--seeds", str(k), "--quiet"] + ([] if plain else ["--sync"])
+            with tempfile.TemporaryDirectory() as td:
+                out = os.path.join(td, "runs")
+                pr = run_sim([script], flags, env_extra={"TFWR_CHECK_OUT": out, "TFWR_MAX_RUN_S": "1250"})
+                if os.path.exists(out):
+                    with open(out, errors="replace") as f:
+                        for ln in f:
+                            q = ln.rstrip("\n").split("\t")
+                            if q[2] == "ok":
+                                times[int(q[1])] = float(q[3])
+                            else:
+                                bad.append((int(q[1]), q[-1][:200]))
+            if not bad and len(times) != cur + k - seed0:
+                print(strip_noise(pr.stdout + "\n" + pr.stderr), file=sys.stderr)
+                break
+        for seed, msg in bad[:10]:
+            print(f"Paired: {script} seed {seed} FAILED: {msg}", file=sys.stderr)
+        return times, len(bad)
+
+    bt, _ = run_times(base)
+    ct, n_bad = run_times(cand)
+    if n_bad or len(ct) != n_seeds:
+        print(f"Paired: FAIL ({n_bad} failed runs, {len(ct)} of {n_seeds} finished)", file=sys.stderr)
+        return False
+    both = sorted(set(bt) & set(ct))
+    if len(both) < n_seeds:
+        print(f"Paired: base has no time for {n_seeds - len(both)} seeds; compared on the other {len(both)}")
+    base_times, cand_times = [bt[s] for s in both], [ct[s] for s in both]
+    diffs = [c - b for b, c in zip(base_times, cand_times)]
+    if not diffs:
+        return False
+    n_seeds = len(diffs)
+
+    if n_seeds > 1:
         mb, mc, md = st.mean(base_times), st.mean(cand_times), st.mean(diffs)
         se = math.sqrt(sum((x - md) ** 2 for x in diffs) / (n_seeds - 1) / n_seeds)
         z = md / se if se > 0 else 0.0
