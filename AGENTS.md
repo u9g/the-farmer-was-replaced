@@ -1,15 +1,17 @@
-Primary target: `run_reset.py` (`Leaderboards.Fastest_Reset`). Read `.claude/skills/tfwr-sim/SKILL.md` for simulator tools (`--trace`, `--profile`, `COMPUTE_FN`, `GIVE_AT`, `cov_report.py`, `rarecheck.py`).
+Primary target: `run_reset.py` (`Leaderboards.Fastest_Reset`). Read `.claude/skills/tfwr-sim/SKILL.md` for simulator flags (`--trace`, `--profile`, `--whatif`, `COMPUTE_FN`, `GIVE_AT`, `--sweep`) and `rarecheck.py`.
 
 ## Standard Workflow (`reset.py`)
 
 ```bash
 R="python3 .claude/skills/tfwr-sim/reset.py"
-$R status                                        # live AST headroom, profile, top variance stretches
+$R status                                                          # live AST headroom, profile, top variance stretches
+$R ast                                                             # reclaim AST from dead/cold/repeated code
+$R tails --seeds 64                                                # stretch distributions, slow-run branches, extra-round counters
 $R screen --window full|early|mid|cactus12|cactus16|late cand.py   # safe checkpoint + --sync --stop-early
-$R verify cand.py --seeds 1024                   # static check, AST<=100k, 14 canaries, TFWR_FAST=0 parity, paired --sync, rarecheck (32k)
+$R verify cand.py --seeds 1024                                     # static check, AST<=100k, 14 canaries, TFWR_FAST=0 parity, paired --sync, rarecheck (32k)
 ```
 
-Before adding code when AST headroom is tight, reclaim AST with `COVERAGE` + `cov_report.py`. Always confirm winners with `reset.py verify` before pushing.
+Always confirm winners with `reset.py verify` before pushing.
 
 ## Proven Dead Ends & Ceilings (Do Not Retry)
 
@@ -25,4 +27,8 @@ Before adding code when AST headroom is tight, reclaim AST with `COVERAGE` + `co
 
 ## Commit & Push
 
-After changing any file in this folder, commit and push straight to `main`, following `.claude/skills/commit-and-push/SKILL.md`. Never commit, diff, or touch `save.json`.
+Repo: `github.com/u9g/the-farmer-was-replaced` (`main`). After every verified change, commit and push straight to `main` in the same turn (no feature branches/PRs):
+1. Stage only files you changed by name (never `git add -A`). Keep all scratch files in `/tmp/`.
+2. Commit with a concise message including measured delta ± SE, failure count, and AST count for `run_reset.py` edits (no AI attribution).
+3. `git push` (if rejected: `git pull --rebase && git push`), and include `https://github.com/u9g/the-farmer-was-replaced/commit/<sha>` in your reply.
+4. **Never touch `save.json` or `__builtins__.py` with git**, and keep `.git` as a pointer file if in a live game save folder. Prefer existing simulator flags (`--trace`, `--profile`, `reset.py`) over adding new helper scripts.
