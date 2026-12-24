@@ -12873,9 +12873,12 @@ impl Compiler {
     fn branch(&mut self, node: &Rc<Node>, looping: bool, depth: u32) {
         let np = Rc::as_ptr(node);
         self.eb(np, depth);
-        let wait_name = if looping { busy_wait_name(node) } else { None };
-        let items_spin = looping && wait_name.is_none() && is_items_spin(node);
-        if looping && wait_name.is_none() && !items_spin {
+        // (COMPUTE_LINES: the passes of a loop whose factor changes on the way are all run)
+        let even = !looping || !cln_on() || !cln_file(&node.file.name)
+            || cln_uniform(&node.file, &**node, cln_entry(node.file.line_of(node.word_start)));
+        let wait_name = if looping && even { busy_wait_name(node) } else { None };
+        let items_spin = looping && even && wait_name.is_none() && is_items_spin(node);
+        if looping && even && wait_name.is_none() && !items_spin {
             register_clock_loop(node);
         }
         let lit = is_literal_node(&node.slots[0]);
@@ -12920,7 +12923,7 @@ impl Compiler {
                 if lit_k.is_none() {
                     self.emit(Op::WaitPre(np, items_spin));
                 }
-            } else {
+            } else if even {
                 self.emit(Op::PassMark(np));
             }
             match lit_k {
@@ -13437,10 +13440,10 @@ fn cfn_noskip() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("TFWR_NOSKIP").map_or(false, |v| !v.is_empty() && v != "0"))
 }
-/// COMPUTE_FN, COMPUTE_FN_MODULE and COMPUTE_FN_MAIN as set (part of the compiled program's keys)
+/// COMPUTE_FN, COMPUTE_FN_MODULE, COMPUTE_FN_MAIN and COMPUTE_LINES as set (part of the compiled program's keys)
 fn cfn_env() -> String {
     let g = |k: &str| std::env::var(k).map_or("-".to_string(), |v| format!("={}", v));
-    format!("{}|{}|{}", g("COMPUTE_FN"), g("COMPUTE_FN_MODULE"), g("COMPUTE_FN_MAIN"))
+    format!("{}|{}|{}|{}", g("COMPUTE_FN"), g("COMPUTE_FN_MODULE"), g("COMPUTE_FN_MAIN"), g("COMPUTE_LINES"))
 }
 fn cfn_main_only() -> bool {
     static CFN_MAIN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -13480,9 +13483,11 @@ fn cfn_update(st: &StRef, vm: &Vm) {
 // COMPUTE_LINES=start-end:factor[,...]: per-line compute what-if. Not in the game. Interpreter
 // ops and 1-tick reads whose current node (the statement or expression the op belongs to, as an
 // error message would name it) starts on a line in [start, end] cost `factor` times their ticks;
-// node-less ops (jumps, pops, the `for` step) count toward the last node run before them. The first
+// node-less ops (jumps, pops, the `for` step) count toward the last node run before them, those right
+// after a call returns (the branch of `if f():`) toward the call. The first
 // matching range wins; it multiplies any COMPUTE_FN factor. COMPUTE_FN_MODULE=mod limits it to
-// nodes in mod.py. Unset: no change at all.
+// nodes in mod.py. Unset: no change at all. Both executors do it: the fast one with the switch points
+// of COMPUTE_FN (FnCompiler::cln_to), which is why cfn_on() holds too.
 static CLN: std::sync::OnceLock<Vec<(usize, usize, f64)>> = std::sync::OnceLock::new();
 static CLN_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 fn cln_init() {
@@ -13498,12 +13503,14 @@ fn cln_init() {
             let a: usize = a.trim().parse().unwrap_or_else(|_| bad());
             let b: usize = b.trim().parse().unwrap_or_else(|_| bad());
             let f: f64 = f.trim().parse().unwrap_or_else(|_| bad());
-            v.push((a, b, f));
+            // (whole 2^-20ths, as in cfn_init)
+            v.push((a, b, (f * CFN_ONE as f64).round() / CFN_ONE as f64));
         }
     }
     if !v.is_empty() {
         eprintln!("COMPUTE_LINES what-if: {:?}", v);
         CLN_ON.store(true, std::sync::atomic::Ordering::Relaxed);
+        CFN_ON.store(true, std::sync::atomic::Ordering::Relaxed);
         set_charge_slow();
     }
     let _ = CLN.set(v);
@@ -13512,28 +13519,44 @@ fn cln_init() {
 fn cln_on() -> bool {
     CLN_ON.load(std::sync::atomic::Ordering::Relaxed)
 }
+/// COMPUTE_LINES covers this file
+fn cln_file(name: &str) -> bool {
+    CFN_MOD.get().unwrap().as_ref().is_none_or(|m| name == m.as_str())
+}
+/// COMPUTE_LINES: the first entry (from 1) that covers this line (of a covered file), 0: none
+fn cln_entry(line: usize) -> i32 {
+    CLN.get().unwrap().iter().position(|(a, b, _)| line >= *a && line <= *b).map_or(0, |i| i as i32 + 1)
+}
+/// COMPUTE_LINES: whether all of `node` (of a covered file) is under entry e
+fn cln_uniform<N: AstNode>(file: &FileInfo, node: &N, e: i32) -> bool {
+    cln_entry(file.line_of(node.word_start())) == e && (0..node.num_slots()).all(|i| cln_uniform(file, node.slot(i), e))
+}
+/// COMPUTE_LINES: the factor of node n
+fn cln_node_factor(n: *const Node) -> f64 {
+    let Some(nd) = (unsafe { n.as_ref() }) else { return 1.0 };
+    if !cln_file(&nd.file.name) {
+        return 1.0;
+    }
+    match cln_entry(nd.file.line_of(nd.word_start)) {
+        0 => 1.0,
+        e => CLN.get().unwrap()[e as usize - 1].2,
+    }
+}
+/// the factor this drone's interpreter ops have now: COMPUTE_FN's, times COMPUTE_LINES's
+fn cfn_factor_now(s: &PState) -> f64 {
+    if !cln_on() {
+        return s.cfn_scale;
+    }
+    let n = s.current_executing_node;
+    s.cfn_scale * if n == s.cln_node { s.cln_f } else { cln_node_factor(n) }
+}
 /// ops * (COMPUTE_FN factor * the current node's COMPUTE_LINES factor), the fraction carried
 #[inline(never)]
 fn cln_scaled(s: &mut PState, ops: f64) -> f64 {
     let n = s.current_executing_node;
     if n != s.cln_node {
         s.cln_node = n;
-        s.cln_f = 1.0;
-        if let Some(nd) = unsafe { n.as_ref() } {
-            let in_mod = match CFN_MOD.get().unwrap() {
-                Some(m) => nd.file.name == m.as_str(),
-                None => true,
-            };
-            if in_mod {
-                let l = nd.file.line_of(nd.word_start);
-                for (a, b, f) in CLN.get().unwrap().iter() {
-                    if l >= *a && l <= *b {
-                        s.cln_f = *f;
-                        break;
-                    }
-                }
-            }
-        }
+        s.cln_f = cln_node_factor(n);
     }
     let x = s.cfn_scale * s.cln_f;
     if x == 1.0 || ops == 0.0 {
@@ -13892,6 +13915,12 @@ fn vm_loop(st: &StRef, vm: &mut Vm) -> Res {
         let depth_off = vm.frames[fi].depth_off;
         let mut pc = vm.frames[fi].pc;
         let ops = &code.ops;
+        if cln_on() && pc >= 4 {
+            // back from a call: what the caller does before its next node is on the call's line
+            if let (Op::TakeRv, Op::CallA(n, _)) = (&ops[pc - 1], &ops[pc - 4]) {
+                stm(st).current_executing_node = *n;
+            }
+        }
         macro_rules! stop {
             ($next:expr) => {{
                 vm.frames[fi].pc = $next;
@@ -14259,7 +14288,10 @@ fn vm_loop(st: &StRef, vm: &mut Vm) -> Res {
                     let v = std::mem::replace(&mut stm(st).module_state.return_value, V::None);
                     push_or_store!(v);
                 }
-                Op::AndOr(_, is_and, end) => {
+                Op::AndOr(n, is_and, end) => {
+                    if cln_on() {
+                        stm(st).current_executing_node = n;
+                    }
                     let lhs = vm.stack.last().unwrap();
                     let t = is_true_value(lhs)?;
                     if (is_and && !t) || (!is_and && t) {
@@ -15068,6 +15100,9 @@ fn vm_cold(op: Op, st: &StRef, vm: &mut Vm, fi: usize, code: &Code, depth_off: u
                         return Err(Ctrl::Err(err("error_for_requires_iterable", &[nice_el(&iterable)])));
                     }
                     vm.iters.push(PyIter::new(&iterable));
+                    if cln_on() {
+                        stm(st).current_executing_node = n;
+                    }
                     if charge(st, OPERATION_OPS) {
                         stop!(*pc);
                     }
@@ -29568,7 +29603,7 @@ impl Sim {
     /// COMPUTE_FN: some drone runs at a factor other than 1 now. Only then do the wakes look at apply
     /// rounds; else they decide as in a run without COMPUTE_FN.
     fn cfn_scaled_now(&self) -> bool {
-        self.execution.as_ref().is_some_and(|ex| ex.states.iter().flatten().any(|s| s.borrow().cfn_scale != 1.0))
+        self.execution.as_ref().is_some_and(|ex| ex.states.iter().flatten().any(|s| cfn_factor_now(&s.borrow()) != 1.0))
     }
     /// COMPUTE_FN: the apply round a drone's pending read at op count q comes in: the round after
     /// the last one when it was put there at the op count of that one (cfn_start), else the first
@@ -29685,7 +29720,7 @@ impl Sim {
                 continue;
             }
             let b = ex.states[si].as_ref().unwrap().borrow();
-            if b.cfn_scale != 1.0 {
+            if cfn_factor_now(&b) != 1.0 {
                 // COMPUTE_FN: a pass of a scaled drone has no fixed op count; every one is run
                 limit = limit.min(*b.op());
                 write_flags(b.flagp, b.fbitp, si, f | F_LONLY);
@@ -37828,7 +37863,7 @@ mod run_cache {
     const REPORT_ONLY_VARS: &[&str] = &["LB_ALL_RUNS", "PHASE_DIFF", "STOCK_PRICE", "UNLOCK_TSV"];
     /// Variables that change the run itself and are part of the run-cache key.
     const KEYED_VARS: &[&str] =
-        &["COMPUTE_FN", "COMPUTE_FN_MAIN", "COMPUTE_FN_MODULE", "GIVE_AT", "GIVE_MODULE", "TFWR_MAX_RUN_S"];
+        &["COMPUTE_FN", "COMPUTE_FN_MAIN", "COMPUTE_FN_MODULE", "COMPUTE_LINES", "GIVE_AT", "GIVE_MODULE", "TFWR_MAX_RUN_S"];
 
     struct Global {
         on: bool,
@@ -39583,6 +39618,11 @@ mod fast_exec {
     /// Factors so small that a drone can reach 1000 resumes at one op count (where the reference's
     /// Execute pass ends for it) stay on the reference path.
     fn cfn_fast_ok() -> bool {
+        if cln_on() {
+            // (not both at once: the product of two factors is no whole number of 2^-20ths)
+            return CFN.get().is_some_and(|v| v.is_empty())
+                && CLN.get().is_some_and(|v| v.len() <= 200 && v.iter().all(|e| e.2 >= 0.02 && e.2 <= 1000.0));
+        }
         CFN.get().is_some_and(|v| v.len() <= 32 && v.iter().all(|e| e.1 >= 0.02 && e.1 <= 1000.0))
     }
 
@@ -39602,7 +39642,6 @@ mod fast_exec {
             && !tick_on()
             && !crit_tick_on()
             && !(cfn_on() && !cfn_fast_ok())
-            && !cln_on()
             && !ac_on()
             && !act_waste_on()
             && !tr_on()
@@ -48084,7 +48123,17 @@ mod fast_exec {
         line_hint: (usize, usize, u32),
         /// COMPUTE_FN: 0 = names no entry, 1 = only `:any` ones, 2 = one without `:any`
         cfn: u8,
+        /// COMPUTE_LINES covers this file
+        cln: bool,
+        /// COMPUTE_LINES: the entry (from 1; 0 = none) whose factor holds here, or CLN_ANY / CLN_DEAD
+        lsw: i32,
+        /// `lsw` at each instruction
+        lsw_at: Vec<i32>,
     }
+
+    /// FnCompiler::lsw: it depends on the way here; no way leads here
+    const CLN_ANY: i32 = -1;
+    const CLN_DEAD: i32 = -2;
 
     impl<'a, 'tree, N: AstNode> FnCompiler<'a, 'tree, N> {
         fn new(pb: &'a mut ProgBuilder<'tree, N>, fid: u32) -> FnCompiler<'a, 'tree, N> {
@@ -48104,8 +48153,12 @@ mod fast_exec {
                     }
                 }
             }
+            let cln = cln_on() && cln_file(&pb.file.name);
             FnCompiler {
                 cfn,
+                cln,
+                lsw: 0,
+                lsw_at: Vec::new(),
                 pb,
                 fid,
                 insts: Vec::new(),
@@ -48157,6 +48210,9 @@ mod fast_exec {
                 }
                 ln as u32
             };
+            if self.cln {
+                self.cln_to(cln_entry(ln as usize));
+            }
             if ln != self.last_line {
                 self.last_line = ln;
                 let pc = self.insts.len() as u32;
@@ -48186,6 +48242,31 @@ mod fast_exec {
             let t = self.alloc_temp();
             self.emit(FInst::CallBuiltin(t, B_TAP, kind, 0, 0));
             self.temp_top = mark;
+            // (`kind` is where a call has its first argument's register: it must be one)
+            self.max_regs = self.max_regs.max(kind + 1);
+        }
+
+        /// COMPUTE_LINES: entry e's factor holds from here on. A function begins and ends, and calls
+        /// others, with none (0).
+        fn cln_to(&mut self, e: i32) {
+            if self.lsw != e {
+                if self.lsw != CLN_DEAD {
+                    self.cfn_switch(CLN_SW_LINE + e as u16);
+                }
+                self.lsw = e;
+            }
+        }
+        /// before and after a call instruction (`e`: cln_call's result)
+        fn cln_call(&mut self) -> i32 {
+            if self.cln && self.lsw != 0 {
+                self.cfn_switch(CFN_SW_CALL);
+            }
+            self.lsw
+        }
+        fn cln_back(&mut self, e: i32) {
+            if self.cln && e != 0 {
+                self.cfn_switch(CLN_SW_LINE + e as u16);
+            }
         }
 
         #[inline(always)]
@@ -48206,10 +48287,26 @@ mod fast_exec {
         #[inline(always)]
         fn emit(&mut self, inst: FInst) -> usize {
             self.insts.push(inst);
+            if self.cln {
+                self.lsw_at.push(self.lsw);
+                if matches!(inst, FInst::Jump(_) | FInst::BrkCont(_) | FInst::Return(_)) {
+                    self.lsw = CLN_DEAD;
+                }
+            }
             self.insts.len() - 1
         }
 
         fn patch(&mut self, at: usize, target: u32) {
+            if self.cln {
+                // (every forward jump is patched right where it lands)
+                debug_assert_eq!(target, self.here());
+                let from = self.lsw_at[at];
+                if self.lsw == CLN_DEAD {
+                    self.lsw = from;
+                } else if from != CLN_DEAD && from != self.lsw {
+                    self.lsw = CLN_ANY;
+                }
+            }
             match &mut self.insts[at] {
                 FInst::Jump(t)
                 | FInst::JumpIfFalseCharge(_, t)
@@ -48743,6 +48840,9 @@ mod fast_exec {
             if let NK::Value(name) = inner.kind() {
                 if self.is_unshadowed_dir(name).is_none() {
                     if let VarLoc::Local(lid) = self.resolve_var(name) {
+                        if self.cln {
+                            self.note_node(inner.word_start());
+                        }
                         if let Some(&vl) = self.taint_item_var_nodes.get(&inner.ptr_id()) {
                             self.emit(FInst::ItemVarUse(vl));
                         }
@@ -49218,6 +49318,7 @@ mod fast_exec {
                         }
                     }
                     let next_pc = self.here();
+                    let head = self.lsw;
                     let simple_local = if range_spec {
                         match node.slot(2).kind() {
                             NK::Value(v) => match self.resolve_var(v) {
@@ -49246,6 +49347,7 @@ mod fast_exec {
                         self.patch(c, tail);
                     }
                     self.note_node(npos);
+                    self.pb.unsupported |= self.lsw != head;
                     self.emit(FInst::Jump(next_pc));
                     let brk = self.here();
                     for b in brks {
@@ -49326,6 +49428,7 @@ mod fast_exec {
                     if node.num_slots() > 0 {
                         let r = self.expr_reg(node.slot(0));
                         self.note_node(npos);
+                        if self.cln { self.cln_to(0); }
                         if self.cfn != 0 { self.cfn_switch(CFN_SW_EXIT); }
                         self.emit(FInst::Return(r));
                     } else {
@@ -49333,6 +49436,7 @@ mod fast_exec {
                         if self.cfn != 0 { self.cfn_switch(CFN_SW_EXIT); }
                         self.emit(FInst::LoadConst(r, VAL_NONE));
                         self.note_node(npos);
+                        if self.cln { self.cln_to(0); }
                         self.emit(FInst::Return(r));
                     }
                     self.temp_top = mark;
@@ -49471,9 +49575,11 @@ mod fast_exec {
                 self.has_loop = true;
             }
             let npos = node.word_start();
-            let wait_name = if looping { ast_busy_wait_name(node) } else { None };
-            let items_spin = looping && wait_name.is_none() && ast_is_items_spin(node);
-            let loop_id = if looping && wait_name.is_none() && !items_spin && self.fid != 0 {
+            // (COMPUTE_LINES: the passes of a loop whose factor changes on the way are all run)
+            let even = !looping || !self.cln || cln_uniform(self.pb.file, node, self.lsw);
+            let wait_name = if looping && even { ast_busy_wait_name(node) } else { None };
+            let items_spin = looping && even && wait_name.is_none() && ast_is_items_spin(node);
+            let loop_id = if looping && even && wait_name.is_none() && !items_spin && self.fid != 0 {
                 let (has_pure, has_gt_assign, written) = self.analyze_while_loop(node);
                 if has_pure {
                     let id = self.pass_loops.len() as u32;
@@ -49511,6 +49617,7 @@ mod fast_exec {
                 None => self.emit_cond_first(node.slot(0), items_spin),
             };
             let body_pc = self.here();
+            let head = self.lsw;
             if looping {
                 self.loops.push((Vec::new(), Vec::new()));
             }
@@ -49538,6 +49645,7 @@ mod fast_exec {
                 }
                 match lit {
                     Some(true) => {
+                        self.pb.unsupported |= self.lsw != head;
                         self.emit(FInst::Jump(body_pc));
                     }
                     Some(false) => {
@@ -49545,6 +49653,7 @@ mod fast_exec {
                     }
                     None => {
                         jf_later = Some(self.emit_loop_cond(node.slot(0), body_pc, items_spin));
+                        self.pb.unsupported |= self.lsw != head;
                     }
                 }
                 to_end = brks;
@@ -49915,7 +50024,9 @@ mod fast_exec {
                             };
                             self.note_node(npos);
                             if self.cfn == 2 { self.cfn_switch(CFN_SW_CALL); }
+                            let e = self.cln_call();
                             self.emit(FInst::CallGlobal(dst, gid, arg_start, argc));
+                            self.cln_back(e);
                             if self.cfn == 2 { self.cfn_switch(CFN_SW_BACK); }
                             self.temp_top = mark;
                             return;
@@ -49943,7 +50054,9 @@ mod fast_exec {
                     };
                     self.note_node(npos);
                     if self.cfn == 2 { self.cfn_switch(CFN_SW_CALL); }
+                    let e = self.cln_call();
                     self.emit(FInst::CallDyn(dst, r_fn, arg_start, argc, static_local));
+                    self.cln_back(e);
                     if self.cfn == 2 { self.cfn_switch(CFN_SW_BACK); }
                     self.temp_top = mark;
                 }
@@ -49962,7 +50075,10 @@ mod fast_exec {
                     for i in 0..nels {
                         self.expr(seq.slot(i), base + i as u16);
                     }
-                    self.note_node(npos);
+                    // (COMPUTE_LINES: the reference charges it to the last element)
+                    if !self.cln {
+                        self.note_node(npos);
+                    }
                     match node.kind() {
                         NK::List => { self.emit(FInst::MkList(dst, base, nels as u16)); }
                         NK::Tuple => { self.emit(FInst::MkTuple(dst, base, nels as u16)); }
@@ -51481,10 +51597,12 @@ mod fast_exec {
                         fc.emit(FInst::Mov(param_lid, tmp));
                     }
                     fc.temp_top = mark;
+                    if fc.cln { fc.cln_to(0); }
                 }
                 default_entry_pcs.push(fc.here());
                 if fc.cfn != 0 { fc.cfn_switch(CFN_SW_ENTER); }
                 fc.block(fnode.slot(0));
+                if fc.cln { fc.cln_to(0); }
                 if fc.cfn != 0 { fc.cfn_switch(CFN_SW_EXIT); }
                 fc.emit(FInst::ReturnNone);
             }
@@ -126837,6 +126955,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
     const CFN_SW_EXIT: u16 = 1; // it is about to return
     const CFN_SW_CALL: u16 = 2; // the next instruction calls (functions named without `:any`)
     const CFN_SW_BACK: u16 = 3; // that call is back
+    const CLN_SW_LINE: u16 = 16; // + e: COMPUTE_LINES, entry e's (from 1) factor holds from here, 0: none
     const CFN_SHIFT: u32 = CFN_ONE.trailing_zeros();
 
     /// A scaled drone moved over whole passes of a wait: from pass 0 at `u0` to pass `jn`, `p` of its
@@ -127051,6 +127170,8 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         };
         let mut cost = 0i64;
         let n2 = match kind {
+            CLN_SW_LINE => CFN_ONE,
+            e if e > CLN_SW_LINE => (CLN.get().unwrap()[(e - CLN_SW_LINE) as usize - 1].2 * CFN_ONE as f64).round() as i64,
             CFN_SW_EXIT => cfn_factor(cfn_fns(prog), d, len - 1, true),
             CFN_SW_CALL => {
                 // a user function runs unscaled; the call itself is charged here, scaled, and taken
@@ -127068,7 +127189,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                     return;
                 }
                 cost = !is_static as i64;
-                cfn_factor(cfn_fns(prog), d, len, false)
+                if cln_on() { CFN_ONE } else { cfn_factor(cfn_fns(prog), d, len, false) }
             }
             _ => cfn_factor(cfn_fns(prog), d, len, true),
         };
@@ -135886,8 +136007,10 @@ Per function: COMPUTE_FN=mixed_ham:0.5 scales interpreter work (not actions or f
 function is the drone's innermost frame (name:0.5:any: anywhere on its call stack; several
 entries comma-separated); with COMPUTE_FN_MODULE=run_reset_cf it applies only to a renamed copy
 run_reset_cf.py given after the original, so the paired line is that function's compute ceiling.
-COMPUTE_LINES=4500-4620:0,4700-4710:0.5 does the same for ops whose node starts on a line in those
-ranges (node-less ops count toward the last node run; also limited by COMPUTE_FN_MODULE).
+COMPUTE_LINES=4500-4620:0.05,4700-4710:0.5 does the same for ops whose node starts on a line in those
+ranges (node-less ops count toward the last node run, or after a call returns toward the call; also
+limited by COMPUTE_FN_MODULE). Factors 0.02..1000 of one of the two are as fast as a plain run; 0, or
+both variables at once, about 10x slower.
 
 --until megafarm (or --until expand=4) ends a leaderboard run the moment that unlock reaches that
 level and scores the run by that time, to compare changes to one part of a long run (a fastest
@@ -136135,12 +136258,12 @@ fn main() {
     let _pure_stats_guard = PureStatsGuard;
     sampler::start();
     cfn_init();
+    cln_init();
     check::init();
     if check::probes_on() && cfn_on() {
-        eprintln!("TFWR_PROBES does not work together with COMPUTE_FN");
+        eprintln!("TFWR_PROBES does not work together with COMPUTE_FN or COMPUTE_LINES");
         std::process::exit(2);
     }
-    cln_init();
     ac_init();
     if let Ok(p) = std::env::var("COVERAGE") {
         if !p.is_empty() {
