@@ -85,7 +85,7 @@ reruns the same seeds with one thing 20% better each time (every tick, interpret
 growth, each item's share of unlock costs) and ranks what each would save:
 
 ```
-cargo +nightly -Zscript path/to/tfwr_sim.rs run_reset_lb.py --seed 1 --seeds 8 --profile --whatif
+cargo +nightly -Zscript path/to/tfwr_sim.rs run_reset.py --leaderboard fastest_reset --seed 1 --seeds 8 --sync --profile --audit --whatif
 ```
 
 ## Reading the output
@@ -120,16 +120,9 @@ Checked against the running game for cactus: the same 524,288 cactus per harvest
 4. Over 20.5 minutes the game made 39 harvests (31.5 s per cycle, 997k cactus/min), and the
 simulator gave 31.8 s and 990k/min. Other crops have not been checked against the game yet.
 
-[`watch_save.py`](.claude/skills/tfwr-sim/watch_save.py) measures the real per-minute rate from
-the save file while the game runs:
-
-```
-python path/to/watch_save.py <save folder> 10 cactus pumpkin
-```
-
 The game rewrites `save.json` every 30 seconds, and the save fails if anything holds the file
-open at that moment. `watch_save.py` and the simulator open it with delete sharing so they never
-get in the way. Don't read it any other way while the game is running.
+open at that moment. The simulator opens it with delete sharing (`FILE_SHARE_DELETE`) so it never
+gets in the way. Don't read `save.json` any other way while the game is running.
 
 ## Limits
 
@@ -141,6 +134,6 @@ get in the way. Don't read it any other way while the game is running.
 - The game seeds its randomness from the clock, so no seed reproduces a particular game run.
 - `import` only finds `.py` files in the script's folder.
 
-[`SKILL.md`](.claude/skills/tfwr-sim/SKILL.md) has more detail, including the tick cost of every
-operation and notes for changing the simulator. It also makes the simulator a
-[Claude Code](https://claude.com/claude-code) skill when this folder is opened in Claude Code.
+[`tfwr-sim/SKILL.md`](.claude/skills/tfwr-sim/SKILL.md) and
+[`reset-opt/SKILL.md`](.claude/skills/reset-opt/SKILL.md) document the simulator workflow, companion
+analysis tools, and `run_reset.py` optimization playbook.

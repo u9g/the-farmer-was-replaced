@@ -4,8 +4,8 @@ simple statements / if-blocks in a line range, and screen every mutant with tfwr
 seed against the untouched script).
 
   mutsearch.py gen  BASE.py OUT.jsonl --lines A-B[,C-D...] [--kinds num,cmp,del,ifdel,iftf]
-  mutsearch.py run  BASE.py OUT.jsonl RESULTS.tsv --sim "<sim command prefix>" --args "<sim args>"
-                    [--batch 64] [--work DIR] [--only-ids file]
+  mutsearch.py run  BASE.py OUT.jsonl RESULTS.tsv [--sim "<sim command prefix>"] --args "<sim args>"
+                    [--batch 16] [--work DIR] [--only-ids file]
   mutsearch.py top  RESULTS.tsv [N] [--decided]
 With `--stop-early[=min=S,...]` in --args (see tfwr_sim --help) every mutant stops on its own once
 it is credibly worse, credibly not S seconds better, credibly better, or identical to the base on
@@ -367,9 +367,10 @@ def main():
         kinds = set((a[a.index('--kinds') + 1] if '--kinds' in a else 'num,cmp,del,ifdel,iftf').split(','))
         gen(a[2], a[3], ranges, kinds)
     elif a[1] == 'run':
-        sim = a[a.index('--sim') + 1]
+        default_sim = 'cargo +nightly -Zscript ' + os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tfwr_sim.rs')
+        sim = a[a.index('--sim') + 1] if '--sim' in a else default_sim
         args = a[a.index('--args') + 1]
-        batch = int(a[a.index('--batch') + 1]) if '--batch' in a else 64
+        batch = int(a[a.index('--batch') + 1]) if '--batch' in a else 16
         work = a[a.index('--work') + 1] if '--work' in a else '/tmp/mutwork'
         only = None
         if '--only-ids' in a:
