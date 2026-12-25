@@ -17468,6 +17468,26 @@ def play():
 					ca = c_idx[loc_ax][loc_ay]
 				else:
 					loc_ax, loc_ay = SNAKE_TILE_COORDS_PAIR[ca]
+				if k < 17:
+					while k < 17:
+						ch = (ch + 1) % 256
+						move(nxm[ch])
+						u += 1
+						ap(u)
+						if ch == ca:
+							k += 1
+							nxt = measure()
+							if not nxt:
+								done = True
+								break
+							loc_ax, loc_ay = nxt
+							ca = c_idx[loc_ax][loc_ay]
+					if done:
+						break
+					while u >= 1792:
+						u -= 1536
+						for loc_q in range(len(ch_h) - k - 1, len(ch_h)):
+							ch_h[loc_q] -= 1536
 				while True:
 					n_ch = len(ch_h)
 					if u >= 1792:
@@ -17499,7 +17519,7 @@ def play():
 								sm2_k = sm2 - k
 								t_hs, low, low_hs, hs_ap, l_oc, m, room, p3f, qb1, ax, ay = k, t + 1 - k, 1, l_hs.append, p4_oc, 0, sm2_k, False, -1, loc_ax, loc_ay
 							break
-						if ca_m >= ch_h[tt + 10]:
+						if ca_m >= ch_h[tt + 13]:
 							found = dino_find_dip(ch, ca, ca_m, ub, tail, tt, n_ch, ch_h, k, dch, dca, g_pr)
 							if found:
 								legs, rejoin_u, u_min = found
@@ -17566,51 +17586,50 @@ def play():
 							else:
 								e = tu[u]
 							t16 = tt + 16
-							if t16 < n_ch:
-								while ca_m >= ch_h[t16]:
-									for tail in ch_h[tt:t16]:
-										nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
-										if k_sd2 >= tail:
-											move(d_nx)
-											u = k_u1
-											e = e1
-										elif tail <= k_sw2m:
-											move(d_sw2)
-											u = k_st2
-											e = e2
-										elif k_sd1 < tail:
-											move(d_sw1)
-											u = k_st1
-											e = e3
-										else:
-											move(d_nx)
-											u = k_u1
-											e = e1
-										ap(u)
-									tt = t16
-									t16 += 16
-								if ca_m >= ch_h[tt + 7]:
-									t8 = tt + 8
-									for tail in ch_h[tt:t8]:
-										nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
-										if k_sd2 >= tail:
-											move(d_nx)
-											u = k_u1
-											e = e1
-										elif tail <= k_sw2m:
-											move(d_sw2)
-											u = k_st2
-											e = e2
-										elif k_sd1 < tail:
-											move(d_sw1)
-											u = k_st1
-											e = e3
-										else:
-											move(d_nx)
-											u = k_u1
-											e = e1
-										ap(u)
-									tt = t8
+							while ca_m >= ch_h[t16]:
+								for tail in ch_h[tt:t16]:
+									nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
+									if k_sd2 >= tail:
+										move(d_nx)
+										u = k_u1
+										e = e1
+									elif tail <= k_sw2m:
+										move(d_sw2)
+										u = k_st2
+										e = e2
+									elif k_sd1 < tail:
+										move(d_sw1)
+										u = k_st1
+										e = e3
+									else:
+										move(d_nx)
+										u = k_u1
+										e = e1
+									ap(u)
+								tt = t16
+								t16 += 16
+							if ca_m >= ch_h[tt + 7]:
+								t8 = tt + 8
+								for tail in ch_h[tt:t8]:
+									nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
+									if k_sd2 >= tail:
+										move(d_nx)
+										u = k_u1
+										e = e1
+									elif tail <= k_sw2m:
+										move(d_sw2)
+										u = k_st2
+										e = e2
+									elif k_sd1 < tail:
+										move(d_sw1)
+										u = k_st1
+										e = e3
+									else:
+										move(d_nx)
+										u = k_u1
+										e = e1
+									ap(u)
+								tt = t8
 							tail = ch_h[tt]
 						else:
 							nd = n_ch < dip_exp
@@ -17639,21 +17658,30 @@ def play():
 							ap(u)
 							tt += 1
 							tail = ch_h[tt]
-					else:
-						nd = n_ch < dip_exp
-						if not nd:
+						if nd:
+							ca250 = ca_u - 250
+							if tail <= ca250:
+								q = u
+								for q in range(u + 1, ca_u):
+									move(nxm[q])
+									ap(q)
+									tt += 1
+									if ch_h[tt] > ca250:
+										break
+								u = q
 							e = tu[u]
-					if nd:
-						ca250 = ca_u - 250
-						if tail <= ca250:
-							q = u
-							for q in range(u + 1, ca_u):
-								move(nxm[q])
-								ap(q)
-								tt += 1
-								if ch_h[tt] > ca250:
-									break
-							u = q
+					else:
+						if n_ch < dip_exp:
+							ca250 = ca_u - 250
+							if tail <= ca250:
+								q = u
+								for q in range(u + 1, ca_u):
+									move(nxm[q])
+									ap(q)
+									tt += 1
+									if ch_h[tt] > ca250:
+										break
+								u = q
 						e = tu[u]
 					nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
 					while True:
