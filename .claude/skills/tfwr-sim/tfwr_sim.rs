@@ -9755,6 +9755,9 @@ fn check_inc_slow(st: &StRef, ops: f64) -> bool {
     } else {
         ops
     };
+    if cpath::on() && ops > 0.0 {
+        cpath::tick(s, ops);
+    }
     if (tick_on() || crit_tick_on()) && ops > 0.0 {
         tick_record(s, ops);
     }
@@ -11375,6 +11378,654 @@ fn tick_harvest() {
             }
             let _ = std::fs::write(&agg.path, o);
         }
+    }
+}
+
+// CRIT_PATH=<out.tsv>: what the run time would lose if compute were (almost) free, for all lines and
+// groups of lines from one run per seed (use one script; `reset.py marginal` does it). The reference
+// notes every side effect with the compute ticks by line before it, and for every read which side
+// effect wrote what it saw and when (a harvest or use_item for num_items, a plant for a grown crop, a
+// use_item for a moved treasure, a drone's end for wait_for). From that, per run:
+//   group rows: the whole run is timed again with the group's compute at CRIT_FACTOR (0.02): an event
+//     comes after its drone's one before, and where it ended a wait, no earlier than what it waited for
+//     (replay). CRIT_GROUPS=<file> has a group per line, "start<TAB>end<TAB>name" (same name: one group).
+//   line rows: compute on the critical path, walked back from the end, times 1 - factor (walk).
+// First-order in the game: the same events in the same order. What it cannot see: a crop not yet ripe on
+// a quicker visit (mixed_ham: about 2x too much), more items made in time a drone has to spare.
+mod cpath {
+    use super::*;
+    static ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    /// the report's path
+    static DIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    #[inline(always)]
+    pub fn on() -> bool {
+        ON.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    pub fn init() {
+        if let Ok(p) = std::env::var("CRIT_PATH") {
+            if !p.is_empty() {
+                let _ = DIR.set(p);
+                let bad = |m: String| -> ! {
+                    eprintln!("CRIT_GROUPS: {}", m);
+                    std::process::exit(2)
+                };
+                let (mut groups, mut names) = (Vec::new(), Vec::<String>::new());
+                if let Some(f) = std::env::var("CRIT_GROUPS").ok().filter(|f| !f.is_empty()) {
+                    let t = std::fs::read_to_string(&f).unwrap_or_else(|e| bad(format!("{}: {}", f, e)));
+                    let mut ids = HashMap::new();
+                    for l in t.lines().filter(|l| !l.is_empty()) {
+                        let v: Vec<&str> = l.split('\t').collect();
+                        let (a, b) = match (v.first().and_then(|x| x.parse::<usize>().ok()), v.get(1).and_then(|x| x.parse::<usize>().ok())) {
+                            (Some(a), Some(b)) if v.len() == 3 && a <= b && b < 1 << 24 => (a, b),
+                            _ => bad(format!("expected start<TAB>end<TAB>name, got {}", l)),
+                        };
+                        let k = *ids.entry(v[2].to_string()).or_insert_with(|| {
+                            names.push(v[2].to_string());
+                            names.len() - 1
+                        });
+                        groups.push((a, b, k));
+                    }
+                }
+                let f: f64 = std::env::var("CRIT_FACTOR").map_or(0.02, |x| x.parse().unwrap_or_else(|_| bad(format!("CRIT_FACTOR: {} is not a number", x))));
+                *AGG.lock().unwrap() = Some(Agg { groups, names, cut: (1.0 - f) as f32, runs: BTreeMap::new(), lines: HashMap::new() });
+                ON.store(true, std::sync::atomic::Ordering::Relaxed);
+                set_charge_slow();
+            }
+        }
+    }
+    const NO: u32 = u32::MAX;
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Ev {
+        t0: f64,
+        t1: f64,
+        rel_t: f64,
+        prev: u32,
+        rel: u32,
+        prev_read: u32,
+        item0: u32,
+        line: u32,
+        opd: f32,
+        slot: u16,
+        kind: u8,
+        flags: u8,
+        src: u32,
+        rel2: u32,
+    }
+    #[derive(Clone, Default)]
+    struct Slot {
+        last: u32,
+        last_act: u32,
+        reads: Vec<((usize, u64, u32), u32, [u64; 3])>,
+        pend: Vec<(usize, f64)>,
+        awaiting: usize,
+    }
+    #[derive(Default)]
+    struct Rec {
+        ev: Vec<Ev>,
+        items: Vec<(u32, f32)>,
+        slots: Vec<Option<Slot>>,
+        lines: HashMap<usize, u32>,
+        files: Vec<String>,
+        cell_w: Vec<u32>,
+        cell_g: Vec<(f64, u32)>,
+        pump_g: (f64, u32),
+        up: Vec<u32>,
+        dn: Vec<u32>,
+        maze_w: [(f64, u32); 4],
+        region_w: u32,
+        unlock_w: u32,
+        term_w: u32,
+        spawn_w: u32,
+        term_h: HashMap<usize, u32>,
+        before: Vec<f64>,
+        cell_ev: usize,
+        op0: f64,
+        apple: usize,
+        fresh: bool,
+    }
+    thread_local! {
+        static REC: RefCell<Rec> = RefCell::new(Rec::default());
+    }
+    fn line(r: &mut Rec, n: usize) -> u32 {
+        let files = &mut r.files;
+        // (the file's number in the top byte; 255: none)
+        *r.lines.entry(n).or_insert_with(|| match unsafe { (n as *const Node).as_ref() } {
+            Some(nd) => {
+                let i = files.iter().position(|f| *f == nd.file.name).unwrap_or_else(|| {
+                    files.push(nd.file.name.to_string());
+                    files.len() - 1
+                });
+                (i.min(254) as u32) << 24 | nd.file.line_of(nd.word_start) as u32
+            }
+            None => 255 << 24,
+        })
+    }
+    fn reset(r: &mut Rec) {
+        *r = Rec {
+            cell_w: vec![NO; 4096], cell_g: vec![(-1.0, NO); 4096], pump_g: (-1.0, NO), up: vec![NO; 64], dn: vec![NO; 64],
+            maze_w: [(-1.0, NO); 4], apple: usize::MAX, region_w: NO, unlock_w: NO, term_w: NO, spawn_w: NO, fresh: true, ..Default::default()
+        };
+    }
+    #[inline(never)]
+    pub fn tick(s: &PState, ops: f64) {
+        REC.with(|r| {
+            let mut r = r.borrow_mut();
+            if !r.fresh { reset(&mut r); }
+            let di = s.drone_id as usize;
+            if r.slots.len() <= di { r.slots.resize_with(di + 1, || None); }
+            let n = s.current_executing_node as usize;
+            let sl = r.slots[di].get_or_insert_with(|| Slot { last: NO, last_act: NO, ..Default::default() });
+            match sl.pend.last_mut() {
+                Some(l) if l.0 == n => l.1 += ops,
+                _ => sl.pend.push((n, ops)),
+            }
+        });
+    }
+    pub fn grown(x: i32, y: i32, pumpkin: bool, now: i64) {
+        REC.with(|r| {
+            let mut r = r.borrow_mut();
+            if !r.fresh || x < 0 || y < 0 || x > 63 || y > 63 { return; }
+            let c = (x + 64 * y) as usize;
+            let w = (dur_seconds(now), r.cell_w[c]);
+            r.cell_g[c] = w;
+            if pumpkin { r.pump_g = w; }
+        });
+    }
+    fn kind(se: &SE) -> (u8, bool) {
+        let (c, read) = prof_cat(se);
+        let k = match se {
+            SE::CanHarvest => 20,
+            SE::GetEntityType(_) => 21,
+            SE::GetGroundType(_) => 22,
+            SE::Measure(_) => 23,
+            SE::CanMove(_) => 24,
+            SE::GetWater => 25,
+            SE::NumItems(_) => 26,
+            SE::NumUnlocked(_) => 27,
+            SE::MaxDrones => 28,
+            SE::NumDrones => 29,
+            SE::HasFinished(_) => 30,
+            SE::GetTime => 31,
+            SE::GetCompanion => 32,
+            SE::GetPosZ => 33,
+            SE::GetPosX | SE::GetPosY | SE::GetWorldSize => 34,
+            SE::GetCost(..) => 35,
+            SE::Await(_) => 40,
+            SE::Terminated => 41,
+            SE::Unlock(_) => 42,
+            SE::Clear => 43,
+            SE::SetWorldSize(_) => 44,
+            _ if read => 36,
+            _ => c,
+        };
+        (k, read)
+    }
+    fn apple(sim: &Sim, di: usize) -> Option<usize> {
+        let t = sim.drones.get(di)?.as_ref()?.hat.dino.as_ref()?.target?;
+        let b = sim.ent(t);
+        Some((b.x.max(0) as usize + 64 * b.y.max(0) as usize) & 4095)
+    }
+    pub fn before(sim: &Sim, di: usize, st: &StRef) {
+        REC.with(|r| {
+            let mut r = r.borrow_mut();
+            let r = &mut *r;
+            if !r.fresh { reset(r); }
+            if r.slots.len() <= di { r.slots.resize_with(di + 1, || None); }
+            let b = st.borrow();
+            let op = *b.op();
+            let opd = dur_seconds(sim.op_duration);
+            let mut sl = r.slots[di].take().unwrap_or_else(|| Slot { last: NO, last_act: NO, ..Default::default() });
+            let (k, read) = kind(&b.current_side_effect);
+            let node = b.current_executing_node as usize;
+            let e = r.ev.len() as u32;
+            let item0 = r.items.len() as u32;
+            for (n, o) in std::mem::take(&mut sl.pend) {
+                let l = line(r, n);
+                r.items.push((l, o as f32));
+            }
+            let t0 = dur_seconds(sim.current_time);
+            let mut ev = Ev {
+                t0, t1: t0, rel_t: -1.0, prev: sl.last, rel: NO, prev_read: NO,
+                item0, line: line(r, node), opd: opd as f32, slot: di as u16, kind: k, flags: 0, src: 0, rel2: NO,
+            };
+            if sl.awaiting != 0 {
+                if let Some(&w) = r.term_h.get(&sl.awaiting) {
+                    ev.rel = w;
+                    ev.rel_t = r.ev[w as usize].t0;
+                    ev.src = 9;
+                    ev.flags |= 16;
+                }
+                sl.awaiting = 0;
+            }
+            let (x, y) = match &b.current_side_effect {
+                SE::GetEntityType(d) | SE::GetGroundType(d) | SE::Measure(d) => sim.target_pos(di, *d),
+                _ => sim.dpos(di),
+            };
+            let _ = read;
+            r.cell_ev = (x.max(0) + 64 * y.max(0)) as usize & 4095;
+            r.op0 = op;
+            r.before.clear();
+            r.before.extend_from_slice(&sim.items[..]);
+            r.ev.push(ev);
+            sl.last = e;
+            r.slots[di] = Some(sl);
+        });
+    }
+    pub fn after(sim: &Sim, di: usize, st: &StRef) {
+        REC.with(|r| {
+            let mut r = r.borrow_mut();
+            let r = &mut *r;
+            let e = (r.ev.len() - 1) as u32;
+            let mut ev = r.ev[e as usize];
+            let b = st.borrow();
+            let k = ev.kind;
+            if k == 41 {
+                if let Some(h) = &b.drone_handle { r.term_h.insert(Rc::as_ptr(h) as usize, e); }
+                r.term_w = e;
+                r.slots[di] = None;
+                return;
+            }
+            if sim.execution.is_none() { return; }
+            let op = *b.op();
+            ev.t1 = ev.t0 + (op - r.op0).max(0.0) * ev.opd as f64;
+            let nd = if k == 43 { b.drone_id as usize } else { di };
+            let mut sl = r.slots[di].take().unwrap();
+            let c = r.cell_ev;
+            if (20..=36).contains(&k) {
+                let val = encode_read(&b.module_state.return_value).unwrap_or([9, 0, 0]);
+                let key = (k as usize, prof_read_args(&b.current_side_effect), if k <= 25 { c as u32 } else { 0 });
+                let i = match sl.reads.iter().position(|x| x.0 == key) {
+                    Some(i) => i,
+                    None => { if sl.reads.len() > 400 { sl.reads.clear(); } sl.reads.push((key, NO, val)); sl.reads.len() - 1 }
+                };
+                let (pe, pv) = (sl.reads[i].1, sl.reads[i].2);
+                ev.prev_read = pe;
+                let mut pt = -1.0;
+                if pe != NO {
+                    pt = r.ev[pe as usize].t0;
+                    if pv != val { ev.flags |= 1; }
+                    if sl.last_act == NO || pe > sl.last_act { ev.flags |= 2; }
+                }
+                if val[0] == 1 && val[1] == 1 { ev.flags |= 4; }
+                let et = |x: u32| if x == NO { -1.0 } else { r.ev[x as usize].t0 };
+                let mut best = (-1.0f64, NO, 0u32);
+                let mut cand = |t: f64, x: u32, s: u32| if x != NO && t > best.0 && t <= ev.t0 + 1e-9 { best = (t, x, s); };
+                match k {
+                    20..=25 => {
+                        cand(et(r.cell_w[c]), r.cell_w[c], 1);
+                        cand(r.cell_g[c].0, r.cell_g[c].1, 2);
+                        if k != 20 { for m in r.maze_w { cand(m.0, m.1, 3); } }
+                        if best.0 < pt - 1e-9 && ev.flags & 1 != 0 {
+                            best = (-1.0, NO, 0);
+                            let mut cand = |t: f64, x: u32, s: u32| if x != NO && t > best.0 && t <= ev.t0 + 1e-9 { best = (t, x, s); };
+                            cand(et(r.region_w), r.region_w, 4);
+                            cand(r.pump_g.0, r.pump_g.1, 5);
+                        }
+                    }
+                    26 => {
+                        let it = match &b.current_side_effect { SE::NumItems(n) => item_id(n), _ => 0 };
+                        let down = pe != NO && f64::from_bits(val[1]) < f64::from_bits(pv[1]);
+                        let w = if down { r.dn[it] } else { r.up[it] };
+                        cand(et(w), w, 6);
+                    }
+                    27 | 28 => cand(et(r.unlock_w), r.unlock_w, 7),
+                    29 => { cand(et(r.term_w), r.term_w, 8); cand(et(r.spawn_w), r.spawn_w, 10); }
+                    30 => if let SE::HasFinished(h) = &b.current_side_effect {
+                        if let Some(&w) = r.term_h.get(&(Rc::as_ptr(h) as usize)) { cand(et(w), w, 9); }
+                    },
+                    31 => { ev.src = 11; }
+                    _ => {}
+                }
+                if best.1 != NO && ev.flags & 16 == 0 { ev.rel = best.1; ev.rel_t = best.0; ev.src = best.2; }
+                sl.reads[i].1 = e;
+                sl.reads[i].2 = val;
+            } else {
+                match &b.current_side_effect {
+                    SE::Await(h) => {
+                        if b.h().awaited_drone_id >= 0 {
+                            sl.awaiting = Rc::as_ptr(h) as usize;
+                        } else {
+                            ev.flags |= 8;
+                            if let Some(&w) = r.term_h.get(&(Rc::as_ptr(h) as usize)) { ev.rel2 = w; }
+                        }
+                    }
+                    SE::SpawnDrone(_) => {
+                        if let V::Handle(h) = &b.module_state.return_value {
+                            let id = h.id as usize;
+                            r.spawn_w = e;
+                            if r.slots.len() <= id { r.slots.resize_with(id + 1, || None); }
+                            r.slots[id] = Some(Slot { last: e, last_act: e, ..Default::default() });
+                        }
+                    }
+                    _ => {}
+                }
+                if k != 12 && k != 40 { sl.last_act = e; }
+                if k == 1 && ev.flags & 16 == 0 && r.cell_g[c].1 != NO && (r.cell_w[c] == NO || r.ev[r.cell_w[c] as usize].t0 <= r.cell_g[c].0) {
+                    ev.rel = r.cell_g[c].1; ev.rel_t = r.cell_g[c].0; ev.src = 2;
+                }
+                let mut gold = false;
+                let mut region = false;
+                for i in 0..r.before.len().min(sim.items.len()) {
+                    if sim.items[i] > r.before[i] {
+                        ev.flags |= 32;
+                        r.up[i] = e;
+                        gold |= ITEM_NAMES[i] == "gold";
+                        region |= ITEM_NAMES[i] == "cactus" || ITEM_NAMES[i] == "pumpkin";
+                    } else if sim.items[i] < r.before[i] {
+                        r.dn[i] = e;
+                    }
+                }
+                if region { r.region_w = e; }
+                if gold || matches!(&b.current_side_effect, SE::UseItem(n, _) if *n == "weird_substance") {
+                    // (a moved treasure is there 200 ticks after the use_item, a new or harvested maze at once)
+                    let late = gold && k == 5;
+                    r.maze_w.rotate_right(1);
+                    r.maze_w[0] = (if late { ev.t0 + 200.0 * ev.opd as f64 } else { ev.t0 }, e);
+                }
+                // the snake's next apple comes with the move that eats the last one (or the hat)
+                if k == 0 || k == 7 {
+                    if let Some(t) = apple(sim, nd) {
+                        if t != r.apple {
+                            r.apple = t;
+                            r.cell_w[t] = e;
+                        }
+                    }
+                }
+                match &b.current_side_effect {
+                    SE::Harvest | SE::Plant(_) | SE::Till => r.cell_w[c] = e,
+                    SE::UseItem(..) => if !gold { r.cell_w[c] = e },
+                    SE::Swap(d) => { r.cell_w[c] = e; let (x, y) = sim.target_pos(di, Some(*d)); r.cell_w[(x + 64 * y) as usize & 4095] = e; }
+                    SE::Unlock(_) => { r.unlock_w = e; if sim.wx > 0 { for w in r.cell_w.iter_mut() { if *w == NO { *w = e; } } } }
+                    SE::Clear | SE::SetWorldSize(_) => { for w in r.cell_w.iter_mut() { *w = e; } }
+                    _ => {}
+                }
+            }
+            r.ev[e as usize] = ev;
+            if k == 43 { for s in r.slots.iter_mut() { *s = None; } }
+            r.slots[nd] = Some(sl);
+        });
+    }
+    #[derive(Clone, Copy, PartialEq)]
+    enum Dep {
+        /// follows from the drone's previous event alone
+        Own,
+        /// ended a wait: the later of the loop's entry (event .1; NO: a wait_for) and what it waited for
+        Wait,
+        /// a wait loop's read that did not have to wait: no earlier than what it saw
+        Seen,
+    }
+    /// interpreter ticks between two reads up to which the drone counts as waiting in a loop
+    const PASS_TICKS: f64 = 45.0;
+
+    fn scaled_read(k: u8) -> bool {
+        matches!(k, 26 | 27 | 28 | 29 | 32 | 33)
+    }
+    fn items(r: &Rec, i: u32) -> &[(u32, f32)] {
+        let e = r.ev.get(i as usize + 1).map_or(r.items.len(), |n| n.item0 as usize);
+        &r.items[r.ev[i as usize].item0 as usize..e]
+    }
+    /// what each event's time depends on
+    fn classify(r: &Rec) -> Vec<(Dep, u32)> {
+        let n = r.ev.len();
+        let ticks: Vec<f64> = (0..n as u32).map(|i| items(r, i).iter().map(|x| x.1 as f64).sum()).collect();
+        // the interpreter ticks and reads since the same read before (skipped passes not counted)
+        let pass = |e: u32, lim: f64| {
+            let (mut c, mut p) = (0.0, e);
+            while p != NO && p > r.ev[e as usize].prev_read {
+                c += ticks[p as usize] + 1.0;
+                if c > lim { break; }
+                p = r.ev[p as usize].prev;
+            }
+            c
+        };
+        let mut cl = vec![(Dep::Own, NO); n];
+        // per event: the drone's last action other than a move, a flip or a wait_for; its last ended wait
+        let (mut act, mut ended) = (vec![NO; n], vec![NO; n]);
+        let mut wait_lines: HashSet<(u32, u8)> = HashSet::new();
+        for i in 0..n {
+            let v = r.ev[i];
+            if v.prev != NO {
+                let q = r.ev[v.prev as usize];
+                act[i] = if q.slot != v.slot || matches!(q.kind, 1..=7 | 42..=44) { v.prev } else { act[v.prev as usize] };
+                ended[i] = if cl[v.prev as usize].0 == Dep::Wait { v.prev } else { ended[v.prev as usize] };
+            }
+            if v.rel == NO || v.rel_t < 0.0 || v.rel as usize >= i { continue; }
+            if v.flags & 16 != 0 {
+                cl[i] = (Dep::Wait, NO);
+                continue;
+            }
+            // a read that gives something new since the drone's last same read, written in between
+            if !(20..=36).contains(&v.kind) || v.flags & 1 == 0 || v.rel_t <= r.ev[v.prev_read as usize].t0 - 1e-9 { continue; }
+            // (going round unripe crops is waiting, too)
+            if v.flags & 2 == 0 && !(v.src == 2 && v.kind <= 21) { continue; }
+            if act[i] != NO && act[i] > v.prev_read { continue; }
+            let mut c = 0.0;
+            if v.flags & 2 != 0 {
+                c = pass(i as u32, 1e4);
+                if c > PASS_TICKS && !(r.ev[v.prev_read as usize].flags & 2 != 0 && pass(v.prev_read, 1e4) * 1.5 >= c) { continue; }
+            }
+            // another read of the drone saw the same change first: that one ended the wait
+            let (mut p, mut first) = (v.prev, true);
+            while p != NO && p > v.prev_read {
+                let q = r.ev[p as usize];
+                if q.rel == v.rel && q.flags & 1 != 0 && (20..=36).contains(&q.kind) {
+                    first = false;
+                    break;
+                }
+                p = q.prev;
+            }
+            if !first { continue; }
+            let lim = PASS_TICKS.max(c * 1.5);
+            let mut x = v.prev_read;
+            loop {
+                let q = r.ev[x as usize];
+                if q.prev_read == NO || q.flags & 1 != 0 || act[x as usize] != NO && act[x as usize] > q.prev_read || q.flags & 2 != 0 && pass(x, lim) > lim { break; }
+                x = q.prev_read;
+            }
+            if ended[i] != NO && ended[i] > x { x = ended[i]; }
+            cl[i] = (Dep::Wait, x);
+            wait_lines.insert((v.line, v.kind));
+        }
+        for (i, c) in cl.iter_mut().enumerate() {
+            let v = r.ev[i];
+            if c.0 == Dep::Own && v.rel != NO && v.rel_t >= 0.0 && (v.rel as usize) < i
+                && matches!(v.kind, 20..=23 | 30) && (v.src != 2 || v.kind <= 21) && wait_lines.contains(&(v.line, v.kind))
+            {
+                c.0 = Dep::Seen;
+            }
+        }
+        cl
+    }
+    /// the ticks by line of the wait loop's pass that ended at event i, and the ticks of that pass
+    fn pass_ticks(r: &Rec, i: usize, m: &mut Vec<(u32, f32)>) -> f32 {
+        m.clear();
+        let v = r.ev[i];
+        let (mut c, mut p) = (0.0, i as u32);
+        while p != NO && p > v.prev_read {
+            for x in items(r, p) { c += x.1; m.push(*x); }
+            let q = r.ev[p as usize];
+            c += 1.0;
+            if scaled_read(q.kind) { m.push((q.line, 1.0)); }
+            p = q.prev;
+        }
+        if v.flags & 2 == 0 { c = c.max((v.t0 - r.ev[v.prev_read as usize].t0) as f32 / v.opd); }
+        c.max(1.0)
+    }
+    /// the run's end time with each group's compute scaled, less the recorded one: every event is
+    /// timed anew from what it depends on, for all groups in one sweep
+    fn replay(r: &Rec, cl: &[(Dep, u32)], last: usize, group: &dyn Fn(u32) -> usize, ng: usize, cut: f32) -> Vec<f32> {
+        let n = last + 1;
+        // events other events refer to: the only ones whose times are kept
+        let mut keep = vec![false; n];
+        keep[last] = true;
+        for i in 0..n {
+            let v = r.ev[i];
+            if v.prev != NO && r.ev[v.prev as usize].slot != v.slot { keep[v.prev as usize] = true; }
+            if v.kind == 40 && v.rel2 != NO { keep[i] = true; keep[v.rel2 as usize] = true; }
+            if v.kind == 6 { keep[i] = true; }
+            if cl[i].0 != Dep::Own {
+                keep[i] = true;
+                keep[v.rel as usize] = true;
+                if cl[i].1 != NO { keep[cl[i].1 as usize] = true; }
+            }
+        }
+        let mut node = vec![NO; n];
+        let mut d: Vec<Vec<f32>> = Vec::new();
+        // per drone slot: the last event, and the change of the time its next op starts at
+        let mut cur: Vec<(u32, Vec<f32>)> = Vec::new();
+        let mut m = Vec::new();
+        for i in 0..n {
+            let v = r.ev[i];
+            let s = v.slot as usize;
+            if cur.len() <= s { cur.resize_with(s + 1, || (NO, vec![0.0; ng])); }
+            if v.prev == NO {
+                cur[s].1.iter_mut().for_each(|x| *x = 0.0);
+            } else if cur[s].0 != v.prev {
+                // a new drone: it starts when its spawn is done
+                let k = node[v.prev as usize];
+                if k != NO { cur[s].1.copy_from_slice(&d[k as usize]); }
+            }
+            cur[s].0 = i as u32;
+            let o = &mut cur[s].1;
+            let w = if cl[i].0 == Dep::Own { None } else { Some(&d[node[v.rel as usize] as usize]) };
+            if cl[i] == (Dep::Wait, NO) {
+                let a = (r.ev[v.prev as usize].t1 - v.rel_t).min(0.0) as f32;
+                for (o, w) in o.iter_mut().zip(w.unwrap()) { *o = (*o + a).max(*w); }
+            }
+            if cl[i].0 != Dep::Wait || cl[i].1 == NO {
+                for x in items(r, i as u32) {
+                    let g = group(x.0);
+                    if g < ng { o[g] -= x.1 * v.opd * cut; }
+                }
+            }
+            if cl[i].0 == Dep::Seen {
+                let a = (v.rel_t - v.t0).min(0.0) as f32;
+                for (o, w) in o.iter_mut().zip(w.unwrap()) { *o = o.max(*w + a); }
+            } else if cl[i].0 == Dep::Wait && cl[i].1 != NO {
+                // the change is seen late by part of a pass, which shrinks with the pass
+                let c = pass_ticks(r, i, &mut m);
+                let late = (v.t0 - v.rel_t).max(0.0) as f32;
+                let e = &d[node[cl[i].1 as usize] as usize];
+                let a = (r.ev[cl[i].1 as usize].t0 - v.t0) as f32;
+                o.copy_from_slice(w.unwrap());
+                for x in &m {
+                    let g = group(x.0);
+                    if g < ng { o[g] -= late * x.1 / c * cut; }
+                }
+                for (o, e) in o.iter_mut().zip(e) { *o = o.max(*e + a); }
+            }
+            if v.kind == 40 && v.rel2 != NO {
+                let a = (r.ev[v.rel2 as usize].t0 - v.t0).min(0.0) as f32;
+                for (o, w) in o.iter_mut().zip(&d[node[v.rel2 as usize] as usize]) { *o = o.max(*w + a); }
+            }
+            if keep[i] {
+                node[i] = d.len() as u32;
+                d.push(o.clone());
+            }
+            if scaled_read(v.kind) {
+                let g = group(v.line);
+                if g < ng { o[g] -= v.opd * cut; }
+            }
+        }
+        d.pop().unwrap()
+    }
+    /// seconds of compute by line on the critical path: from the run's end back along the drone, and
+    /// where it had waited, on from the event that ended the wait
+    fn walk(r: &Rec, cl: &[(Dep, u32)], last: usize, out: &mut HashMap<u32, f64>) {
+        let mut e = last as u32;
+        let mut m = Vec::new();
+        loop {
+            let v = r.ev[e as usize];
+            if cl[e as usize].0 == Dep::Wait && cl[e as usize].1 != NO {
+                let c = pass_ticks(r, e as usize, &mut m) as f64;
+                let late = (v.t0 - v.rel_t).max(0.0);
+                for x in &m { *out.entry(x.0).or_default() += late * x.1 as f64 / c; }
+                e = v.rel;
+                continue;
+            }
+            for x in items(r, e) { *out.entry(x.0).or_default() += x.1 as f64 * v.opd as f64; }
+            if scaled_read(v.kind) { *out.entry(v.line).or_default() += v.opd as f64; }
+            e = if cl[e as usize].0 == Dep::Wait { v.rel } else { v.prev };
+            if e == NO { return; }
+        }
+    }
+
+    struct Agg {
+        groups: Vec<(usize, usize, usize)>,
+        names: Vec<String>,
+        cut: f32,
+        /// per seed: per group the run time's change, the compute seconds of all drones, when it first ran (-1: never)
+        runs: BTreeMap<i32, Vec<[f32; 3]>>,
+        lines: HashMap<u32, BTreeMap<i32, f64>>,
+    }
+    static AGG: std::sync::Mutex<Option<Agg>> = std::sync::Mutex::new(None);
+
+    /// the end of a run: its estimates join those of the runs before, and the report is rewritten
+    pub fn harvest(cfg: &Config, seed: i32, r: &R<RunResult>) {
+        if !on() { return; }
+        let rec = REC.with(|r| std::mem::take(&mut *r.borrow_mut()));
+        let Some(last) = rec.ev.iter().rposition(|v| v.slot == 0) else { return };
+        if !matches!(r, Ok(x) if x.error.is_none() && (cfg.leaderboard.is_none() || x.lb_success)) { return; }
+        let main = run_cache::variant_name(&cfg.script);
+        let main = main.split('@').next().unwrap().trim_end_matches(".py");
+        let fi = rec.files.iter().position(|f| f == main).unwrap_or(usize::MAX);
+        let (gmap, ng, cut) = {
+            let g = AGG.lock().unwrap();
+            let a = g.as_ref().unwrap();
+            let mut gm: Vec<u32> = Vec::new();
+            for &(s, e, k) in &a.groups {
+                if gm.len() <= e { gm.resize(e + 1, NO); }
+                gm[s..=e].iter_mut().for_each(|x| *x = k as u32);
+            }
+            (gm, a.names.len(), a.cut)
+        };
+        let group = |l: u32| if (l >> 24) as usize == fi { gmap.get(l as usize & 0xff_ffff).map_or(usize::MAX, |g| *g as usize) } else { usize::MAX };
+        let cl = classify(&rec);
+        let mut d: Vec<[f32; 3]> = Vec::new();
+        if ng > 0 {
+            d = replay(&rec, &cl, last, &group, ng, cut).into_iter().map(|x| [x, 0.0, -1.0]).collect();
+            for (i, v) in rec.ev.iter().enumerate() {
+                for x in items(&rec, i as u32) {
+                    if let Some(a) = d.get_mut(group(x.0)) {
+                        a[1] += x.1 * v.opd;
+                        if a[2] < 0.0 { a[2] = v.t0 as f32; }
+                    }
+                }
+            }
+        }
+        let mut ln = HashMap::new();
+        walk(&rec, &cl, last, &mut ln);
+        let mut g = AGG.lock().unwrap();
+        let a = g.as_mut().unwrap();
+        a.runs.insert(seed, d);
+        for (l, x) in ln {
+            if (l >> 24) as usize == fi { a.lines.entry(l & 0xff_ffff).or_default().insert(seed, x); }
+        }
+        report(a);
+    }
+    /// mean change of the run time by group and line, with its standard error
+    fn report(a: &Agg) {
+        let n = a.runs.len().max(1) as f64;
+        let stat = |s: f64, q: f64| (s / n, ((q / n - (s / n) * (s / n)).max(0.0) / n).sqrt());
+        let mut o = format!("runs\t{}\n", a.runs.len());
+        for (k, name) in a.names.iter().enumerate() {
+            let (s, q) = a.runs.values().fold((0.0, 0.0), |t, d| (t.0 + d[k][0] as f64, t.1 + d[k][0] as f64 * d[k][0] as f64));
+            let (m, e) = stat(s, q);
+            let all = a.runs.values().map(|d| d[k][1] as f64).sum::<f64>() / n;
+            let on: Vec<f64> = a.runs.values().map(|d| d[k][2] as f64).filter(|t| *t >= 0.0).collect();
+            let first = if on.is_empty() { -1.0 } else { on.iter().sum::<f64>() / on.len() as f64 };
+            // (mean, standard error, compute of all drones, runs it ran in, mean time it first ran at)
+            o.push_str(&format!("group\t{}\t{:.5}\t{:.5}\t{:.4}\t{}\t{:.1}\n", name, m, e, all, on.len(), first));
+        }
+        let mut l: Vec<_> = a.lines.iter().collect();
+        l.sort_by_key(|x| *x.0);
+        for (line, v) in l {
+            let (s, q) = v.values().fold((0.0, 0.0), |t, x| (t.0 + x, t.1 + x * x));
+            let (m, e) = stat(s, q);
+            o.push_str(&format!("line\t{}\t{:.5}\t{:.5}\n", line, -m * a.cut as f64, e * a.cut as f64));
+        }
+        if let Err(e) = std::fs::write(DIR.get().unwrap(), o) { eprintln!("CRIT_PATH: {}", e); }
     }
 }
 
@@ -19771,7 +20422,7 @@ impl Sim {
             || self.tweak.water_crop_mask != 0
             || self.tweak.water_pre
             || self.tweak.water_post);
-        self.track_grown_time = !no_audit || lap_on();
+        self.track_grown_time = !no_audit || lap_on() || cpath::on();
         self.fast_plant_fused = self.fast_plant_ok
             && self.fast_comp_ok
             && self.fast_grow_ok
@@ -22218,6 +22869,9 @@ impl Sim {
     #[cold]
     #[inline(never)]
     fn grow_by_idx_post_cold(&mut self, e: E, x: i32, y: i32, class: EC) {
+        if cpath::on() {
+            cpath::grown(x, y, class == EC::Pumpkin, self.current_time);
+        }
         if self.track_grown_time {
             let now = self.current_time;
             self.ent_extra_mut(e).grown_time = now;
@@ -30141,6 +30795,9 @@ impl Sim {
                         if self.prof.is_some() {
                             self.prof_before(num6, &s);
                         }
+                        if cpath::on() {
+                            cpath::before(self, num6, &s);
+                        }
                         let seen = if rtrace::on() { rtrace::before(self, num6, &s) } else { None };
                         let applied = self.apply_side_effect(num6);
                         if let Some(b) = seen {
@@ -30148,6 +30805,9 @@ impl Sim {
                         }
                         if self.prof.is_some() {
                             self.prof_after(num6, &s, applied.is_ok());
+                        }
+                        if cpath::on() {
+                            cpath::after(self, num6, &s);
                         }
                         if let Err(e) = applied {
                             {
@@ -36361,6 +37021,7 @@ fn run_once_untraced(cfg: &Config, seed: i32) -> R<RunResult> {
     }
     cov_harvest(seed, r.as_ref().map_or(-1.0, |x| x.elapsed));
     tick_harvest();
+    cpath::harvest(cfg, seed, &r);
     act_waste_harvest();
     rf_harvest_run();
     tr_harvest_run();
@@ -37952,6 +38613,9 @@ mod run_cache {
         "COVERAGE",
         "COV_DUMP",
         "COV_SEEDS",
+        "CRIT_FACTOR",
+        "CRIT_GROUPS",
+        "CRIT_PATH",
         "CRIT_TICK_TSV",
         "DINO_PATH",
         "DINO_PEEK",
@@ -39823,6 +40487,7 @@ mod fast_exec {
             && (!cov_on() || cfg.fork.is_none() && !cfn_on() && !check::probes_on())
             && !tick_on()
             && !crit_tick_on()
+            && !cpath::on()
             && !(cfn_on() && !cfn_fast_ok())
             && !ac_on()
             && !act_waste_on()
@@ -137734,6 +138399,7 @@ fn main() {
             *CRIT_TICK_AGG.lock().unwrap() = Some(CritTickAgg { path: p, ..Default::default() });
         }
     }
+    cpath::init();
     if std::env::var("GOLD_DIAG").map_or(false, |v| !v.is_empty() && v != "0") {
         GOLD_DIAG_ON.store(true, std::sync::atomic::Ordering::Relaxed);
     }

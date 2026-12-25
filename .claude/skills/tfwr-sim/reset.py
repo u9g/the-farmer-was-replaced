@@ -833,6 +833,93 @@ def cmd_profile(args):
     return 0
 
 
+def marginal_groups(what, src):
+    """CRIT_GROUPS rows (start, end, name) and what COMPUTE_FN / COMPUTE_LINES calls each group."""
+    m = re.fullmatch(r"(\d+)-(\d+)(?::(\d+))?", what)
+    if m:
+        a, b, step = int(m[1]), int(m[2]), int(m[3] or 1)
+        return [(x, min(b, x + step - 1), f"{x}-{min(b, x + step - 1)}") for x in range(a, b + 1, max(step, 1))], "COMPUTE_LINES"
+    rows = []
+
+    def visit(node, owner):
+        for ch in ast.iter_child_nodes(node):
+            if isinstance(ch, ast.FunctionDef):
+                visit(ch, ch.name)
+            else:
+                # (a def's own line runs in the code around it)
+                if owner and isinstance(ch, ast.stmt):
+                    rows.append((ch.lineno, ch.end_lineno, owner))
+                visit(ch, owner)
+
+    visit(ast.parse(src), None)
+    return rows, "COMPUTE_FN"
+
+
+def cmd_marginal(args):
+    """Run time saved if each function's / line block's compute were (almost) free."""
+    if args.confirm is None:
+        args.confirm = 12 if args.what == "fns" else 0
+    if args.seeds is None:
+        args.seeds = 64 if args.what == "fns" else 24
+    with open(args.script) as f:
+        src = f.read()
+    lines = src.split("\n")
+    if args.what not in ("fns", "lines") and not re.fullmatch(r"\d+-\d+(:\d+)?", args.what):
+        print("marginal: expected fns, lines or START-END[:STEP]", file=sys.stderr)
+        return 2
+    groups, var = marginal_groups(args.what, src) if args.what != "lines" else ([], "COMPUTE_LINES")
+    common = ["--seed", str(args.seed), "--jobs", str(args.jobs), "--sync"]
+    with tempfile.TemporaryDirectory() as td:
+        gp, out = os.path.join(td, "groups"), os.path.join(td, "out")
+        with open(gp, "w") as f:
+            f.writelines(f"{a}\t{b}\t{n}\n" for a, b, n in groups)
+        pr = run_sim([args.script], common + ["--seeds", str(args.seeds), "--quiet"],
+                     env_extra={"CRIT_PATH": out, "CRIT_GROUPS": gp if groups else "", "CRIT_FACTOR": str(args.factor)})
+        if pr.returncode != 0 or not os.path.exists(out):
+            print(strip_noise(pr.stdout + "\n" + pr.stderr), file=sys.stderr)
+            return pr.returncode or 1
+        rows = [ln.rstrip("\n").split("\t") for ln in open(out)]
+    runs = int(rows[0][1])
+    if runs < args.seeds:
+        print(f"marginal: only {runs} of {args.seeds} runs finished", file=sys.stderr)
+    if args.what == "lines":
+        top = sorted(((float(r[2]), float(r[3]), int(r[1])) for r in rows if r[0] == "line"))
+        print(f"Compute on the critical path by line ({runs} --sync seeds from {args.seed}), s of the run:")
+        for m, se, ln in top[: args.top or None]:
+            print(f"{ln:>6} {m:+9.4f} ± {se:.4f}  {lines[ln - 1].strip()[:90]}")
+        return 0
+    est = {r[1]: (float(r[2]), float(r[3]), float(r[4]), int(r[5]), float(r[6])) for r in rows if r[0] == "group"}
+    # Late code: the paired simulation is precise there, and sees what the replay cannot (items made in
+    # time a drone has to spare). Early code: every change reshuffles the rest of the run (± 0.3 s).
+    late = [n for n, e in est.items() if e[3] and e[4] >= args.late]
+    late.sort(key=lambda n: -max(abs(est[n][0]), 0.01 * est[n][2]))
+    conf = {}
+
+    def paired(env):
+        pr = run_sim([args.script], common + ["--seeds", str(args.confirm_seeds)], env_extra={"LB_ALL_RUNS": "1", **env})
+        return {int(a): float(b) for a, b in re.findall(r"^seed (\d+): simulated ([\d.]+)s", pr.stdout + pr.stderr, re.M)}
+
+    if args.confirm > 0 and late:
+        base = paired({})
+        for n in late[: args.confirm]:
+            v = paired({var: f"{n}:{args.factor}"})
+            d = [v[s] - base[s] for s in base if s in v]
+            if len(d) > 1:
+                conf[n] = (st.mean(d), st.stdev(d) / math.sqrt(len(d)))
+    print(f"Run time change with compute at {args.factor} ({runs} --sync seeds from {args.seed}); replay = same events retimed;")
+    if conf:
+        print(f"paired = simulated anew ({args.confirm_seeds} seeds), for the {len(conf)} largest that first run after {args.late:.0f} s")
+    print(f"{'':<22}{'replay':>9}   se     {'paired' if conf else '':>9}   {'se' if conf else '  '}    all drones  first run")
+    order = list(est) if var == "COMPUTE_LINES" else sorted(est, key=lambda n: conf.get(n, est[n])[0])
+    for n in order[: args.top or None]:
+        m, se, al, k, first = est[n]
+        c = f"{conf[n][0]:+9.3f} {conf[n][1]:.3f}" if n in conf else " " * 15
+        note = "  ! differ" if n in conf and abs(conf[n][0] - m) > max(0.05, 3 * math.hypot(se, conf[n][1])) else ""
+        text = "  " + lines[int(n.split("-")[0]) - 1].strip()[:60] if var == "COMPUTE_LINES" else ""
+        print(f"{n:<22}{m:+9.3f} {se:.3f}  {c}  {al:9.2f}s  {f'{first:7.0f}s' if k else '  never'}{note}{text}")
+    return 0
+
+
 def cmd_ast(args):
     tmp = None
     cov_path = args.cov
@@ -1075,6 +1162,19 @@ def main():
     p.add_argument("--unl", default=None)
     p.add_argument("--cov", default=None)
     p.set_defaults(fn=cmd_tails)
+
+    p = sub.add_parser("marginal", help="Run time saved if each function's / line's compute were free, from one run per seed")
+    p.add_argument("what", nargs="?", default="fns", help="fns (default), lines (all, by critical path) or START-END[:STEP] (line blocks)")
+    p.add_argument("--script", default="run_reset.py")
+    p.add_argument("--seeds", type=int, default=None, help="Default: 64 for fns, else 24")
+    p.add_argument("--seed", type=int, default=5000)
+    p.add_argument("--jobs", type=int, default=4)
+    p.add_argument("--factor", type=float, default=0.02)
+    p.add_argument("--top", type=int, default=0, help="Rows to print (0: all)")
+    p.add_argument("--confirm", type=int, default=None, help="Paired simulations of the N largest late groups (default: 12 for fns, else 0)")
+    p.add_argument("--confirm-seeds", type=int, default=128)
+    p.add_argument("--late", type=float, default=850.0, help="Confirm only what first runs after this game time")
+    p.set_defaults(fn=cmd_marginal)
 
     p = sub.add_parser("screen", help="Safe-window paired screening (--sync --stop-early)")
     p.add_argument("candidates", nargs="+")
