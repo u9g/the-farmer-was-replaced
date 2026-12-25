@@ -47149,7 +47149,7 @@ mod fast_exec {
         pub cmps: Vec<ClockCmp>,
     }
 
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, PartialEq, Eq)]
     pub enum CaptureSrc {
         Local(u16), // enclosing frame's local (a Cell)
         Cap(u16),   // enclosing frame's cap[idx] (a Cell)
@@ -47325,6 +47325,7 @@ mod fast_exec {
     }
 
     /// Contiguous UTF-8 string arena: 1 backing allocation + 1 end-offset table (zero per-string Box<str> allocs!).
+    #[derive(Clone)]
     pub struct StrList {
         pub buf: Box<str>,
         pub ends: Vec<u32>,
@@ -47423,6 +47424,7 @@ mod fast_exec {
         }
     }
 
+    #[derive(Clone)]
     pub struct FFunc {
         pub def_line: u32,
         pub inst_base: u32,
@@ -47455,6 +47457,7 @@ mod fast_exec {
         pub pure_sync_kind: u8,
     }
 
+    #[derive(Clone)]
     pub struct PureLoopInfo {
         pub fid: u32,
         pub global_id: u32,
@@ -50988,6 +50991,11 @@ mod fast_exec {
         prev_num: Option<PrevNumbering>,
         pure_key: Option<run_cache::Key>,
         jit_key: Option<(run_cache::Key, u64, u32)>,
+        base_prog: std::sync::Arc<FProgram>,
+        base_code: std::sync::Arc<String>,
+        not_inlined_fids: std::sync::Mutex<FxMap<u32, bool>>,
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        base_ptypes: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<jit::ProgTypes>>>,
     }
     static BATCH_BASE: std::sync::RwLock<Option<std::sync::Arc<BatchBase>>> = std::sync::RwLock::new(None);
     static BATCH_EPHEMERAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -51053,8 +51061,40 @@ mod fast_exec {
             None
         };
         let pure_key = p.pure_l2.read().ok().and_then(|l2| l2.disk_key);
+        let prev_bb = get_batch_base().filter(|old| std::sync::Arc::ptr_eq(&old.base_prog, &p));
+        let not_inlined_fids = prev_bb
+            .as_ref()
+            .and_then(|old| old.not_inlined_fids.lock().ok().map(|m| m.clone()))
+            .unwrap_or_default();
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        let base_ptypes = if let Some(ref old) = prev_bb {
+            std::sync::Arc::clone(&old.base_ptypes)
+        } else {
+            std::sync::Arc::new(std::sync::OnceLock::new())
+        };
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        if base_ptypes.get().is_none() {
+            if let Some(Some(jm)) = p.jit.get() {
+                if let Some(pt) = jm.cached_prog_types() {
+                    let _ = base_ptypes.set(pt);
+                }
+            }
+        }
+        let base_code = prev_bb
+            .as_ref()
+            .map(|old| std::sync::Arc::clone(&old.base_code))
+            .unwrap_or_else(|| std::sync::Arc::new(code));
         if let Ok(mut g) = BATCH_BASE.write() {
-            *g = Some(std::sync::Arc::new(BatchBase { prev_num, pure_key, jit_key }));
+            *g = Some(std::sync::Arc::new(BatchBase {
+                prev_num,
+                pure_key,
+                jit_key,
+                base_prog: p,
+                base_code,
+                not_inlined_fids: std::sync::Mutex::new(not_inlined_fids),
+                #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+                base_ptypes,
+            }));
         }
     }
     #[inline(always)]
@@ -51667,7 +51707,7 @@ mod fast_exec {
             h.done()
         }
 
-        fn serialize(key: run_cache::Key, p: &FProgram) -> Vec<u8> {
+        pub(super) fn serialize(key: run_cache::Key, p: &FProgram) -> Vec<u8> {
             let mut w = W(Vec::with_capacity(
                 HEADER_LEN + 65536 + p.insts_arena.len() * std::mem::size_of::<FInst>() + p.line_arena.len() * 8,
             ));
@@ -52202,6 +52242,539 @@ mod fast_exec {
         v
     }
 
+    fn incr_check_on() -> bool {
+        static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *V.get_or_init(|| std::env::var("TFWR_INCR_CHECK").map_or(false, |v| !v.is_empty() && v != "0"))
+    }
+
+    #[inline]
+    fn is_py_ident_byte(b: u8) -> bool {
+        b.is_ascii_alphanumeric() || b == b'_'
+    }
+
+    fn scan_plain_dec_num(bytes: &[u8], start: usize) -> Option<(usize, f64)> {
+        if start >= bytes.len() || !bytes[start].is_ascii_digit() {
+            return None;
+        }
+        if start > 0 && (is_py_ident_byte(bytes[start - 1]) || bytes[start - 1] == b'.') {
+            return None;
+        }
+        let mut p = start;
+        while p < bytes.len() && bytes[p].is_ascii_digit() {
+            p += 1;
+        }
+        if p < bytes.len() && bytes[p] == b'.' {
+            p += 1;
+            let frac_start = p;
+            while p < bytes.len() && bytes[p].is_ascii_digit() {
+                p += 1;
+            }
+            if p == frac_start {
+                return None;
+            }
+        }
+        if p < bytes.len() && (is_py_ident_byte(bytes[p]) || bytes[p] == b'.') {
+            return None;
+        }
+        let s = std::str::from_utf8(&bytes[start..p]).ok()?;
+        let v: f64 = s.parse().ok()?;
+        if !v.is_finite() || v == 0.0 || v.to_bits() >= QNAN_BASE {
+            return None;
+        }
+        Some((p, v))
+    }
+
+    fn extract_line_num_diffs(old_line: &str, new_line: &str) -> Option<Vec<(f64, f64)>> {
+        let old_line = old_line.strip_suffix('\r').unwrap_or(old_line);
+        let new_line = new_line.strip_suffix('\r').unwrap_or(new_line);
+        if old_line.contains('\'') || old_line.contains('"') || old_line.contains('\\')
+            || new_line.contains('\'') || new_line.contains('"') || new_line.contains('\\')
+        {
+            return None;
+        }
+        let (old_code, old_cmt) = match old_line.find('#') {
+            Some(i) => (&old_line[..i], &old_line[i..]),
+            None => (old_line, ""),
+        };
+        let (new_code, new_cmt) = match new_line.find('#') {
+            Some(i) => (&new_line[..i], &new_line[i..]),
+            None => (new_line, ""),
+        };
+        if old_cmt != new_cmt {
+            return None;
+        }
+        if old_code.contains("get_time") || old_code.contains("num_items") {
+            return None;
+        }
+        // Require balanced brackets/parens on the edited line (guards against multi-line expressions)
+        let mut par = 0i32;
+        let mut brk = 0i32;
+        let mut brc = 0i32;
+        for &b in old_code.as_bytes() {
+            match b {
+                b'(' => par += 1,
+                b')' => { par -= 1; if par < 0 { return None; } }
+                b'[' => brk += 1,
+                b']' => { brk -= 1; if brk < 0 { return None; } }
+                b'{' => brc += 1,
+                b'}' => { brc -= 1; if brc < 0 { return None; } }
+                _ => {}
+            }
+        }
+        if par != 0 || brk != 0 || brc != 0 {
+            return None;
+        }
+        let ob = old_code.as_bytes();
+        let nb = new_code.as_bytes();
+        let mut i = 0usize;
+        let mut j = 0usize;
+        let mut cur_brk = 0i32;
+        let mut diffs: Vec<(f64, f64)> = Vec::new();
+        while i < ob.len() && j < nb.len() {
+            let o_num = scan_plain_dec_num(ob, i);
+            let n_num = scan_plain_dec_num(nb, j);
+            if let (Some((oi, ov)), Some((nj, nv))) = (o_num, n_num) {
+                if &ob[i..oi] != &nb[j..nj] {
+                    if ov.to_bits() == nv.to_bits() {
+                        return None;
+                    }
+                    // Reject indexing/slicing contexts like a[0] or a[0:1] so GetIdxImm / Slice are untouched
+                    if cur_brk > 0 {
+                        let prev_sig = ob[..i].iter().rev().copied().find(|&b| !b.is_ascii_whitespace() && b != b'(');
+                        let next_sig = ob[oi..].iter().copied().find(|&b| !b.is_ascii_whitespace() && b != b')');
+                        if matches!(prev_sig, Some(b'[') | Some(b':')) || matches!(next_sig, Some(b']') | Some(b':')) {
+                            return None;
+                        }
+                    }
+                    diffs.push((ov, nv));
+                    if diffs.len() > 4 {
+                        return None;
+                    }
+                }
+                i = oi;
+                j = nj;
+            } else if ob[i] == nb[j] {
+                if ob[i] == b'[' { cur_brk += 1; }
+                else if ob[i] == b']' { cur_brk -= 1; }
+                i += 1;
+                j += 1;
+            } else {
+                return None;
+            }
+        }
+        if i != ob.len() || j != nb.len() || diffs.is_empty() {
+            return None;
+        }
+        Some(diffs)
+    }
+
+    fn func_gates_mention_lit(func: &FFunc, val_bits: u64) -> bool {
+        let ga_eq = |a: GateAtom| matches!(a, GateAtom::Lit(x) if x.to_bits() == val_bits);
+        let ge_eq = |e: GateExpr| match e {
+            GateExpr::Atom(a) => ga_eq(a),
+            GateExpr::Add(a, b) | GateExpr::Sub(a, b) => ga_eq(a) || ga_eq(b),
+        };
+        for tg in &func.time_gates {
+            if (tg.adj_sign != 0 && ga_eq(tg.adj)) || ge_eq(tg.rhs) {
+                return true;
+            }
+        }
+        for ig in &func.item_gates {
+            if ig.mod_atom.map_or(false, ga_eq) || ge_eq(ig.rhs) {
+                return true;
+            }
+        }
+        for wt in &func.wait_times {
+            if ga_eq(wt.deadline) {
+                return true;
+            }
+        }
+        let fce_eq = |e: &FastClockExpr| match *e {
+            FastClockExpr::Lit(x) | FastClockExpr::ClockAddLit(x) => x.to_bits() == val_bits,
+            _ => false,
+        };
+        for cl in &func.clock_loops {
+            for c in &cl.cmps {
+                if fce_eq(&c.lhs) || fce_eq(&c.rhs) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn base_fid_never_inlined(bb: &BatchBase, base_lines: &[&str], def_start: usize, def_end: usize, fid: u32, fname: &str) -> bool {
+        if let Ok(g) = bb.not_inlined_fids.lock() {
+            if let Some(&v) = g.get(&fid) {
+                return v;
+            }
+        }
+        let bp = &bb.base_prog;
+        let bf = &bp.funcs[fid as usize];
+        let mut never = false;
+        // 1. Structural properties that immediately disqualify a callee in inline_small_ro_funcs
+        if !bf.captures.is_empty()
+            || !bf.cell_locals.is_empty()
+            || bf.has_static_local
+            || !bf.wait_times.is_empty()
+            || !bf.clock_loops.is_empty()
+            || !bf.pass_loops.is_empty()
+        {
+            never = true;
+        }
+        // 2. Check if fname is never directly called via `fname(` on any indented line outside this def
+        if !never {
+            let needle = format!("{}(", fname);
+            let mut called_outside = false;
+            for (i, &ln) in base_lines.iter().enumerate() {
+                if i >= def_start && i < def_end {
+                    continue;
+                }
+                if !ln.starts_with(' ') && !ln.starts_with('\t') {
+                    continue;
+                }
+                let code_part = match ln.find('#') {
+                    Some(k) => &ln[..k],
+                    None => ln,
+                };
+                if let Some(mut pos) = code_part.find(&needle) {
+                    let bytes = code_part.as_bytes();
+                    loop {
+                        if pos == 0 || !is_py_ident_byte(bytes[pos - 1]) {
+                            called_outside = true;
+                            break;
+                        }
+                        match code_part[pos + 1..].find(&needle) {
+                            Some(rel) => pos = pos + 1 + rel,
+                            None => break,
+                        }
+                    }
+                    if called_outside {
+                        break;
+                    }
+                }
+            }
+            if !called_outside {
+                never = true;
+            }
+        }
+        // 3. If base func is already large (>200 insts or >40 regs), compile JUST this standalone def
+        //    once (~0.3ms) to confirm its pre-inlining size also exceeded inline_small_ro_funcs's cap.
+        if !never && (bf.inst_len > 200 || bf.num_regs > 40) {
+            let mut slice = String::with_capacity((def_end - def_start) * 40);
+            for ln in &base_lines[def_start..def_end] {
+                slice.push_str(ln);
+                slice.push('\n');
+            }
+            if let Ok((pn, file)) = parse_pn_uncached("__chk", &slice) {
+                if let Some(sp) = compile_program_from_ast(&pn, &file, Numbering::Plain) {
+                    if sp.funcs.len() == 2 && (sp.funcs[1].inst_len > 210 || sp.funcs[1].num_regs > 42) {
+                        never = true;
+                    }
+                }
+            }
+        }
+        if let Ok(mut g) = bb.not_inlined_fids.lock() {
+            g.insert(fid, never);
+        }
+        never
+    }
+
+    /// Fast incremental compilation from `BATCH_BASE` when a candidate differs from `cfgs[0]` only
+    /// by plain decimal numeric literals (top-level scalar constants or literals inside non-inlined
+    /// `def` bodies, same line count). Produces a 100% bit-identical `FProgram` in ~0.4ms instead
+    /// of ~65ms full parse + compile.
+    fn try_patch_numeric_literals_from_base(file_name: &str, code: &str) -> Option<std::sync::Arc<FProgram>> {
+        if !inherit_enabled() || cfn_on() || cln_on() || check::probes_on() || cov_on() {
+            return None;
+        }
+        if !prog_cache::stable_numbering(code.len()) {
+            return None;
+        }
+        let bb = get_batch_base()?;
+        let bp = &bb.base_prog;
+        if bp.numbering_sig == run_cache::Key(0, 0) {
+            return None;
+        }
+        let base_code = bb.base_code.as_str();
+        if base_code.as_bytes().contains(&0x0B) || code.as_bytes().contains(&0x0B) {
+            return None;
+        }
+        let base_lines: Vec<&str> = base_code.split('\n').collect();
+        let cand_lines: Vec<&str> = code.split('\n').collect();
+        if base_lines.len() != cand_lines.len() {
+            return None;
+        }
+        let mut diff_lines: Vec<usize> = Vec::new();
+        for i in 0..base_lines.len() {
+            if base_lines[i] != cand_lines[i] {
+                diff_lines.push(i);
+                if diff_lines.len() > 16 {
+                    return None;
+                }
+            }
+        }
+        if diff_lines.is_empty() {
+            return None;
+        }
+
+        // Collect all validated patches: (fid, inst_patch_or_cmp_patch)
+        enum PatchOp {
+            Inst(usize, FInst), // absolute index in insts_arena
+            CmpConst(usize, usize, u64), // (fid, cidx, new_bits)
+        }
+        let mut ops: Vec<PatchOp> = Vec::new();
+        let mut touched_inst_idx: Vec<usize> = Vec::new();
+        let mut touched_cmp_idx: Vec<(usize, usize)> = Vec::new();
+
+        for &li in &diff_lines {
+            let old_l = base_lines[li];
+            let new_l = cand_lines[li];
+            let num_diffs = extract_line_num_diffs(old_l, new_l)?;
+            let line_no = (li + 1) as u32;
+            let trimmed = old_l.trim_start();
+            // Reject multiline continuation from previous line
+            if li > 0 {
+                let prev = base_lines[li - 1].strip_suffix('\r').unwrap_or(base_lines[li - 1]);
+                let prev_code = match prev.find('#') {
+                    Some(k) => &prev[..k],
+                    None => prev,
+                };
+                if prev_code.trim_end().ends_with('\\') {
+                    return None;
+                }
+            }
+
+            let fid: usize;
+            if !old_l.starts_with(' ') && !old_l.starts_with('\t') {
+                // Module top-level: require simple `IDENT = <num_lit>`
+                if old_l.starts_with("def ") || num_diffs.len() != 1 {
+                    return None;
+                }
+                let code_part = match old_l.find('#') {
+                    Some(k) => &old_l[..k],
+                    None => old_l,
+                };
+                let (lhs, rhs) = code_part.split_once('=')?;
+                if rhs.starts_with('=') {
+                    return None;
+                }
+                let lhs = lhs.trim();
+                let rhs = rhs.trim();
+                if lhs.is_empty() || !lhs.bytes().all(is_py_ident_byte) || lhs.as_bytes()[0].is_ascii_digit() {
+                    return None;
+                }
+                if scan_plain_dec_num(rhs.as_bytes(), 0).map_or(true, |(e, _)| e != rhs.len()) {
+                    return None;
+                }
+                fid = 0;
+            } else {
+                // Inside a top-level `def`: find enclosing column-0 header
+                let mut def_start = li;
+                loop {
+                    if def_start == 0 {
+                        return None;
+                    }
+                    def_start -= 1;
+                    let ln = base_lines[def_start];
+                    if !ln.starts_with(' ') && !ln.starts_with('\t') && !ln.trim().is_empty() && !ln.trim_start().starts_with('#') {
+                        break;
+                    }
+                }
+                let hdr = base_lines[def_start];
+                if hdr != cand_lines[def_start] || !hdr.starts_with("def ") {
+                    return None;
+                }
+                let rest = &hdr[4..];
+                let paren = rest.find('(')?;
+                let fname = rest[..paren].trim();
+                if fname.is_empty() {
+                    return None;
+                }
+                let mut def_end = def_start + 1;
+                while def_end < base_lines.len() {
+                    let ln = base_lines[def_end];
+                    if !ln.starts_with(' ') && !ln.starts_with('\t') && !ln.trim().is_empty() && !ln.trim_start().starts_with('#') {
+                        break;
+                    }
+                    // Reject nested `def` or triple quotes inside this def block
+                    let t = ln.trim_start();
+                    if t.starts_with("def ") || ln.contains("\"\"\"") || ln.contains("'''") {
+                        return None;
+                    }
+                    def_end += 1;
+                }
+                // Match unique fid in base_prog with exact def_line
+                let mut found_fid = None;
+                for fi in 1..bp.funcs.len() {
+                    if bp.func_name(fi) == fname {
+                        if found_fid.is_some() {
+                            return None;
+                        }
+                        found_fid = Some(fi);
+                    }
+                }
+                let fi = found_fid?;
+                if bp.funcs[fi].def_line != (def_start + 1) as u32 {
+                    return None;
+                }
+                if !base_fid_never_inlined(&bb, &base_lines, def_start, def_end, fi as u32, fname) {
+                    return None;
+                }
+                fid = fi;
+            }
+
+            let func = &bp.funcs[fid];
+            let finsts = bp.func_insts(func);
+            let lines = &bp.line_arena[func.line_base as usize..(func.line_base + func.line_len) as usize];
+            // Collect all PC spans in `func` attributed to `line_no`
+            let mut spans: Vec<(usize, usize)> = Vec::new();
+            for (idx, &(pc, ln)) in lines.iter().enumerate() {
+                if ln == line_no {
+                    let s = pc as usize;
+                    let e = if idx + 1 < lines.len() { lines[idx + 1].0 as usize } else { finsts.len() };
+                    if s < e && e <= finsts.len() {
+                        spans.push((s, e));
+                    }
+                }
+            }
+            let is_while = trimmed.starts_with("while ");
+            if spans.is_empty() || spans.len() > 2 || (spans.len() == 2 && !is_while) {
+                return None;
+            }
+            // Reject any gate/clock/IfLit/GetIdxImm instruction on this line
+            for &(s, e) in &spans {
+                for &inst in &finsts[s..e] {
+                    if matches!(
+                        inst,
+                        FInst::CallBuiltin(_, _, _, _, gt) if gt != 0
+                    ) || matches!(
+                        inst,
+                        FInst::WaitPreTime(_) | FInst::WaitPreItemSpin | FInst::ItemVarUse(_)
+                            | FInst::IfLit(..) | FInst::GetIdxImm(..) | FInst::PassMark(_)
+                    ) {
+                        return None;
+                    }
+                }
+            }
+            for &(old_v, new_v) in &num_diffs {
+                let old_bits = old_v.to_bits();
+                let new_bits = new_v.to_bits();
+                if is_while && func_gates_mention_lit(func, old_bits) {
+                    return None;
+                }
+                // Find exact unique match in EACH span for `line_no`
+                for &(s, e) in &spans {
+                    let mut found: Option<PatchOp> = None;
+                    let mut count = 0usize;
+                    for pc in s..e {
+                        let abs_pc = func.inst_base as usize + pc;
+                        let cand_op = match finsts[pc] {
+                            FInst::LoadConst(d, v) if v == old_bits => Some(PatchOp::Inst(abs_pc, FInst::LoadConst(d, new_bits))),
+                            FInst::AddImm(d, a, x) if x.to_bits() == old_bits => Some(PatchOp::Inst(abs_pc, FInst::AddImm(d, a, new_v))),
+                            FInst::SubImm(d, a, x) if x.to_bits() == old_bits => Some(PatchOp::Inst(abs_pc, FInst::SubImm(d, a, new_v))),
+                            FInst::AugLocalImm(d, op, x) if x.to_bits() == old_bits => Some(PatchOp::Inst(abs_pc, FInst::AugLocalImm(d, op, new_v))),
+                            FInst::CmpImmJumpFirst(_, _, _, ci, _) | FInst::CmpImmLoopCond(_, _, ci, _, _)
+                                if func.cmp_consts.get(ci as usize).copied() == Some(old_bits) =>
+                            {
+                                Some(PatchOp::CmpConst(fid, ci as usize, new_bits))
+                            }
+                            _ => None,
+                        };
+                        if let Some(op) = cand_op {
+                            count += 1;
+                            if count > 1 {
+                                return None;
+                            }
+                            found = Some(op);
+                        }
+                    }
+                    let op = found?;
+                    match op {
+                        PatchOp::Inst(idx, _) => {
+                            if touched_inst_idx.contains(&idx) {
+                                return None;
+                            }
+                            touched_inst_idx.push(idx);
+                        }
+                        PatchOp::CmpConst(f, ci, _) => {
+                            if touched_cmp_idx.contains(&(f, ci)) {
+                                return None;
+                            }
+                            touched_cmp_idx.push((f, ci));
+                        }
+                    }
+                    ops.push(op);
+                }
+            }
+        }
+        if ops.is_empty() {
+            return None;
+        }
+        let mut funcs: Vec<FFunc> = bp.funcs.iter().map(|f| {
+            let mut nf = f.clone();
+            for ps in &mut nf.pass_seen {
+                *ps = SeenFlag::default();
+            }
+            nf
+        }).collect();
+        let mut insts_vec = bp.insts_arena.as_slice().to_vec();
+        let line_vec = bp.line_arena.as_slice().to_vec();
+        for op in ops {
+            match op {
+                PatchOp::Inst(idx, ni) => insts_vec[idx] = ni,
+                PatchOp::CmpConst(f, ci, nb) => funcs[f].cmp_consts[ci] = nb,
+            }
+        }
+        Some(std::sync::Arc::new(FProgram {
+            file_name: Box::from(file_name),
+            tree_node_count: bp.tree_node_count,
+            uses_quick_print: bp.uses_quick_print,
+            funcs,
+            pure_loops: bp.pure_loops.clone(),
+            func_names: bp.func_names.clone(),
+            insts_arena: ArenaSlice::from_vec(insts_vec),
+            line_arena: ArenaSlice::from_vec(line_vec),
+            global_names: bp.global_names.clone(),
+            n_ro_globals: bp.n_ro_globals,
+            name_gid: bp.name_gid,
+            init_ro_globals: bp.init_ro_globals.clone(),
+            init_ro_global_static: bp.init_ro_global_static.clone(),
+            ro_static_known: bp.ro_static_known.clone(),
+            init_rw_globals: bp.init_rw_globals.clone(),
+            init_rw_global_static: bp.init_rw_global_static.clone(),
+            immutable_builtin_global: bp.immutable_builtin_global.clone(),
+            const_strs: bp.const_strs.clone(),
+            attr_strs: bp.attr_strs.clone(),
+            local_names_arena: bp.local_names_arena.clone(),
+            first_tid: std::sync::atomic::AtomicU64::new(0),
+            multi_thread: std::sync::atomic::AtomicBool::new(false),
+            pure_l2_count: std::sync::atomic::AtomicUsize::new(0),
+            pure_disk_pending: std::sync::atomic::AtomicBool::new(false),
+            pure_l2: std::sync::RwLock::new(PureL2Cache::new()),
+            content_key: std::sync::OnceLock::new(),
+            cfn_fns: std::sync::OnceLock::new(),
+            numbering_sig: bp.numbering_sig,
+            ephemeral: is_batch_ephemeral(),
+            fn_hashes: std::sync::OnceLock::new(),
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            jit: std::sync::OnceLock::new(),
+        }))
+    }
+
+    fn verify_incr_fprogram(name: &str, code_hash: run_cache::Key, patched: &FProgram, full: &FProgram) {
+        let b1 = prog_cache::serialize(code_hash, patched);
+        let b2 = prog_cache::serialize(code_hash, full);
+        assert_eq!(b1.len(), b2.len(), "[TFWR_INCR_CHECK] len mismatch on {}", name);
+        // Header fields at bytes 32..56: meta_end, insts_off, insts_len, lines_off, lines_len
+        let meta_end = u32::from_le_bytes([b1[32], b1[33], b1[34], b1[35]]) as usize;
+        let lines_off = u32::from_le_bytes([b1[44], b1[45], b1[46], b1[47]]) as usize;
+        assert_eq!(b1[..meta_end], b2[..meta_end], "[TFWR_INCR_CHECK] meta mismatch on {}", name);
+        assert_eq!(b1[lines_off..], b2[lines_off..], "[TFWR_INCR_CHECK] line_arena mismatch on {}", name);
+        assert!(patched.fn_hashes().abi_sig == full.fn_hashes().abi_sig, "[TFWR_INCR_CHECK] abi_sig mismatch on {}", name);
+        assert!(patched.fn_hashes().own_raw == full.fn_hashes().own_raw, "[TFWR_INCR_CHECK] own_raw mismatch on {}", name);
+    }
+
     pub fn get_or_load_fast_path(path: &std::path::Path, name: &str) -> R<Option<std::sync::Arc<FProgram>>> {
         run_cache::note_dep(path);
         if let Some(hit) = KEPT_FAST_PATHS.with(|m| m.borrow().get(path).cloned()) {
@@ -52246,6 +52819,23 @@ mod fast_exec {
                         Ok(s) => s,
                         Err(e) => return Err(format!("cannot read {}: {}", path.display(), e)),
                     };
+                    if let Some(patched) = try_patch_numeric_literals_from_base(name, &code) {
+                        if incr_check_on() {
+                            if let Ok((pn, file)) = parse_pn_uncached(name, &code) {
+                                if let Some(full) = compile_for_cache(&pname, code.len(), &pn, &file) {
+                                    verify_incr_fprogram(name, code_hash, &patched, &full);
+                                }
+                            }
+                        }
+                        let ck = patched.set_content_key(&pname, code_hash);
+                        if code.len() >= 1024 {
+                            prog_cache::store(&pname, code_hash, &patched);
+                            if pure_disk_enabled() {
+                                pure_disk::init_prog_key(&pname, ck, &patched);
+                            }
+                        }
+                        return Ok(Some(patched));
+                    }
                     let parsed = {
                         let _t = icdiag::start(icdiag::PARSE);
                         parse_pn_uncached(name, &code)
@@ -52316,6 +52906,23 @@ mod fast_exec {
                     }
                     return Ok(Some(hit));
                 }
+            }
+            if let Some(patched) = try_patch_numeric_literals_from_base(name, code) {
+                if incr_check_on() {
+                    if let Ok((pn, file)) = parse_pn_uncached(name, code) {
+                        if let Some(full) = compile_for_cache(&pname, code.len(), &pn, &file) {
+                            verify_incr_fprogram(name, code_hash, &patched, &full);
+                        }
+                    }
+                }
+                let ck = patched.set_content_key(&pname, code_hash);
+                if code.len() >= 1024 {
+                    prog_cache::store(&pname, code_hash, &patched);
+                    if pure_disk_enabled() {
+                        pure_disk::init_prog_key(&pname, ck, &patched);
+                    }
+                }
+                return Ok(Some(patched));
             }
             let parsed = {
                 let _t = icdiag::start(icdiag::PARSE);
@@ -72291,7 +72898,7 @@ mod fast_exec {
             tramp_batch_off: usize,
             tramp_sched_off: usize,
             stub_labels: Box<[usize]>,
-            prog_types: std::sync::OnceLock<ProgTypes>,
+            prog_types: std::sync::OnceLock<std::sync::Arc<ProgTypes>>,
             no_pass_reset: std::sync::OnceLock<Box<[bool]>>,
             off_cur: i32,
             off_stop: i32,
@@ -72364,9 +72971,12 @@ mod fast_exec {
             pub fn tramp_batch(&self) -> extern "C" fn(*const *mut JitCtx, usize, i64, u64) {
                 unsafe { std::mem::transmute(self.mem.add(self.tramp_batch_off)) }
             }
+            pub(super) fn cached_prog_types(&self) -> Option<std::sync::Arc<ProgTypes>> {
+                self.prog_types.get().cloned()
+            }
             fn dep_hashes(&self, prog: &FProgram) -> &[run_cache::Key] {
                 self.dep_hashes.get_or_init(|| {
-                    let ptypes = self.prog_types.get_or_init(|| compute_program_types(prog));
+                    let ptypes = self.prog_types.get_or_init(|| get_or_compute_program_types(prog));
                     let npr = self.no_pass_reset.get_or_init(|| compute_no_pass_reset(prog));
                     compute_jit_dep_hashes(prog, ptypes, npr)
                 })
@@ -93837,7 +94447,7 @@ mod fast_exec {
                 (0..nfuncs).map(|_| std::cell::UnsafeCell::new(Vec::new().into_boxed_slice())).collect::<Vec<_>>().into_boxed_slice();
 
             let is_watched = prefix_watches.is_some();
-            let prog_types: std::sync::OnceLock<ProgTypes> = std::sync::OnceLock::new();
+            let prog_types: std::sync::OnceLock<std::sync::Arc<ProgTypes>> = std::sync::OnceLock::new();
             let tier2 = if is_watched {
                 None
             } else {
@@ -94209,7 +94819,8 @@ mod fast_exec {
             }
         }
 
-        struct ProgTypes {
+        #[derive(Clone, PartialEq, Eq)]
+        pub(super) struct ProgTypes {
             global_kind: Box<[u8]>,
             param_kind: Box<[Box<[u8]>]>,
             call_ret_kind: Box<[u8]>,
@@ -95100,6 +95711,228 @@ mod fast_exec {
                 if !changed { break; }
             }
             may_pass.into_iter().map(|m| !m).collect::<Vec<_>>().into_boxed_slice()
+        }
+
+        fn ptypes_check_on() -> bool {
+            static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            *V.get_or_init(|| std::env::var("TFWR_PTYPES_CHECK").map_or(false, |v| !v.is_empty() && v != "0"))
+        }
+
+        #[inline]
+        fn same_num_kind_for_ptypes(v1: u64, v2: u64) -> bool {
+            if v1 >= QNAN_BASE || v2 >= QNAN_BASE {
+                return false;
+            }
+            if (v1 == 0x8000_0000_0000_0000) != (v2 == 0x8000_0000_0000_0000) {
+                return false;
+            }
+            if const_val_kind(v1) != const_val_kind(v2) {
+                return false;
+            }
+            let n1 = (-f64::from_bits(v1)).to_bits();
+            let n2 = (-f64::from_bits(v2)).to_bits();
+            const_val_kind(n1) == const_val_kind(n2)
+        }
+
+        #[inline]
+        fn ptypes_inst_raw_hash(prog: &FProgram, inst: &FInst) -> run_cache::Key {
+            let mut h = run_cache::H::new();
+            let mut r = run_cache::H::new();
+            let mut rf = FnRefs::default();
+            fh_inst(&mut h, &mut r, prog, inst, &mut rf);
+            r.done()
+        }
+
+        fn try_inherit_prog_types(
+            bp: &FProgram,
+            base_ptypes: &std::sync::OnceLock<std::sync::Arc<ProgTypes>>,
+            cp: &FProgram,
+        ) -> Option<std::sync::Arc<ProgTypes>> {
+            if std::ptr::eq(bp, cp) {
+                let pt = base_ptypes.get_or_init(|| std::sync::Arc::new(compute_program_types(bp)));
+                return Some(std::sync::Arc::clone(pt));
+            }
+            let nf = bp.funcs.len();
+            if nf != cp.funcs.len()
+                || bp.global_names.len() != cp.global_names.len()
+                || bp.n_ro_globals != cp.n_ro_globals
+                || bp.init_ro_globals != cp.init_ro_globals
+                || bp.init_rw_globals != cp.init_rw_globals
+                || bp.immutable_builtin_global != cp.immutable_builtin_global
+                || bp.ro_static_known != cp.ro_static_known
+            {
+                return None;
+            }
+            let bfh = bp.fn_hashes();
+            let cfh = cp.fn_hashes();
+            if bfh.abi_sig != cfh.abi_sig {
+                return None;
+            }
+            let mut ro_patches: Vec<(usize, u64, u64)> = Vec::new();
+            for fid in 0..nf {
+                if bfh.own_raw[fid] == cfh.own_raw[fid] {
+                    continue;
+                }
+                let bf = &bp.funcs[fid];
+                let cf = &cp.funcs[fid];
+                if bf.num_params != cf.num_params
+                    || bf.num_defaults != cf.num_defaults
+                    || bf.num_locals != cf.num_locals
+                    || bf.num_regs != cf.num_regs
+                    || bf.cell_locals != cf.cell_locals
+                    || bf.captures != cf.captures
+                    || bf.default_entry_pcs != cf.default_entry_pcs
+                    || bf.cmp_chains != cf.cmp_chains
+                {
+                    return None;
+                }
+                let bi = bp.func_insts(bf);
+                let ci = cp.func_insts(cf);
+                if bi.len() != ci.len() {
+                    return None;
+                }
+                for pc in 0..bi.len() {
+                    if ptypes_inst_raw_hash(bp, &bi[pc]) == ptypes_inst_raw_hash(cp, &ci[pc]) {
+                        continue;
+                    }
+                    if fid >= 1 {
+                        let ok = match (bi[pc], ci[pc]) {
+                            (FInst::LoadConst(d1, v1), FInst::LoadConst(d2, v2))
+                            | (FInst::LoadConstStatic(d1, v1), FInst::LoadConstStatic(d2, v2)) => {
+                                d1 == d2 && same_num_kind_for_ptypes(v1, v2)
+                            }
+                            (FInst::AddImm(d1, a1, x1), FInst::AddImm(d2, a2, x2))
+                            | (FInst::SubImm(d1, a1, x1), FInst::SubImm(d2, a2, x2)) => {
+                                d1 == d2 && a1 == a2 && is_s12_const(x1.to_bits()) == is_s12_const(x2.to_bits())
+                            }
+                            (FInst::AugLocalImm(d1, op1, _), FInst::AugLocalImm(d2, op2, _)) => {
+                                d1 == d2 && op1 == op2
+                            }
+                            (FInst::CmpImmJumpFirst(a1, dt1, c1, _, e1), FInst::CmpImmJumpFirst(a2, dt2, c2, _, e2)) => {
+                                a1 == a2 && dt1 == dt2 && c1 == c2 && e1 == e2
+                            }
+                            (FInst::CmpImmLoopCond(a1, c1, _, b1, e1), FInst::CmpImmLoopCond(a2, c2, _, b2, e2)) => {
+                                a1 == a2 && c1 == c2 && b1 == b2 && e1 == e2
+                            }
+                            _ => false,
+                        };
+                        if !ok {
+                            return None;
+                        }
+                    } else {
+                        // fid == 0: only single-store RO scalar constant patches
+                        let (d1, v1, v2) = match (bi[pc], ci[pc]) {
+                            (FInst::LoadConst(d1, v1), FInst::LoadConst(d2, v2))
+                                if d1 == d2 && same_num_kind_for_ptypes(v1, v2) =>
+                            {
+                                (d1, v1, v2)
+                            }
+                            _ => return None,
+                        };
+                        if pc + 1 >= bi.len() {
+                            return None;
+                        }
+                        let g = match (bi[pc + 1], ci[pc + 1]) {
+                            (FInst::StoreGlobal(g1, r1), FInst::StoreGlobal(g2, r2))
+                                if g1 == g2 && r1 == d1 && r2 == d1 =>
+                            {
+                                g1 as usize
+                            }
+                            _ => return None,
+                        };
+                        // Ensure register d1 is dead after pc + 1 (overwritten before any read or control flow)
+                        let mut dead = false;
+                        for k in (pc + 2)..bi.len() {
+                            match bi[k] {
+                                FInst::ModuleEnd => { dead = true; break; }
+                                FInst::LoadConst(d, _) | FInst::LoadConstStr(d, _)
+                                | FInst::LoadConstStatic(d, _) | FInst::LoadGlobal(d, _)
+                                | FInst::MkList(d, _, 0) | FInst::MkTuple(d, _, 0)
+                                | FInst::MkDict(d, _, 0) | FInst::MkSet(d, _, 0) if d == d1 => {
+                                    dead = true;
+                                    break;
+                                }
+                                FInst::Jump(..) | FInst::BrkCont(..) | FInst::IfLit(..)
+                                | FInst::JumpIfFalseCharge(..) | FInst::JumpIfTrueCharge(..)
+                                | FInst::CondJumpFirst(..) | FInst::CmpJumpFirst(..)
+                                | FInst::CmpImmJumpFirst(..) | FInst::LoopCond(..)
+                                | FInst::CmpLoopCond(..) | FInst::CmpImmLoopCond(..)
+                                | FInst::ForRangeNext(..) | FInst::ForNext(..) => {
+                                    return None;
+                                }
+                                other => {
+                                    if finst_uses_reg(other, d1) {
+                                        return None;
+                                    }
+                                }
+                            }
+                        }
+                        if !dead {
+                            return None;
+                        }
+                        ro_patches.push((g, v1, v2));
+                    }
+                }
+            }
+            let base_pt = base_ptypes.get_or_init(|| std::sync::Arc::new(compute_program_types(bp)));
+            if ro_patches.is_empty() {
+                return Some(std::sync::Arc::clone(base_pt));
+            }
+            let f0 = bp.func_insts(&bp.funcs[0]);
+            let mut need_clone = false;
+            for &(g, old_v, _) in &ro_patches {
+                if g < bp.n_ro_globals {
+                    match base_pt.ro_const_imm.get(g).copied().flatten() {
+                        Some(v) if v == old_v => { need_clone = true; }
+                        None => {}
+                        Some(_) => return None,
+                    }
+                }
+                let mut stores = 0usize;
+                for &inst in f0 {
+                    match inst {
+                        FInst::StoreGlobal(gid, _) | FInst::DefGlobal(gid, _, _) | FInst::AugGlobal(gid, _, _)
+                            if gid as usize == g =>
+                        {
+                            stores += 1;
+                        }
+                        FInst::LoadGlobal(_, gid) | FInst::CallGlobal(_, gid, _, _)
+                            if gid as usize == g =>
+                        {
+                            return None;
+                        }
+                        _ => {}
+                    }
+                }
+                if stores != 1 {
+                    return None;
+                }
+            }
+            if !need_clone {
+                return Some(std::sync::Arc::clone(base_pt));
+            }
+            let mut cloned = (**base_pt).clone();
+            for &(g, _, new_v) in &ro_patches {
+                if g < bp.n_ro_globals && cloned.ro_const_imm[g].is_some() {
+                    cloned.ro_const_imm[g] = Some(new_v);
+                }
+            }
+            Some(std::sync::Arc::new(cloned))
+        }
+
+        fn get_or_compute_program_types(prog: &FProgram) -> std::sync::Arc<ProgTypes> {
+            if inherit_enabled() {
+                if let Some(bb) = get_batch_base() {
+                    if let Some(pt) = try_inherit_prog_types(&bb.base_prog, &bb.base_ptypes, prog) {
+                        if ptypes_check_on() {
+                            let full = compute_program_types(prog);
+                            assert!(*pt == full, "[TFWR_PTYPES_CHECK] inherited ProgTypes mismatch on {}", prog.file_name);
+                        }
+                        return pt;
+                    }
+                }
+            }
+            std::sync::Arc::new(compute_program_types(prog))
         }
 
         fn compute_program_types(prog: &FProgram) -> ProgTypes {
@@ -99985,7 +100818,7 @@ mod fast_exec {
             #[inline(never)]
             fn dep_audit_fn(&self, prog: &FProgram, fid: u32, rec: &CachedFnRec) {
                 let want = jit_cache::encoded(rec);
-                let ptypes = self.prog_types.get_or_init(|| compute_program_types(prog));
+                let ptypes = self.prog_types.get_or_init(|| get_or_compute_program_types(prog));
                 for variant in 0..2u32 {
                     let tabs = dep_audit_types(prog, ptypes, fid, variant);
                     DEP_AUDIT_OUT.with(|o| *o.borrow_mut() = None);
@@ -100450,7 +101283,7 @@ mod fast_exec {
                 };
                 let ptypes: &ProgTypes = match audit_tabs {
                     Some(t) => &t.0,
-                    None => self.prog_types.get_or_init(|| compute_program_types(prog)),
+                    None => self.prog_types.get_or_init(|| get_or_compute_program_types(prog)),
                 };
                 let ro_static_known: &[u8] = match audit_tabs {
                     Some(t) => &t.1[..],
@@ -110404,7 +111237,7 @@ mod fast_exec {
                 res
             }
 
-            fn extract_regions(prog: &FProgram, prog_types_lock: &std::sync::OnceLock<ProgTypes>, sc: &mut CompileScratch) -> Vec<T2Region> {
+            fn extract_regions(prog: &FProgram, prog_types_lock: &std::sync::OnceLock<std::sync::Arc<ProgTypes>>, sc: &mut CompileScratch) -> Vec<T2Region> {
                 let max_li = max_loop_insts();
                 let max_cnt = max_loops();
                 let budget = max_total_insts();
@@ -110635,7 +111468,7 @@ mod fast_exec {
                             let is_pure_cg = if any_cand_pure {
                                 match inst {
                                     FInst::CallGlobal(_, gid, _, argc) => {
-                                        let ptypes = prog_types_lock.get_or_init(|| compute_program_types(prog));
+                                        let ptypes = prog_types_lock.get_or_init(|| get_or_compute_program_types(prog));
                                         pure_call_cfid(prog, ptypes, fid as u32, gid, argc, &cand_pure_fids).is_some()
                                     }
                                     _ => false,
@@ -117153,7 +117986,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
 
             pub fn build_or_load(
                 prog: &FProgram,
-                prog_types_lock: &std::sync::OnceLock<ProgTypes>,
+                prog_types_lock: &std::sync::OnceLock<std::sync::Arc<ProgTypes>>,
                 _off_cur: i32,
                 _off_stop: i32,
                 _off_step: i32,
@@ -117244,7 +118077,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                 }
 
                 let selected_pure_fids = vec![false; nfuncs];
-                let ptypes = prog_types_lock.get_or_init(|| compute_program_types(prog));
+                let ptypes = prog_types_lock.get_or_init(|| get_or_compute_program_types(prog));
                 let t2_const_dir_dict = compute_t2_const_dir_dict(prog, ptypes);
                 let mut lnames: Vec<(u32, u32, u32, u32, Vec<u32>, String)> = Vec::with_capacity(selected.len());
                 let mut total_c_bytes = hdr_src.len();
