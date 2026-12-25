@@ -15059,7 +15059,7 @@ def cyc_tables(a, b):
 					out[ii] = nxt_e
 				if _b == b1:
 					out = n + out
-		return out[:256]
+		return out[:256 * n_lp]
 	if a == 1:
 		o = [-1]
 		s = [-258]
@@ -15239,7 +15239,7 @@ def cyc_tables(a, b):
 	h3s = []
 	h4s = []
 	for _a0 in (1, 2, 3, 4, 5, 6):
-		h3s.append((_a0, spawn_drone(cyc_tables, 3, (_a0, 1, base_r, z0))))
+		h3s.append((_a0, spawn_drone(cyc_tables, 3, (_a0, 1 + (_a0 == 6), base_r, z0))))
 	for _a0 in (1, 2, 3, 4, 5, 6):
 		h4s.append((_a0, spawn_drone(cyc_tables, 4, (_a0, 1, base_r, z0))))
 	for c in cs[1:]:
@@ -15253,7 +15253,7 @@ def cyc_tables(a, b):
 	_fb4 = {}
 	for _a0, _h in h3s:
 		if not _h:
-			_fb3[_a0] = cyc_tables(3, (_a0, 1, base_r, z0))
+			_fb3[_a0] = cyc_tables(3, (_a0, 1 + (_a0 == 6), base_r, z0))
 	for _a0, _h in h4s:
 		if not _h:
 			_fb4[_a0] = cyc_tables(4, (_a0, 1, base_r, z0))
@@ -15339,10 +15339,14 @@ def m6_mk_pf(encoded_specs, char_to_code):
 				fill_value = -102 - char_code
 				if fill_value not in fill_row_cache:
 					fill_buffer = [fill_value]
-					for double_step in range(7):
+					while len(fill_buffer) < row_length:
 						fill_buffer += fill_buffer
 					fill_row_cache[fill_value] = fill_buffer
-				current_row = fill_row_cache[fill_value][:row_length]
+				else:
+					fill_buffer = fill_row_cache[fill_value]
+					while len(fill_buffer) < row_length:
+						fill_buffer += fill_buffer
+				current_row = fill_buffer[:row_length]
 				shared = False
 			else:
 				current_row = table_rows[-201 - char_code]
@@ -17466,10 +17470,10 @@ def play():
 					loc_ax, loc_ay = SNAKE_TILE_COORDS_PAIR[ca]
 				while True:
 					n_ch = len(ch_h)
-					if u >= 1536:
-						u -= 1280
+					if u >= 1792:
+						u -= 1536
 						for loc_q in range(n_ch - k - 1, n_ch):
-							ch_h[loc_q] -= 1280
+							ch_h[loc_q] -= 1536
 					ub = u - ch
 					if ca < ch:
 						ca_m = ub + ca
