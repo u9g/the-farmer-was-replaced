@@ -2912,7 +2912,7 @@ def _run_4x4():
 					if unlock(UNLOCK_CARROTS):
 						nc2 = False
 			ih = num_items(ITEM_HAY)
-			if ih < 275:
+			if ih < 324:
 				last_d3 = True
 				iw = num_items(ITEM_WOOD)
 				if iw < 850:
@@ -6663,7 +6663,7 @@ def fan(worker_fn, start_drone, end_drone, total_drones, job_arg):
 		fan(worker_fn, fallback_range[0], fallback_range[1], total_drones, job_arg)
 	for drone_handle in worker_handles:
 		wait_for(drone_handle)
-PUMPKIN_MIN_WATER_LEVEL = 0.2
+PUMPKIN_MIN_WATER_LEVEL = 0.17
 PUMPKIN_CARROT_MULTIPLIER = 1.4
 PUMPKIN_EXTRA_CARROT_CREDIT = 0
 PUMPKIN_SHORT_MOVE_TABLE = None
