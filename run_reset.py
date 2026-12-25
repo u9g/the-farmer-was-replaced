@@ -10561,7 +10561,7 @@ def pk_replant(current_crop, still_unripe, tile_entry, is_multi_round, initial_p
 		tile_water = get_water()
 		if use_fertilizer:
 			if num_items(ITEM_FERTILIZER):
-				if tile_water < 0.225:
+				if tile_water < 0.12:
 					if num_items(ITEM_WATER) >= min_water_stock:
 						use_item(ITEM_WATER)
 				use_item(ITEM_FERTILIZER)
@@ -10696,7 +10696,7 @@ def pk_job(drone_index, total_drones, rounds_left):
 						if drone_index != harvester_drone:
 							if num_unlocked(UNLOCK_EXPAND) < 7:
 								if num_items(ITEM_POWER) > 1.0:
-									while num_unlocked(UNLOCK_EXPAND) < 7 and get_time() - t_rs < 1.65:
+									while num_unlocked(UNLOCK_EXPAND) < 7 and get_time() - t_rs < 1.5:
 										do_a_flip()
 				return 0
 			if drone_index == harvester_drone:
@@ -10820,7 +10820,7 @@ def pk_pass(L, Lm1, wwg, seed, i, n, a, first, pdir_init, all_t2, start_at, gxy,
 		pm2 = PUMPKIN_MIN_WATER_LEVEL
 		if n >= 16:
 			if a > 1:
-				pm2 = 0.15
+				pm2 = 0.1
 		if num_items(ITEM_CARROT) >= n * n * seed:
 			if wwg < 999 and num_items(ITEM_WATER) + 2 >= wwg:
 				for d_m in ps:
@@ -10861,7 +10861,7 @@ def pk_pass(L, Lm1, wwg, seed, i, n, a, first, pdir_init, all_t2, start_at, gxy,
 		w_rep = 0.25
 	if n >= 16:
 		if a <= 1:
-			ft = 2.8
+			ft = 3.0
 		else:
 			ft = 3.6 - min(1.0, num_items(ITEM_FERTILIZER) / (a * 5.0))
 	elif n == 12:
@@ -10872,13 +10872,13 @@ def pk_pass(L, Lm1, wwg, seed, i, n, a, first, pdir_init, all_t2, start_at, gxy,
 			r = a
 			if r < 1:
 				r = 1
-			ft = 2.95 - min(1.1, max(0, num_items(ITEM_FERTILIZER) - 24) / (r * 4.0))
+			ft = 2.95 - min(0.88, max(0, num_items(ITEM_FERTILIZER) - 24) / (r * 4.0))
 	elif n == 8:
 		ft = 1.8
 		if L == 16:
-			ft = (2.2, 1.6)[num_unlocked(UNLOCK_PUMPKINS) >= 4]
+			ft = (2.5, 1.6)[num_unlocked(UNLOCK_PUMPKINS) >= 4]
 	else:
-		ft = 2.0
+		ft = 2.2
 	tf = t0 + ft
 	w_lt16 = n < 16
 	a_pos = a > 0
@@ -10934,7 +10934,7 @@ def pk_pass(L, Lm1, wwg, seed, i, n, a, first, pdir_init, all_t2, start_at, gxy,
 				e = get_entity_type()
 				if e == ENTITY_PUMPKIN:
 					if num_items(ITEM_FERTILIZER):
-						if get_water() < 0.225:
+						if get_water() < 0.12:
 							if num_items(ITEM_WATER) >= wwg:
 								use_item(ITEM_WATER)
 						use_item(ITEM_FERTILIZER)
