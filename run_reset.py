@@ -5744,7 +5744,7 @@ def sun_plant2(i, d, wet, b):
 				if m:
 					if num_items(ITEM_CARROT) > 400:
 						_rr = 0
-						while m and (len(by[m]) >= 3 or len(by[m]) >= 2 and k_col < 2) and _rr < 10:
+						while m and len(by[m]) >= 3 and _rr < 10:
 							harvest()
 							if not plant(ENTITY_SUNFLOWER):
 								break
@@ -17565,10 +17565,9 @@ def play():
 								e = tu_d[u]
 							else:
 								e = tu[u]
-							t15 = tt + 15
-							if t15 < n_ch:
-								while ca_m >= ch_h[t15]:
-									t16 = t15 + 1
+							t16 = tt + 16
+							if t16 < n_ch:
+								while ca_m >= ch_h[t16]:
 									for tail in ch_h[tt:t16]:
 										nm, d_nx, k_u1, k_sd2, k_sw2m, d_sw2, k_st2, k_sd1, d_sw1, k_st1, k_g2, k_sw2u, e1, e2, e3 = e
 										if k_sd2 >= tail:
@@ -17589,7 +17588,7 @@ def play():
 											e = e1
 										ap(u)
 									tt = t16
-									t15 += 16
+									t16 += 16
 								if ca_m >= ch_h[tt + 7]:
 									t8 = tt + 8
 									for tail in ch_h[tt:t8]:
