@@ -1928,9 +1928,6 @@ def e_pm_pf1(bk, c):
 	m = measure()
 	wv = get_water()
 	if wv:
-		if m >= 12:
-			if use_item(ITEM_WATER):
-				wv += 0.25
 		bk[m][c] = get_time() + 1.75 / (0.25 + wv)
 	elif m >= 10:
 		if use_item(ITEM_WATER):
