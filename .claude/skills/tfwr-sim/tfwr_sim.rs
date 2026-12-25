@@ -40,7 +40,7 @@ panic = "abort"
 #![allow(clippy::all)]
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 type R<T> = Result<T, String>;
@@ -12473,6 +12473,55 @@ fn cov_make(node: &Rc<Node>, ops: &[Op], calls: &[CallSite], fused: &[(Opnd, Opn
     Some(rec)
 }
 
+/// The fast path's counts (FnCompiler::cov_tap): a counter per place where a line's code begins.
+#[derive(Default)]
+struct CovFast {
+    counts: Vec<u32>,
+    prog: Option<std::sync::Arc<fast_exec::FProgram>>,
+    /// per counter: its line, its function, and whether it counts that function's calls
+    sites: Vec<(u32, u32, bool)>,
+}
+thread_local! {
+    static COV_FAST: RefCell<CovFast> = RefCell::new(CovFast::default());
+}
+
+/// a run of `prog` on the fast path begins
+fn cov_attach(prog: &std::sync::Arc<fast_exec::FProgram>, code: Option<&str>) {
+    if let Some(code) = code {
+        let known = COV_AGG.lock().unwrap().as_ref().is_some_and(|a| a.nodes.keys().any(|k| *k.0 == *prog.file_name));
+        if !known {
+            let _ = parse_source(&prog.file_name, code); // (for cov_tree)
+        }
+    }
+    COV_FAST.with(|c| {
+        let mut c = c.borrow_mut();
+        if !c.prog.as_ref().is_some_and(|p| std::sync::Arc::ptr_eq(p, prog)) {
+            c.sites = fast_exec::cov_sites(prog);
+            // (a literal's closing bracket on its own line has no code on the reference path)
+            let text: Vec<&str> = code.unwrap_or("").lines().collect();
+            for s in c.sites.iter_mut().filter(|s| !s.2) {
+                let t = text.get((s.0 as usize).wrapping_sub(1)).map_or("", |t| t.trim());
+                if !t.is_empty() && t.chars().all(|ch| ")]},:".contains(ch)) {
+                    s.0 = 0;
+                }
+            }
+            c.prog = Some(prog.clone());
+        }
+        let n = c.sites.len();
+        c.counts.clear();
+        c.counts.resize(n, 0);
+    });
+}
+
+#[inline(never)]
+fn cov_hit(site: u32) {
+    COV_FAST.with(|c| {
+        if let Some(n) = c.borrow_mut().counts.get_mut(site as usize) {
+            *n = n.saturating_add(1);
+        }
+    });
+}
+
 /// a freshly parsed tree: AST nodes per line and every function's line span
 fn cov_tree(tree: &Rc<Node>) {
     if !cov_on() {
@@ -12541,6 +12590,26 @@ fn cov_harvest(seed: i32, elapsed: f64) {
             cnt.set(0);
         }
     }
+    COV_FAST.with(|c| {
+        let mut c = c.borrow_mut();
+        let Some(p) = c.prog.clone() else { return };
+        let n_of = |i: usize| c.counts.get(i).map_or(0, |n| *n as u64);
+        let mut called: HashSet<u32> = HashSet::from([0]);
+        for (i, &(l, fid, call)) in c.sites.iter().enumerate() {
+            if call && n_of(i) > 0 {
+                called.insert(fid);
+                funcs.push(((p.file_name.to_string(), l), p.func_name(fid as usize).to_string(), n_of(i)));
+            }
+        }
+        for (i, &(l, fid, _)) in c.sites.iter().enumerate() {
+            // (a function never called has no code on the reference path: its lines are not listed)
+            if l != 0 && called.contains(&fid) {
+                let e = lines.entry((p.file_name.to_string(), l)).or_insert(0);
+                *e = (*e).max(n_of(i));
+            }
+        }
+        c.counts.iter_mut().for_each(|n| *n = 0);
+    });
     let mut g = COV_AGG.lock().unwrap();
     // COV_SEEDS=<path>: one appended line per run: seed, run time, then line:count for every line
     // that ran (count = how often its busiest op ran). cov_time.py relates these to run times.
@@ -13418,6 +13487,9 @@ fn cfn_init() {
     let _ = CFN.set(v);
     let _ = CFN_MOD.set(std::env::var("COMPUTE_FN_MODULE").ok().filter(|m| !m.is_empty()));
 }
+/// --profile or --audit was given: compiled programs keep every call as a frame of its own
+static OBS_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[inline(always)]
 fn cfn_on() -> bool {
     CFN_ON.load(std::sync::atomic::Ordering::Relaxed)
@@ -17969,6 +18041,8 @@ struct Sim {
     execution: Option<Execution>,
     fast_exec: Option<Box<fast_exec::FastExec>>,
     use_fast: bool,
+    /// --profile / --audit on the fast path: every side effect goes through fast_exec::obs_before / obs_after
+    obs: bool,
     // Farm
     drones: Vec<Option<Drone>>,
     main_drone_id: usize,
@@ -18405,6 +18479,7 @@ impl Sim {
             execution: None,
             fast_exec: None,
             use_fast: false,
+            obs: false,
             drones,
             main_drone_id: 0,
             drone_generation: 0,
@@ -29328,6 +29403,10 @@ impl Sim {
     }
 
     fn start_program_execution_fast(&mut self, prog: std::sync::Arc<fast_exec::FProgram>) {
+        if cov_on() {
+            let code = std::fs::read_to_string(self.sh.dir.join(format!("{}.py", prog.file_name))).ok();
+            cov_attach(&prog, code.as_deref());
+        }
         self.execution = None;
         if let Some(old) = self.fast_exec.take() {
             fast_exec::FastExec::recycle(old);
@@ -30295,6 +30374,93 @@ impl Sim {
         }
     }
 
+    /// --audit, before a harvest: how long the crop stood ripe, and whether its soil was dry
+    fn audit_dry_harvest(&mut self, drone_id: usize) {
+        // 2c: harvests of a ripe growable on dry soil (water < 0.02), and how many of
+        // them happened while water tanks sat in stock (water that could have sped regrowth)
+        let (x, y) = self.dpos(drone_id);
+        let info = match self.entity_at(x, y) {
+            Some(e) => {
+                let b = self.ent(e);
+                if is_growable(b.class) && b.is_grown {
+                    let ex = self.ent_extra(e);
+                    let grow_s = if ex.aw_t > 0 && ex.grown_time >= ex.aw_t { dur_seconds(ex.grown_time - ex.aw_t) } else { 0.0 };
+                    Some((b.so().name, dur_seconds(self.current_time - ex.grown_time), ex.aw_w as f64, ex.aw_w0 as f64, ex.aw_w1 as f64, grow_s))
+                } else { None }
+            }
+            None => None,
+        };
+        if let Some((cname, ripe_wait, aw_w, aw_w0, aw_w1, grow_s)) = info {
+            let w = self.cells[self.idx(x, y)].water_volume;
+            let tanks = self.items[item_id("water")];
+            let md = self.max_drones();
+            let ws = self.wx;
+            if let Some(a) = self.audit.as_mut() {
+                if water_diag_on() && aw_w > 0.0 && aw_w0 >= 0.0 {
+                    let dt_saved = if grow_s > 0.0 { grow_s * ((1.0 + 4.0 * aw_w1) / (1.0 + 4.0 * aw_w0) - 1.0).max(0.0) } else { 0.0 };
+                    let z = a.wd_zero.entry((md, ws, cname)).or_insert([0.0; 6]);
+                    z[0] += 1.0;
+                    z[1] += aw_w;
+                    if ripe_wait >= dt_saved {
+                        z[2] += aw_w;
+                    }
+                    let frac = if dt_saved > 1e-6 { (ripe_wait / dt_saved).min(1.0) } else { 1.0 };
+                    z[3] += aw_w * frac;
+                    z[4] += ripe_wait;
+                    z[5] += dt_saved;
+                }
+                let r = a.ripe_waits.entry((md, ws, cname)).or_insert([0.0; 4]);
+                r[0] += 1.0;
+                r[1] += ripe_wait;
+                if ripe_wait < 0.05 {
+                    r[2] += 1.0;
+                }
+                if ripe_wait >= 1.0 {
+                    r[3] += 1.0;
+                }
+                let e = a.dry_harvests.entry((md, ws, cname)).or_insert([0.0; 4]);
+                e[0] += 1.0;
+                if w < 0.02 {
+                    e[1] += 1.0;
+                    if tanks >= 1.0 {
+                        e[2] += 1.0;
+                        e[3] += tanks;
+                    }
+                }
+            }
+        }
+    }
+
+    /// --audit, before `num3` water tanks go on cell (x, y)
+    fn audit_pour(&mut self, x: i32, y: i32, num3: i32) {
+        let w = self.cells[self.idx(x, y)].water_volume;
+        let entity = self.entity_at(x, y);
+        let cname: &'static str = match entity {
+            Some(e) => self.ent(e).so().name,
+            None => "empty",
+        };
+        let md = self.max_drones();
+        let ws = self.wx;
+        if let Some(a) = self.audit.as_mut() {
+            let entry = a.water_pours.entry((md, ws, cname)).or_insert([0.0; 7]);
+            entry[0] += num3 as f64;
+            let b = if w < 0.02 { 1 } else if w < 0.25 { 2 } else if w < 0.50 { 3 } else if w < 0.75 { 4 } else { 5 };
+            entry[b] += num3 as f64;
+            let over = (w + 0.25 * num3 as f64 - 1.0).max(0.0) / 0.25;
+            entry[6] += over;
+            *a.pour_since.entry(cname).or_insert(0.0) += num3 as f64;
+        }
+        if let Some(e) = entity {
+            let ex = self.ent_extra_mut(e);
+            if ex.aw_w0 < 0.0 {
+                ex.aw_w0 = w as f32;
+            }
+            ex.aw_w += num3 as f32;
+            ex.aw_w1 = (w + 0.25 * num3 as f64).min(1.0) as f32;
+            ex.aw_p = ex.aw_p.saturating_add(1);
+        }
+    }
+
     fn apply_side_effect(&mut self, drone_id: usize) -> R<f64> {
         let st = self.state(drone_id);
         let _cow_guard = CowGuard::enter(&stm(&st).cow_ctx);
@@ -30444,59 +30610,7 @@ impl Sim {
             SE::None => {}
             SE::Harvest => {
                 if self.audit.is_some() {
-                    // 2c: harvests of a ripe growable on dry soil (water < 0.02), and how many of
-                    // them happened while water tanks sat in stock (water that could have sped regrowth)
-                    let (x, y) = self.dpos(drone_id);
-                    let info = match self.entity_at(x, y) {
-                        Some(e) => {
-                            let b = self.ent(e);
-                            if is_growable(b.class) && b.is_grown {
-                                let ex = self.ent_extra(e);
-                                let grow_s = if ex.aw_t > 0 && ex.grown_time >= ex.aw_t { dur_seconds(ex.grown_time - ex.aw_t) } else { 0.0 };
-                                Some((b.so().name, dur_seconds(self.current_time - ex.grown_time), ex.aw_w as f64, ex.aw_w0 as f64, ex.aw_w1 as f64, grow_s))
-                            } else { None }
-                        }
-                        None => None,
-                    };
-                    if let Some((cname, ripe_wait, aw_w, aw_w0, aw_w1, grow_s)) = info {
-                        let w = self.cells[self.idx(x, y)].water_volume;
-                        let tanks = self.items[item_id("water")];
-                        let md = self.max_drones();
-                        let ws = self.wx;
-                        if let Some(a) = self.audit.as_mut() {
-                            if water_diag_on() && aw_w > 0.0 && aw_w0 >= 0.0 {
-                                let dt_saved = if grow_s > 0.0 { grow_s * ((1.0 + 4.0 * aw_w1) / (1.0 + 4.0 * aw_w0) - 1.0).max(0.0) } else { 0.0 };
-                                let z = a.wd_zero.entry((md, ws, cname)).or_insert([0.0; 6]);
-                                z[0] += 1.0;
-                                z[1] += aw_w;
-                                if ripe_wait >= dt_saved {
-                                    z[2] += aw_w;
-                                }
-                                let frac = if dt_saved > 1e-6 { (ripe_wait / dt_saved).min(1.0) } else { 1.0 };
-                                z[3] += aw_w * frac;
-                                z[4] += ripe_wait;
-                                z[5] += dt_saved;
-                            }
-                            let r = a.ripe_waits.entry((md, ws, cname)).or_insert([0.0; 4]);
-                            r[0] += 1.0;
-                            r[1] += ripe_wait;
-                            if ripe_wait < 0.05 {
-                                r[2] += 1.0;
-                            }
-                            if ripe_wait >= 1.0 {
-                                r[3] += 1.0;
-                            }
-                            let e = a.dry_harvests.entry((md, ws, cname)).or_insert([0.0; 4]);
-                            e[0] += 1.0;
-                            if w < 0.02 {
-                                e[1] += 1.0;
-                                if tanks >= 1.0 {
-                                    e[2] += 1.0;
-                                    e[3] += tanks;
-                                }
-                            }
-                        }
-                    }
+                    self.audit_dry_harvest(drone_id);
                 }
                 let mut aw_ctx: Option<String> = None;
                 let aw_kind = if act_waste_on() {
@@ -30705,30 +30819,7 @@ impl Sim {
                                 }
                             }
                             if self.audit.is_some() {
-                                let cname: &'static str = match entity {
-                                    Some(e) => self.ent(e).so().name,
-                                    None => "empty",
-                                };
-                                let md = self.max_drones();
-                                let ws = self.wx;
-                                if let Some(a) = self.audit.as_mut() {
-                                    let entry = a.water_pours.entry((md, ws, cname)).or_insert([0.0; 7]);
-                                    entry[0] += num3 as f64;
-                                    let b = if w < 0.02 { 1 } else if w < 0.25 { 2 } else if w < 0.50 { 3 } else if w < 0.75 { 4 } else { 5 };
-                                    entry[b] += num3 as f64;
-                                    let over = (w + 0.25 * num3 as f64 - 1.0).max(0.0) / 0.25;
-                                    entry[6] += over;
-                                    *a.pour_since.entry(cname).or_insert(0.0) += num3 as f64;
-                                }
-                                if let Some(e) = entity {
-                                    let ex = self.ent_extra_mut(e);
-                                    if ex.aw_w0 < 0.0 {
-                                        ex.aw_w0 = w as f32;
-                                    }
-                                    ex.aw_w += num3 as f32;
-                                    ex.aw_w1 = (w + 0.25 * num3 as f64).min(1.0) as f32;
-                                    ex.aw_p = ex.aw_p.saturating_add(1);
-                                }
+                                self.audit_pour(x, y, num3);
                             }
                             self.set_water_volume(x, y, w + 0.25 * num3 as f64);
                             flag4 = true;
@@ -31449,8 +31540,8 @@ impl Tweak {
 /// Where a drone's time goes, by kind. An action's own ticks go to its kind (a failed action, at
 /// 1 tick, counts as a read); the ticks between one side effect and the next go to compute,
 /// polling (ending in a read that repeats one made since the drone's last action, on the same
-/// line with the same arguments: the passes of a waiting loop, skipped ones included) or
-/// wait_for (between wait_for and the awaited drone's end).
+/// line with the same arguments, and that read: the passes of a waiting loop, skipped ones
+/// included) or wait_for (between wait_for and the awaited drone's end).
 const PCAT_NAMES: [&str; 13] = [
     "move", "harvest", "plant", "till", "swap", "use_item", "spawn_drone", "other actions", "reads", "compute", "polling",
     "wait_for", "print/flip",
@@ -31489,6 +31580,26 @@ struct DProf {
     reads: Vec<(usize, u64)>,
     /// the call stack and line of its last side effect
     last: (u32, u32),
+}
+
+/// a side effect about to be applied, as the profiler sees it
+struct ProfSe {
+    cat: u8,
+    is_read: bool,
+    stack: u32,
+    line: u32,
+    /// where a read is and its arguments (see DProf::reads)
+    key: (usize, u64),
+    op: f64,
+    last_op: f64,
+    start_op: f64,
+    unlock: Option<&'static UnlockSO>,
+    is_unlock: bool,
+    spawns: bool,
+    await_on: Option<i32>,
+    terminated: bool,
+    is_clear: bool,
+    no_power: bool,
 }
 
 /// a side effect being applied: what prof_before saw
@@ -31541,6 +31652,8 @@ struct Prof {
     fn_ids: FxMap<usize, u32>,
     fn_names: Vec<String>,
     line_ids: FxMap<usize, u32>,
+    /// fast path: DProf::reads' place of each instruction (fast_exec::obs_read_id)
+    read_ids: FxMap<usize, usize>,
     line_by_name: FxMap<(String, usize), u32>,
     line_names: Vec<(String, usize)>,
     stack_ids: FxMap<Vec<u32>, u32>,
@@ -31668,6 +31781,7 @@ impl Prof {
             fn_ids: FxMap::default(),
             fn_names: vec!["?".into()],
             line_ids: FxMap::default(),
+            read_ids: FxMap::default(),
             line_by_name: FxMap::default(),
             line_names: vec![("?".into(), 0)],
             stack_ids: FxMap::default(),
@@ -31749,6 +31863,9 @@ impl Prof {
                 v.push(id);
             }
         }
+        self.intern_stack(v)
+    }
+    fn intern_stack(&mut self, mut v: Vec<u32>) -> u32 {
         if v.is_empty() {
             v.push(0);
         }
@@ -31773,6 +31890,9 @@ impl Prof {
             Some(n) => (n.file.name.clone(), n.file.line_of(n.word_start)),
             None => ("?".to_string(), 0),
         };
+        self.line_named(key, name)
+    }
+    fn line_named(&mut self, key: usize, name: (String, usize)) -> u32 {
         let id = match self.line_by_name.get(&name) {
             Some(&id) => id,
             None => {
@@ -31789,6 +31909,21 @@ impl Prof {
     fn add(&mut self, stack: u32, line: u32, cat: u8, main: bool, dt: f64) {
         if dt > 0.0 {
             *self.acc.entry((self.segs.len() as u32, stack, line, cat, main)).or_insert(0.0) += dt;
+        }
+    }
+    /// add, for the time before t: each stretch between unlocks gets its part
+    #[inline]
+    fn add_gap(&mut self, stack: u32, line: u32, cat: u8, main: bool, t: f64, dt: f64) {
+        let (t0, mut end, mut i) = (t - dt, t, self.segs.len());
+        while i > 0 && self.segs[i - 1].t > t0 {
+            let at = self.segs[i - 1].t.min(end);
+            if end > at {
+                *self.acc.entry((i as u32, stack, line, cat, main)).or_insert(0.0) += end - at;
+            }
+            (end, i) = (at, i - 1);
+        }
+        if end > t0 {
+            *self.acc.entry((i as u32, stack, line, cat, main)).or_insert(0.0) += if end == t { dt } else { end - t0 };
         }
     }
     #[inline]
@@ -31849,22 +31984,45 @@ impl Sim {
     /// scheduler applies the one it is at
     fn prof_before(&mut self, di: usize, st: &StRef) {
         let mut prof = self.prof.take().unwrap();
+        let b = st.borrow();
+        let (cat, is_read) = prof_cat(&b.current_side_effect);
+        let node = b.current_executing_node;
+        let se = ProfSe {
+            cat,
+            is_read,
+            stack: prof.stack_of(&b),
+            line: prof.line_of(node),
+            key: (node as usize, prof_read_args(&b.current_side_effect)),
+            op: *b.op(),
+            last_op: *b.last(),
+            start_op: b.start_op_count,
+            unlock: if let SE::Unlock(name) = &b.current_side_effect { unlock_so(name) } else { None },
+            is_unlock: matches!(b.current_side_effect, SE::Unlock(_)),
+            spawns: matches!(b.current_side_effect, SE::SpawnDrone(_)),
+            await_on: if let SE::Await(h) = &b.current_side_effect { Some(h.id) } else { None },
+            terminated: matches!(b.current_side_effect, SE::Terminated),
+            is_clear: matches!(b.current_side_effect, SE::Clear),
+            no_power: matches!(b.current_side_effect, SE::DoAFlip | SE::PetThePiggy | SE::Print(_)),
+        };
+        drop(b);
+        self.prof = Some(prof);
+        self.prof_book(di, se);
+    }
+
+    /// prof_before's bookkeeping, for either executor
+    fn prof_book(&mut self, di: usize, se: ProfSe) {
+        let mut prof = self.prof.take().unwrap();
         let t = dur_seconds(self.current_time);
         let tsec = dur_seconds(self.op_duration);
         let main = di == self.main_drone_id;
         prof.power_time(t, self.num_unlocked("sunflowers") > 0 && self.items[item_id("power")] <= 0.0);
-        let b = st.borrow();
-        let (cat, is_read) = prof_cat(&b.current_side_effect);
-        let mut stack = prof.stack_of(&b);
-        let node = b.current_executing_node;
-        let mut line = prof.line_of(node);
-        let op = *b.op();
+        let ProfSe { cat, is_read, mut stack, mut line, key, op, .. } = se;
         if prof.drones.len() <= di {
             prof.drones.resize_with(di + 1, || None);
         }
         if prof.drones[di].is_none() {
             let root = prof.stacks[stack as usize][0];
-            prof.drones[di] = Some(DProf { prev_end: b.start_op_count, root, waiting_on: None, reads: Vec::new(), last: (stack, line) });
+            prof.drones[di] = Some(DProf { prev_end: se.start_op, root, waiting_on: None, reads: Vec::new(), last: (stack, line) });
         }
         // an ended program has no frames left: its last stretch belongs where it last was
         if prof.stacks[stack as usize] == [0] {
@@ -31873,7 +32031,7 @@ impl Sim {
         let pwd_div = 200.0 * self.tweak.action_scale() * 30.0;
         let pw_gap = if prof.pwd {
             if self.items[item_id("power")] > 0.0 {
-                prof.pw_pend_add(di, (op - *b.last()).max(0.0) / pwd_div);
+                prof.pw_pend_add(di, (op - se.last_op).max(0.0) / pwd_div);
             }
             let x = prof.pw_pend.get(di).cloned().unwrap_or(0.0);
             if di < prof.pw_pend.len() {
@@ -31890,7 +32048,6 @@ impl Sim {
         let pw_cat = if waited.is_some() {
             PC_WAIT
         } else if is_read {
-            let key = (node as usize, prof_read_args(&b.current_side_effect));
             if d.reads.contains(&key) { PC_POLL } else { PC_COMPUTE }
         } else {
             PC_COMPUTE
@@ -31939,7 +32096,6 @@ impl Sim {
         if drone_tl_on() {
             let leaf = prof.fn_names[*prof.stacks[stack as usize].last().unwrap() as usize].clone();
             let is_poll = if waited.is_some() { true } else if is_read {
-                let key = (node as usize, prof_read_args(&b.current_side_effect));
                 prof.drones[di].as_ref().unwrap().reads.contains(&key)
             } else { false };
             drone_tl_add(di, t - gap, t, if is_poll { 'i' } else { 'c' }, &leaf);
@@ -31959,62 +32115,57 @@ impl Sim {
                     }
                 }
             }
-            prof.add(stack, line, PC_WAIT, main, gap);
+            prof.add_gap(stack, line, PC_WAIT, main, t, gap);
             if !main { prof.add_drone(stack, di, PC_WAIT, gap); }
         } else if is_read {
-            let key = (node as usize, prof_read_args(&b.current_side_effect));
             let poll = d.reads.contains(&key);
             is_poll_se = poll;
             if !poll && d.reads.len() < 32 {
                 d.reads.push(key);
             }
             let c = if poll { PC_POLL } else { PC_COMPUTE };
-            prof.add(stack, line, c, main, gap);
+            prof.add_gap(stack, line, c, main, t, gap);
             if !main { prof.add_drone(stack, di, c, gap); }
         } else {
             d.reads.clear();
-            prof.add(stack, line, PC_COMPUTE, main, gap);
+            prof.add_gap(stack, line, PC_COMPUTE, main, t, gap);
             if !main { prof.add_drone(stack, di, PC_COMPUTE, gap); }
         }
         if crit_tick_on() {
             crit_flush(di, main, is_poll_se);
         }
         let mut unlock = None;
-        let mut await_on = None;
-        let mut terminated = false;
-        match &b.current_side_effect {
-            SE::Unlock(name) => {
-                if let Some(so) = unlock_so(name) {
-                    unlock = Some((so.name, self.num_unlocked(so.name), self.get_unlock_cost(so, -1)));
-                }
-                prof.inv.push((t, self.items.clone()));
+        if se.is_unlock {
+            if let Some(so) = se.unlock {
+                unlock = Some((so.name, self.num_unlocked(so.name), self.get_unlock_cost(so, -1)));
             }
-            SE::SpawnDrone(_) => {
-                if main {
-                    if let Some(a) = self.audit.as_mut() {
-                        if let Some(ad) = a.active_dino.as_mut() {
-                            let bi = dino_bucket_idx(ad.apples);
-                            ad.buckets[bi].spawns += 1;
-                        }
-                    }
-                }
+            prof.inv.push((t, self.items.clone()));
+        }
+        if se.spawns && main {
+            if let Some(ad) = self.audit.as_mut().and_then(|a| a.active_dino.as_mut()) {
+                let bi = dino_bucket_idx(ad.apples);
+                ad.buckets[bi].spawns += 1;
             }
-            SE::Await(h) => await_on = Some(h.id),
-            SE::Terminated => terminated = true,
-            _ => {}
         }
         if prof.inv.last().map_or(true, |s| t - s.0 >= 0.1) {
             prof.inv.push((t, self.items.clone()));
         }
-        let is_clear = matches!(b.current_side_effect, SE::Clear);
-        let no_power = matches!(b.current_side_effect, SE::DoAFlip | SE::PetThePiggy | SE::Print(_));
+        let ProfSe { terminated, await_on, is_clear, no_power, .. } = se;
         prof.pend = Some(PPend { op, stack, line, cat, main, tsec, unlock, terminated, await_on, poll: is_poll_se, is_clear, no_power });
-        drop(b);
         self.prof = Some(prof);
     }
 
     /// --profile: books the side effect's own ticks, and an unlock it bought
     fn prof_after(&mut self, di: usize, st: &StRef, ok: bool) {
+        let (op_now, awaiting, new_di) = {
+            let b = st.borrow();
+            (*b.op(), b.h().awaited_drone_id, b.drone_id as usize)
+        };
+        self.prof_done(di, op_now, awaiting, new_di, ok);
+    }
+
+    /// prof_after's bookkeeping, for either executor
+    fn prof_done(&mut self, di: usize, op_now: f64, awaiting: i32, new_di: usize, ok: bool) {
         let mut prof = self.prof.take().unwrap();
         let p = prof.pend.take().unwrap();
         if p.terminated || !ok {
@@ -32024,15 +32175,10 @@ impl Sim {
             self.prof = Some(prof);
             return;
         }
-        let (op_now, awaiting, new_di) = {
-            let b = st.borrow();
-            (*b.op(), b.h().awaited_drone_id, b.drone_id as usize)
-        };
         let cost_ops = op_now - p.op;
-        static CLEAN_PR: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let mut cat = if p.cat < PC_READ && cost_ops <= OPERATION_OPS { PC_READ } else { p.cat };
-        if p.poll && cat == PC_READ && *CLEAN_PR.get_or_init(|| std::env::var("CLEAN_POLL_READ").ok().as_deref() == Some("1")) {
-            cat = PC_POLL;
+        if p.poll && cat == PC_READ {
+            cat = PC_POLL; // (as in the passes the simulator skipped)
         }
         let dt = cost_ops * p.tsec;
         prof.add(p.stack, p.line, cat, p.main, dt);
@@ -32490,16 +32636,17 @@ struct SegAgg {
     t: f64,
     took: f64,
     slack: f64,
-    bottleneck: HashMap<String, usize>,
+    bottleneck: BTreeMap<String, usize>,
     cap: f64,
     drones: f64,
     nopower: f64,
     main: [f64; NPC],
     all: [f64; NPC],
-    main_incl: HashMap<String, f64>,
-    roots: HashMap<String, f64>,
+    /// seconds, and how deep on the call stack
+    main_incl: BTreeMap<String, (f64, usize)>,
+    roots: BTreeMap<String, f64>,
     /// STRETCH_POLL: main-drone poll/wait seconds by "caller>leaf:line"
-    idle_at: HashMap<String, (f64, f64)>,
+    idle_at: BTreeMap<String, (f64, f64)>,
 }
 
 /// PROF_FOLDED=path (with --profile): game seconds by stretch and call stack, averaged over the
@@ -32553,15 +32700,15 @@ fn prof_report(script: &std::path::Path, outs: &[&ProfOut]) {
     let mut cap_total = 0.0;
     let mut total = 0.0;
     // by name: (main drone, all drones)
-    let mut fn_incl: HashMap<String, ([f64; NPC], [f64; NPC])> = HashMap::new();
-    let mut fn_self: HashMap<String, ([f64; NPC], [f64; NPC])> = HashMap::new();
-    let mut lines: HashMap<(String, usize), ([f64; NPC], [f64; NPC])> = HashMap::new();
-    let mut wait_on: HashMap<String, f64> = HashMap::new();
+    let mut fn_incl: BTreeMap<String, ([f64; NPC], [f64; NPC])> = BTreeMap::new();
+    let mut fn_self: BTreeMap<String, ([f64; NPC], [f64; NPC])> = BTreeMap::new();
+    let mut lines: BTreeMap<(String, usize), ([f64; NPC], [f64; NPC])> = BTreeMap::new();
+    let mut wait_on: BTreeMap<String, f64> = BTreeMap::new();
     // job_name -> (drones_sum, act_min_sum, act_med_sum, act_max_sum, poll_min_sum, poll_max_sum, tot_sum, runs)
-    let mut load_bal: HashMap<String, (f64, f64, f64, f64, f64, f64, f64, f64)> = HashMap::new();
+    let mut load_bal: BTreeMap<String, (f64, f64, f64, f64, f64, f64, f64, f64)> = BTreeMap::new();
     let mut seg_order: Vec<String> = Vec::new();
-    let mut segs: HashMap<String, SegAgg> = HashMap::new();
-    let mut subsys_main: HashMap<&'static str, [f64; NPC]> = HashMap::new();
+    let mut segs: BTreeMap<String, SegAgg> = BTreeMap::new();
+    let mut subsys_main: BTreeMap<&'static str, [f64; NPC]> = BTreeMap::new();
     let classify_subsys = |st: &[u32], fn_names: &[String]| -> &'static str {
         for &f in st.iter().rev() {
             let name = fn_names[f as usize].as_str();
@@ -32596,13 +32743,13 @@ fn prof_report(script: &std::path::Path, outs: &[&ProfOut]) {
         for (w, dt) in &o.wait_on {
             *wait_on.entry(job_of(*w)).or_insert(0.0) += dt;
         }
-        let mut by_job_di: HashMap<(String, usize), (f64, f64)> = HashMap::new();
+        let mut by_job_di: BTreeMap<(String, usize), (f64, f64)> = BTreeMap::new();
         for &((stack, di), (act, pw)) in &o.per_drone {
             let e = by_job_di.entry((job_of(stack), di)).or_insert((0.0, 0.0));
             e.0 += act;
             e.1 += pw;
         }
-        let mut by_job_vec: HashMap<String, Vec<(f64, f64)>> = HashMap::new();
+        let mut by_job_vec: BTreeMap<String, Vec<(f64, f64)>> = BTreeMap::new();
         for ((job, _), v) in by_job_di {
             by_job_vec.entry(job).or_default().push(v);
         }
@@ -32627,7 +32774,7 @@ fn prof_report(script: &std::path::Path, outs: &[&ProfOut]) {
         }
         // segments: labels repeat when a script buys the same level twice in a row; number them
         let mut labels: Vec<String> = Vec::new();
-        let mut seen: HashMap<String, usize> = HashMap::new();
+        let mut seen: BTreeMap<String, usize> = BTreeMap::new();
         for s in &o.segs {
             let k = seen.entry(s.label.clone()).or_insert(0);
             *k += 1;
@@ -32693,7 +32840,9 @@ fn prof_report(script: &std::path::Path, outs: &[&ProfOut]) {
                 e.1[cat] += dt;
                 if *main {
                     e.0[cat] += dt;
-                    *a.main_incl.entry(name.clone()).or_insert(0.0) += dt;
+                    let e = a.main_incl.entry(name.clone()).or_insert((0.0, 0));
+                    e.0 += dt;
+                    e.1 = e.1.max(k);
                 }
             }
             let e = lines.entry(o.line_names[*line as usize].clone()).or_insert(([0.0; NPC], [0.0; NPC]));
@@ -32797,11 +32946,12 @@ fn prof_report(script: &std::path::Path, outs: &[&ProfOut]) {
             pct(a.main[PC_WAIT as usize], main_t)
         );
         // the deepest function the main drone spent at least half the stretch in
+        // (a caller that did nothing itself ties with its callee, but for the order of the sums)
         let mut phase = String::new();
-        let mut phase_t = f64::INFINITY;
-        for (f, v) in &a.main_incl {
-            if *v >= main_t * 0.5 && *v < phase_t {
-                phase_t = *v;
+        let (mut phase_t, mut phase_k) = (f64::INFINITY, 0);
+        for (f, (v, k)) in &a.main_incl {
+            if *v >= main_t * 0.5 && (*v < phase_t - 1e-6 || *v < phase_t + 1e-6 && *k > phase_k) {
+                (phase_t, phase_k) = (*v, *k);
                 phase = f.clone();
             }
         }
@@ -32835,15 +32985,15 @@ fn prof_report(script: &std::path::Path, outs: &[&ProfOut]) {
     if std::env::var("SLACK_DIAG").ok().as_deref() == Some("1") {
         // per unlock: mean slack and the main drone's functions during it
         let mut order: Vec<String> = Vec::new();
-        let mut agg: HashMap<String, (f64, f64, HashMap<String, f64>)> = HashMap::new();
+        let mut agg: BTreeMap<String, (f64, f64, BTreeMap<String, f64>)> = BTreeMap::new();
         for o in outs {
-            let mut seen: HashMap<String, usize> = HashMap::new();
+            let mut seen: BTreeMap<String, usize> = BTreeMap::new();
             for s in &o.segs {
                 let k = seen.entry(s.label.clone()).or_insert(0);
                 *k += 1;
                 let l = if *k > 1 { format!("{} #{}", s.label, k) } else { s.label.clone() };
                 if !agg.contains_key(&l) { order.push(l.clone()); }
-                let e = agg.entry(l).or_insert((0.0, 0.0, HashMap::new()));
+                let e = agg.entry(l).or_insert((0.0, 0.0, BTreeMap::new()));
                 e.0 += 1.0;
                 e.1 += (s.t - s.ready).max(0.0);
                 for (f, v) in &s.slack_fns { *e.2.entry(f.clone()).or_insert(0.0) += v; }
@@ -32864,7 +33014,7 @@ fn prof_report(script: &std::path::Path, outs: &[&ProfOut]) {
     if stretch_poll {
         println!();
         println!("Stretch Idle Sites (main drone poll+wait, seconds per run; STRETCH_POLL=1; caller>leaf:line poll/wait):");
-        let mut tot_rows: HashMap<String, (f64, f64)> = HashMap::new();
+        let mut tot_rows: BTreeMap<String, (f64, f64)> = BTreeMap::new();
         for l in &seg_order {
             let a = &segs[l];
             let r = a.runs;
@@ -32928,7 +33078,7 @@ fn prof_report(script: &std::path::Path, outs: &[&ProfOut]) {
         scale(&mut a);
         (k, m, a)
     }).collect();
-    let mut fs: HashMap<String, ([f64; NPC], [f64; NPC])> = fn_self;
+    let mut fs: BTreeMap<String, ([f64; NPC], [f64; NPC])> = fn_self;
     for v in fs.values_mut() {
         scale(&mut v.0);
         scale(&mut v.1);
@@ -32999,7 +33149,7 @@ fn prof_report(script: &std::path::Path, outs: &[&ProfOut]) {
     }
 
     // ---- lines
-    let mut sources: HashMap<String, Vec<String>> = HashMap::new();
+    let mut sources: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let dir = split_variant(script).0.parent().map(|p| p.to_path_buf()).unwrap_or_default();
     let mut ls: Vec<((String, usize), [f64; NPC], [f64; NPC])> = lines.into_iter().map(|(k, (mut m, mut a))| {
         scale(&mut m);
@@ -33043,7 +33193,7 @@ fn prof_report(script: &std::path::Path, outs: &[&ProfOut]) {
     }
     show_lines("Lines by drone time, all drones.", &mut ls, 1);
     // WASTE_DIAG: main-drone idle right after unlocks and routine switches
-    let mut i5: HashMap<String, [f64; 3]> = HashMap::new();
+    let mut i5: BTreeMap<String, [f64; 3]> = BTreeMap::new();
     for o in outs {
         for (k, v) in &o.idle5 {
             let e = i5.entry(k.clone()).or_insert([0.0; 3]);
@@ -33059,7 +33209,7 @@ fn prof_report(script: &std::path::Path, outs: &[&ProfOut]) {
         println!();
         println!("WASTE_DIAG: main-drone poll/wait in the first 5 s after an unlock (U) or a routine switch (R, from the old routine's last action), mean per run ({:.2}s total, windows overlap):", tot);
         println!("  {:<58} {:>7} {:>8} {:>8} {:>9}", "window", "count", "poll_s", "wait_s", "per_win");
-        let mut at: HashMap<String, Vec<(String, f64)>> = HashMap::new();
+        let mut at: BTreeMap<String, Vec<(String, f64)>> = BTreeMap::new();
         for o in outs {
             for ((w, l), v) in &o.idle5_at {
                 let e = at.entry(w.clone()).or_default();
@@ -33444,6 +33594,8 @@ struct Audit {
     acted_on_cell: Vec<bool>,
     t_now: f64,
     cur_leaf: String,
+    /// fast path: the function (fid) of the side effect being applied; its name is in fn_cache
+    fast_fid: usize,
     handoff_pending: Vec<Option<(f64, String)>>,
     handoffs: HashMap<String, [f64; 2]>,
     cell_last_drone: Vec<usize>,
@@ -33561,6 +33713,7 @@ impl Audit {
             acted_on_cell: Vec::new(),
             t_now: 0.0,
             cur_leaf: String::new(),
+            fast_fid: 0,
             handoff_pending: Vec::new(),
             handoffs: HashMap::new(),
             cell_last_drone: Vec::new(),
@@ -34129,7 +34282,7 @@ impl Sim {
         let dt = ops * dur_seconds(self.op_duration);
         let main = di == self.main_drone_id;
         let phase = self.audit_phase();
-        let st = self.state(di);
+        let st = if self.obs { None } else { Some(self.state(di)) };
         let cell_name: &'static str = match self.entity_at(old_pos.0, old_pos.1) {
             Some(e) => self.ent(e).so().name,
             None => "-",
@@ -34158,7 +34311,10 @@ impl Sim {
             }
             let acted = a.acted_on_cell[di];
             a.acted_on_cell[di] = false;
-            let fname = a.leaf_fn(&st);
+            let fname = match &st {
+                Some(st) => a.leaf_fn(st),
+                None => a.fn_cache.get(&a.fast_fid).cloned().unwrap_or_default(),
+            };
             let mut book = |map: &mut HashMap<String, MoveFnAudit>| {
                 let e = map.entry(fname.clone()).or_default();
                 if acted {
@@ -34629,7 +34785,7 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
 
     // 1b. Phase-boundary surplus: stock left on hand immediately after each unlock
     let mut b_order: Vec<(&'static str, i32)> = Vec::new();
-    let mut b_agg: HashMap<(&'static str, i32), (f64, f64, f64, Items, Items)> = HashMap::new();
+    let mut b_agg: BTreeMap<(&'static str, i32), (f64, f64, f64, Items, Items)> = BTreeMap::new();
     for o in outs {
         for b in &o.boundaries {
             let k = (b.unlock, b.level);
@@ -34756,7 +34912,7 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
 
     // 2. Crop harvests, companions & watering
     let mut crops: [[CropAudit; 7]; 2] = std::array::from_fn(|_| std::array::from_fn(|_| CropAudit::default()));
-    let mut phase_crops: HashMap<(i32, bool, i32, i32), [CropAudit; 4]> = HashMap::new();
+    let mut phase_crops: BTreeMap<(i32, bool, i32, i32), [CropAudit; 4]> = BTreeMap::new();
     for o in outs {
         for p in 0..2 {
             for c in 0..7 {
@@ -34809,7 +34965,7 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
     println!("  (rerol = unripe harvest <0.05s old; compLost = potential yield lost from missed companions; dryW = soil water <0.5 while stock >=1)");
 
     // Phase breakdown of mixed-farm crops (grass+bush+tree+carrot)
-    let mut phase_mv: HashMap<(i32, bool, i32, i32), (f64, f64)> = HashMap::new();
+    let mut phase_mv: BTreeMap<(i32, bool, i32, i32), (f64, f64)> = BTreeMap::new();
     for o in outs {
         for &(k, v) in &o.phase_mixed_mv {
             let e = phase_mv.entry(k).or_default();
@@ -34897,7 +35053,7 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
     println!("  (miss buckets: unQ=never queried, othD=other drone's cell, ovrW=matched then overwritten, noV=never visited comp_pos, ign=visited but not planted)");
 
     // 2b. Water Pour Efficiency & Multi-Pour Audit
-    let mut wp_map: HashMap<(i32, i32, &'static str), [f64; 7]> = HashMap::new();
+    let mut wp_map: BTreeMap<(i32, i32, &'static str), [f64; 7]> = BTreeMap::new();
     for o in outs {
         for &(k, v) in &o.water_pours {
             let e = wp_map.entry(k).or_insert([0.0; 7]);
@@ -34937,7 +35093,7 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
     }
 
     // 2c. Dry harvests while water is banked
-    let mut dh_map: HashMap<(i32, i32, &'static str), [f64; 4]> = HashMap::new();
+    let mut dh_map: BTreeMap<(i32, i32, &'static str), [f64; 4]> = BTreeMap::new();
     for o in outs {
         for &(k, v) in &o.dry_harvests {
             let e = dh_map.entry(k).or_insert([0.0; 4]);
@@ -34975,14 +35131,14 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
     {
         let iwt = item_id("water");
         let mut order: Vec<(&'static str, i32)> = Vec::new();
-        let mut agg: HashMap<(&'static str, i32), (f64, f64, f64, f64, f64, HashMap<&'static str, f64>)> = HashMap::new();
+        let mut agg: BTreeMap<(&'static str, i32), (f64, f64, f64, f64, f64, BTreeMap<&'static str, f64>)> = BTreeMap::new();
         for o in outs {
             for b in &o.boundaries {
                 let k = (b.unlock, b.level);
                 if !agg.contains_key(&k) {
                     order.push(k);
                 }
-                let e = agg.entry(k).or_insert((0.0, 0.0, 0.0, 0.0, 0.0, HashMap::new()));
+                let e = agg.entry(k).or_insert((0.0, 0.0, 0.0, 0.0, 0.0, BTreeMap::new()));
                 e.0 += 1.0;
                 e.1 += b.time;
                 e.2 += b.produced_since[iwt];
@@ -35021,7 +35177,7 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
     }
 
     // 2f. Ripe wait at harvest: how long each harvested growable had been ripe
-    let mut rw: HashMap<(i32, i32, &'static str), [f64; 4]> = HashMap::new();
+    let mut rw: BTreeMap<(i32, i32, &'static str), [f64; 4]> = BTreeMap::new();
     for o in outs {
         for &(k, v) in &o.ripe_waits {
             let e = rw.entry(k).or_insert([0.0; 4]);
@@ -35055,7 +35211,7 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
     }
 
     // 2g. WASTE_DIAG: drone-planted growables destroyed without being harvested
-    let mut wd: HashMap<(String, String, i32, i32, &'static str), [f64; 7]> = HashMap::new();
+    let mut wd: BTreeMap<(String, String, i32, i32, &'static str), [f64; 7]> = BTreeMap::new();
     for o in outs {
         for (k, v) in &o.waste {
             let e = wd.entry(k.clone()).or_insert([0.0; 7]);
@@ -35067,7 +35223,7 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
     if !wd.is_empty() {
         let mut wv: Vec<_> = wd.into_iter().collect();
         wv.sort_by(|a, b| b.1[4].partial_cmp(&a.1[4]).unwrap());
-        let mut by_cause: HashMap<&str, [f64; 4]> = HashMap::new();
+        let mut by_cause: BTreeMap<&str, [f64; 4]> = BTreeMap::new();
         for (k, v) in &wv {
             let e = by_cause.entry(k.1.split('@').next().unwrap()).or_insert([0.0; 4]);
             e[0] += v[0] / n;
@@ -35096,8 +35252,8 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
     }
 
     // 2h. WATER_DIAG: idle-soil evaporation & zero-speedup pours
-    let mut wev: HashMap<(i32, i32, String), f64> = HashMap::new();
-    let mut wzr: HashMap<(i32, i32, &'static str), [f64; 6]> = HashMap::new();
+    let mut wev: BTreeMap<(i32, i32, String), f64> = BTreeMap::new();
+    let mut wzr: BTreeMap<(i32, i32, &'static str), [f64; 6]> = BTreeMap::new();
     for o in outs {
         for (k, v) in &o.wd_evap {
             *wev.entry(k.clone()).or_insert(0.0) += *v;
@@ -35112,7 +35268,7 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
     if !wev.is_empty() || !wzr.is_empty() {
         println!();
         println!("2h. Water Evaporation by Cell State & Zero-Speedup Pours (WATER_DIAG, mean per run):");
-        let mut by_st: HashMap<String, f64> = HashMap::new();
+        let mut by_st: BTreeMap<String, f64> = BTreeMap::new();
         let mut grow_tot = 0.0;
         let mut idle_tot = 0.0;
         for ((_, _, st), &v) in &wev {
@@ -35131,7 +35287,7 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
             print!(" {} {:.1},", st, v);
         }
         println!();
-        let mut wph: HashMap<(i32, i32), (f64, f64)> = HashMap::new();
+        let mut wph: BTreeMap<(i32, i32), (f64, f64)> = BTreeMap::new();
         for ((md, ws, st), &v) in &wev {
             let e = wph.entry((*md, *ws)).or_insert((0.0, 0.0));
             if st.starts_with("grow:") { e.0 += v / n; } else { e.1 += v / n; }
@@ -35158,7 +35314,7 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
     }
 
     // 2e. Drone hand-offs: spawn -> first productive action (plant/harvest/till/swap/use_item)
-    let mut ho: HashMap<String, [f64; 2]> = HashMap::new();
+    let mut ho: BTreeMap<String, [f64; 2]> = BTreeMap::new();
     for o in outs {
         for (k, v) in &o.handoffs {
             let e = ho.entry(k.clone()).or_insert([0.0; 2]);
@@ -35197,7 +35353,7 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
         "  ripe {:.0}, unripe_destroyed {:.0}, boosted_8x {:.0} ({}), unboosted: lt10={:.1}, not_max={:.1}, poisoned={:.1}; power_lost={:.0}",
         sf_ripe, sf_unripe, sf_boosted, pct(sf_boosted, sf_ripe), sf_lt10, sf_nmax, sf_pois, sf_lost
     );
-    let mut sf_ph: HashMap<(i32, i32), SfPhaseAgg> = HashMap::new();
+    let mut sf_ph: BTreeMap<(i32, i32), SfPhaseAgg> = BTreeMap::new();
     for o in outs {
         for (k, v) in &o.sf_by_phase {
             sf_ph.entry(*k).or_default().merge(v);
@@ -35231,8 +35387,8 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
     }
 
     // 4. Move / visit waste
-    let mut move_main: HashMap<String, MoveFnAudit> = HashMap::new();
-    let mut move_all: HashMap<String, MoveFnAudit> = HashMap::new();
+    let mut move_main: BTreeMap<String, MoveFnAudit> = BTreeMap::new();
+    let mut move_all: BTreeMap<String, MoveFnAudit> = BTreeMap::new();
     for o in outs {
         for (k, v) in &o.move_main {
             move_main.entry(k.clone()).or_default().merge(v);
@@ -35241,7 +35397,7 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
             move_all.entry(k.clone()).or_default().merge(v);
         }
     }
-    let show_moves = |title: &str, m: &HashMap<String, MoveFnAudit>| {
+    let show_moves = |title: &str, m: &BTreeMap<String, MoveFnAudit>| {
         let mut tot = MoveFnAudit::default();
         for v in m.values() {
             tot.merge(v);
@@ -35280,7 +35436,7 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
     show_moves("4a. Main Drone Move Waste (moves leaving a cell without mutating it)", &move_main);
     show_moves("4b. All Drones Move Waste", &move_all);
     if std::env::var("MIXMV").is_ok() {
-        let mut mm: HashMap<String, [f64; 4]> = HashMap::new();
+        let mut mm: BTreeMap<String, [f64; 4]> = BTreeMap::new();
         for o in outs {
             for (k, v) in &o.mixmv {
                 let e = mm.entry(k.clone()).or_default();
@@ -35303,7 +35459,7 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
     }
 
     // 5. Mazes
-    let mut mazes: HashMap<(i32, i32), MazeAgg> = HashMap::new();
+    let mut mazes: BTreeMap<(i32, i32), MazeAgg> = BTreeMap::new();
     for o in outs {
         for (k, v) in &o.mazes {
             mazes.entry(*k).or_default().merge(v);
@@ -35473,8 +35629,8 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
     let pk_plants: f64 = (crops[0][5].plants + crops[1][5].plants) as f64 / n;
     let ca_harv: f64 = outs.iter().map(|o| o.cactus_harvests as f64).sum::<f64>() / n;
     let ca_swaps: f64 = outs.iter().map(|o| o.cactus_swaps as f64).sum::<f64>() / n;
-    let mut pk_ph: HashMap<(i32, i32), (u64, u64, u64, f64, f64)> = HashMap::new();
-    let mut ca_sz: HashMap<i32, (u64, u64, f64, f64)> = HashMap::new();
+    let mut pk_ph: BTreeMap<(i32, i32), (u64, u64, u64, f64, f64)> = BTreeMap::new();
+    let mut ca_sz: BTreeMap<i32, (u64, u64, f64, f64)> = BTreeMap::new();
     for o in outs {
         for &(k, v) in &o.pumpkin_by_phase {
             let e = pk_ph.entry(k).or_default();
@@ -35514,7 +35670,7 @@ fn audit_report(script: &std::path::Path, outs: &[&AuditOut]) {
     );
     let mut ca_rows: Vec<(i32, (u64, u64, f64, f64))> = ca_sz.into_iter().collect();
     ca_rows.sort_by_key(|x| x.0);
-    let mut ca_r: HashMap<i32, CactRoundAgg> = HashMap::new();
+    let mut ca_r: BTreeMap<i32, CactRoundAgg> = BTreeMap::new();
     for o in outs {
         for (sz, v) in &o.cactus_rounds_by_size {
             ca_r.entry(*sz).or_default().merge(v);
@@ -36027,6 +36183,20 @@ mod check {
         }
         let k = h.done();
         format!("{:016x}{:016x}", k.0, k.1)
+    }
+    /// B_TAP is a counter: a probe of TFWR_PROBES (arg_start: its index), or one of COVERAGE
+    /// (arg_start: its line, gate_tag: its index)
+    #[inline(always)]
+    pub fn taps_on() -> bool {
+        probes_on() || cov_on()
+    }
+    #[inline(always)]
+    pub fn tap(arg_start: u16, gate_tag: u32) {
+        if probes_on() {
+            hit(arg_start);
+        } else {
+            cov_hit(gate_tag);
+        }
     }
     #[cold]
     #[inline(never)]
@@ -37775,7 +37945,6 @@ mod run_cache {
         "CDIAG",
         "CEIL_ALL",
         "CEIL_CROP",
-        "CLEAN_POLL_READ",
         "COMPUTE_FN",
         "COMPUTE_FN_MAIN",
         "COMPUTE_FN_MODULE",
@@ -37861,6 +38030,11 @@ mod run_cache {
     /// Variables that leave every run's result as it is: they choose what is reported about the
     /// finished runs.
     const REPORT_ONLY_VARS: &[&str] = &["LB_ALL_RUNS", "PHASE_DIFF", "STOCK_PRICE", "UNLOCK_TSV"];
+    /// Variables that both executors serve: coverage, and what --profile / --audit / --whatif print.
+    const FAST_VARS: &[&str] = &[
+        "AUDIT_CROP", "COVERAGE", "COV_SEEDS", "LINE_TSV", "OVH_MIN", "OVH_ROWS", "PROFILE_LINES", "PROF_FOLDED", "READY_DIAG",
+        "SLACK_DIAG", "STRETCH_DIAG", "STRETCH_POLL", "WHATIF_SET",
+    ];
     /// Variables that change the run itself and are part of the run-cache key.
     const KEYED_VARS: &[&str] =
         &["COMPUTE_FN", "COMPUTE_FN_MAIN", "COMPUTE_FN_MODULE", "COMPUTE_LINES", "GIVE_AT", "GIVE_MODULE", "TFWR_MAX_RUN_S"];
@@ -37901,7 +38075,7 @@ mod run_cache {
                         // TFWR_PERF_MAP only writes JIT symbols: it must not leave the fast path
                         if name != "SAMPLE_PROF" && name != "TFWR_PERF_MAP" {
                             diag_env = true;
-                            diag_slow = true;
+                            diag_slow |= !FAST_VARS.contains(&name);
                         }
                     }
                 }
@@ -39626,19 +39800,27 @@ mod fast_exec {
         CFN.get().is_some_and(|v| v.len() <= 32 && v.iter().all(|e| e.1 >= 0.02 && e.1 <= 1000.0))
     }
 
+    /// Whether --profile / --audit can take the fast path (the diagnostics that look into the
+    /// reference interpreter keep it off for any run, see run_cache::diag_slow_active).
+    fn obs_fast_ok(cfg: &Config, sim: &Sim) -> bool {
+        OBS_ON.load(std::sync::atomic::Ordering::Relaxed)
+            && (cfg.audit || sim.cact_prof.is_none())
+            && (cfg.profile || sim.prof.is_none())
+            && sim.tweak.compute == 1.0
+            && !cfn_on()
+            && !check::probes_on()
+    }
+
     pub fn can_use(cfg: &Config, sim: &Sim) -> bool {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let enabled = *ON.get_or_init(|| {
             std::env::var("TFWR_FAST").map_or(true, |v| v != "0" && !v.is_empty())
         });
         enabled
-            && !cfg.profile
-            && !cfg.audit
-            && sim.cact_prof.is_none()
+            && (!cfg.profile && !cfg.audit && sim.cact_prof.is_none() && sim.prof.is_none() || obs_fast_ok(cfg, sim))
             && sim.replay.is_none()
-            && sim.prof.is_none()
             && !run_cache::diag_slow_active()
-            && !cov_on()
+            && (!cov_on() || cfg.fork.is_none() && !cfn_on() && !check::probes_on())
             && !tick_on()
             && !crit_tick_on()
             && !(cfn_on() && !cfn_fast_ok())
@@ -47760,6 +47942,8 @@ mod fast_exec {
 
     struct ProgBuilder<'tree, N: AstNode> {
         file: &'tree FileInfo,
+        /// COVERAGE: counters handed out (FnCompiler::cov_tap)
+        cov_sites: u32,
         metas: Vec<FnMeta<'tree, N>>,
         fn_by_node: FxMap<usize, u32>,
         func_name_keys: HashSet<usize, std::hash::BuildHasherDefault<Fx>>,
@@ -47787,6 +47971,7 @@ mod fast_exec {
             let tc_key = name_key(&intern("get_tick_count"));
             let mut pb = ProgBuilder {
                 file,
+                cov_sites: 0,
                 metas: Vec::with_capacity(64),
                 fn_by_node: FxMap::with_capacity_and_hasher(64, Default::default()),
                 func_name_keys: HashSet::with_capacity_and_hasher(64, Default::default()),
@@ -48123,6 +48308,10 @@ mod fast_exec {
         line_hint: (usize, usize, u32),
         /// COMPUTE_FN: 0 = names no entry, 1 = only `:any` ones, 2 = one without `:any`
         cfn: u8,
+        /// COVERAGE: count how often each line runs (cov_tap)
+        cov: bool,
+        /// COVERAGE: a jump may land here
+        cov_join: Cell<bool>,
         /// COMPUTE_LINES covers this file
         cln: bool,
         /// COMPUTE_LINES: the entry (from 1; 0 = none) whose factor holds here, or CLN_ANY / CLN_DEAD
@@ -48156,6 +48345,8 @@ mod fast_exec {
             let cln = cln_on() && cln_file(&pb.file.name);
             FnCompiler {
                 cfn,
+                cov: cov_on(),
+                cov_join: Cell::new(true),
                 cln,
                 lsw: 0,
                 lsw_at: Vec::new(),
@@ -48213,17 +48404,31 @@ mod fast_exec {
             if self.cln {
                 self.cln_to(cln_entry(ln as usize));
             }
-            if ln != self.last_line {
+            let moved = ln != self.last_line;
+            if moved {
                 self.last_line = ln;
                 let pc = self.insts.len() as u32;
-                if let Some(last) = self.line_table.last_mut() {
-                    if last.0 == pc {
-                        last.1 = ln;
-                        return;
-                    }
+                match self.line_table.last_mut() {
+                    Some(last) if last.0 == pc => last.1 = ln,
+                    _ => self.line_table.push((pc, ln)),
                 }
-                self.line_table.push((pc, ln));
             }
+            if self.cov && (moved || self.cov_join.get()) {
+                self.cov_tap(ln, false);
+            }
+        }
+
+        /// COVERAGE: counts every time the program comes by here (cov_sites finds the counters).
+        /// A line's count is the highest of its counters.
+        fn cov_tap(&mut self, line: u32, call: bool) {
+            self.cov_join.set(false);
+            self.pb.unsupported |= line > u16::MAX as u32;
+            let mark = self.temp_top;
+            let t = self.alloc_temp();
+            let site = self.pb.cov_sites;
+            self.pb.cov_sites += 1;
+            self.emit(FInst::CallBuiltin(t, B_TAP, line as u16, call as u8, site));
+            self.temp_top = mark;
         }
 
         #[inline(always)]
@@ -48281,6 +48486,9 @@ mod fast_exec {
 
         #[inline(always)]
         fn here(&self) -> u32 {
+            if self.cov {
+                self.cov_join.set(true);
+            }
             self.insts.len() as u32
         }
 
@@ -51294,16 +51502,39 @@ mod fast_exec {
     /// the resulting `Arc<FProgram>` with zero redundant I/O or hashing.
     /// The name and hash a script's compiled program is kept under on disk: with COMPUTE_FN set the
     /// program has switch points (FnCompiler::cfn_switch), so it is another one.
-    /// The same for the probes of TFWR_PROBES.
+    /// The same for the probes of TFWR_PROBES, for --profile / --audit (no inlined calls) and for COVERAGE.
     fn cfn_prog_key(name: &str, h: run_cache::Key) -> (String, run_cache::Key) {
         if check::probes_on() {
             return (format!("{}#probes", name), run_cache::hash_bytes(format!("{:016x}{:016x}|probes|{}", h.0, h.1, check::probes_sig()).as_bytes()));
         }
         if !cfn_on() {
-            return (name.to_string(), h);
+            let kind = match (OBS_ON.load(std::sync::atomic::Ordering::Relaxed), cov_on()) {
+                (false, false) => return (name.to_string(), h),
+                (true, false) => "obs",
+                (false, true) => "cov",
+                (true, true) => "obscov",
+            };
+            return (format!("{}#{}", name, kind), run_cache::hash_bytes(format!("{:016x}{:016x}|{}", h.0, h.1, kind).as_bytes()));
         }
         let in_mod = CFN_MOD.get().and_then(|o| o.as_deref()).map_or(true, |m| name == m) as u8;
         (format!("{}#cfn", name), run_cache::hash_bytes(format!("{:016x}{:016x}|1|{}|{}", h.0, h.1, in_mod, cfn_env()).as_bytes()))
+    }
+
+    /// COVERAGE: per counter of `prog`: its line, its function, whether it counts that function's calls
+    pub fn cov_sites(prog: &FProgram) -> Vec<(u32, u32, bool)> {
+        let mut v = Vec::new();
+        for (fid, f) in prog.funcs.iter().enumerate() {
+            for i in prog.func_insts(f) {
+                if let FInst::CallBuiltin(_, B_TAP, line, call, site) = *i {
+                    let site = site as usize;
+                    if v.len() <= site {
+                        v.resize(site + 1, (0, 0, false));
+                    }
+                    v[site] = (line as u32, fid as u32, call != 0);
+                }
+            }
+        }
+        v
     }
 
     pub fn get_or_load_fast_path(path: &std::path::Path, name: &str) -> R<Option<std::sync::Arc<FProgram>>> {
@@ -51601,6 +51832,10 @@ mod fast_exec {
                 }
                 default_entry_pcs.push(fc.here());
                 if fc.cfn != 0 { fc.cfn_switch(CFN_SW_ENTER); }
+                if fc.cov {
+                    let def = fc.pb.file.line_of(fnode.word_start()) as u32;
+                    fc.cov_tap(def, true);
+                }
                 fc.block(fnode.slot(0));
                 if fc.cln { fc.cln_to(0); }
                 if fc.cfn != 0 { fc.cfn_switch(CFN_SW_EXIT); }
@@ -52207,7 +52442,7 @@ mod fast_exec {
         ro_static_known: &[u8],
         init_ro_globals: &[u64],
     ) {
-        if std::env::var("TFWR_NO_INLINE").map_or(false, |v| !v.is_empty() && v != "0") {
+        if OBS_ON.load(std::sync::atomic::Ordering::Relaxed) || cov_on() || std::env::var("TFWR_NO_INLINE").map_or(false, |v| !v.is_empty() && v != "0") {
             return;
         }
         let nf = funcs.len();
@@ -52499,7 +52734,7 @@ mod fast_exec {
                         FInst::CallBuiltin(d, bidx, s, ac, _) => {
                             if ac >= 2 && (s as usize) < nl { ok = false; break; }
                             // (COMPUTE_FN switches look at the frame they are in)
-                            if bidx == B_TAP && !check::probes_on() { ok = false; break; }
+                            if bidx == B_TAP && !check::taps_on() { ok = false; break; }
                             if !is_pure_value_builtin(bidx) && bidx != B_GET_TICK_COUNT && bidx != B_TAP {
                                 has_se = true;
                             }
@@ -53130,7 +53365,7 @@ mod fast_exec {
                         has_loop[fi] = true;
                     }
                     FInst::CallBuiltin(_, bidx, _, _, _) => {
-                        if is_pure_value_builtin(bidx) || bidx == B_TAP && check::probes_on() {
+                        if is_pure_value_builtin(bidx) || bidx == B_TAP && check::taps_on() {
                             // pure (a probe that runs aborts the recording, see run_drone_vm_inner)
                         } else if is_det_world_builtin(bidx) {
                             has_det_world[fi] = true;
@@ -60299,6 +60534,8 @@ mod fast_exec {
         // Cold / Busy-wait / RNG tail
         pub pending_se: FastSE,
         pub spawn_init: Option<(u32, Box<[u64]>, Vec<u64>, u32)>,
+        /// where the program ended (as pos()), for --profile
+        pub end_pos: u64,
         pub wait_period: i64,
         pub wait_cache: (u64, i64, i64, i64, i64),
         pub spin_read: Option<(i64, f64)>,
@@ -60709,6 +60946,7 @@ mod fast_exec {
                 loop_rec_multi: Vec::new(),
                 ov_cache: OV_KEY_CACHE_EMPTY,
                 cfn_n: CFN_ONE,
+                end_pos: 0,
                 cfn_k: 0,
                 cfn_u: 0,
                 cfn_c: 0,
@@ -60814,6 +61052,7 @@ mod fast_exec {
                 loop_rec_multi: Vec::new(),
                 ov_cache: OV_KEY_CACHE_EMPTY,
                 cfn_n: CFN_ONE,
+                end_pos: 0,
                 cfn_k: 0,
                 cfn_u: 0,
                 cfn_c: 0,
@@ -60914,6 +61153,7 @@ mod fast_exec {
                 loop_rec_multi: Vec::new(),
                 ov_cache: OV_KEY_CACHE_EMPTY,
                 cfn_n: CFN_ONE,
+                end_pos: 0,
                 cfn_k: 0,
                 cfn_u: 0,
                 cfn_c: 0,
@@ -76689,8 +76929,8 @@ mod fast_exec {
                 let mut resumes = c.resumes;
                 let target = c.target;
 
-                if bidx == B_TAP && check::probes_on() {
-                    check::hit(arg_start);
+                if bidx == B_TAP && check::taps_on() {
+                    check::tap(arg_start, gate_tag);
                     return 0;
                 }
                 if bidx == B_QUICK_PRINT {
@@ -77739,6 +77979,7 @@ mod fast_exec {
                     sync_top_iter(c, drone);
                 }
                 if f.is_spawn_root || drone.frames.is_empty() {
+                    drone.end_pos = (f.fid as u64) << 32 | next_pc as u64;
                     val_set(&mut drone.return_val, ret_val);
                     drone.frames.clear();
                     c.resumes = resumes + 1;
@@ -118100,9 +118341,9 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                         drone.iters.pop();
                     }
                     FInst::CallBuiltin(dst, bidx, arg_start, argc, gate_tag) => {
-                        if bidx == B_TAP && check::probes_on() {
+                        if bidx == B_TAP && check::taps_on() {
                             // a memo entry would hide the probe from later runs: none is made
-                            check::hit(arg_start);
+                            check::tap(arg_start, gate_tag);
                             if drone.pure_rec.is_some() {
                                 abort_pure_rec(prog, drone);
                             }
@@ -118378,6 +118619,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                         drone.regs.truncate(f.fp);
                         drone.iters.truncate(f.iter_base);
                         if f.is_spawn_root || drone.frames.is_empty() {
+                            drone.end_pos = (f.fid as u64) << 32 | pc as u64;
                             val_set(&mut drone.return_val, ret_val);
                             drone.frames.clear();
                             *op_out = op;
@@ -118434,6 +118676,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                         drone.iters.truncate(f.iter_base);
                         drone.last_static = false;
                         if f.is_spawn_root || drone.frames.is_empty() {
+                            drone.end_pos = (f.fid as u64) << 32 | pc as u64;
                             val_set(&mut drone.return_val, VAL_NONE);
                             drone.frames.clear();
                             *op_out = op;
@@ -125368,6 +125611,9 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                         let num6 = num3 / (1 << (mazes_lvl - 1));
                         if num6 >= 1 {
                             let (r, u) = sim.reposition_treasure(e, num6);
+                            if r && sim.audit.is_some() {
+                                sim.audit_maze_find(di);
+                            }
                             flag4 = r;
                             use_action_ticks = u;
                         }
@@ -125418,6 +125664,221 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         exec_use_item_other(sim, di, item_idx, num3)
     }
 
+    // ---- --profile / --audit (Sim::obs) -----------------------------------------------------
+    // Such a run goes through execute_one_chunk_cfn_loop, which applies one side effect at a time
+    // and lets no drone act on its own; what Sim's own code does not book itself is booked here.
+
+    /// exec_use_item_fast with what --audit notes about it (see Sim::apply_side_effect)
+    #[cold]
+    #[inline(never)]
+    fn obs_use_item(sim: &mut Sim, di: usize, item_idx: u8, num3: i32) -> (u64, i64) {
+        let id = item_idx as usize;
+        let free_w = (id == ITEM_WATER && sim.tweak.free_water) || (id == ITEM_FERTILIZER && sim.tweak.free_fert);
+        let (x, y) = sim.dpos(di);
+        if id == ITEM_WATER && sim.audit.is_some() && (free_w || sim.items[id] >= num3 as f64) {
+            sim.audit_pour(x, y, num3);
+        }
+        let (rv, ops) = exec_use_item_other(sim, di, item_idx, num3);
+        if rv == VAL_TRUE {
+            let kind = match id {
+                ITEM_WATER => Some(3u8),
+                ITEM_WEIRD => Some(4u8),
+                _ => None,
+            };
+            if let (Some(k), true) = (kind, ops > 1) {
+                obs_act(sim, di, k, ops, x, y);
+            }
+            if let Some(a) = &mut sim.audit {
+                if !free_w {
+                    a.seed_use_spent[id] += num3 as f64;
+                    if a.poly_time.is_none() {
+                        a.seed_use_spent_pre[id] += num3 as f64;
+                    }
+                }
+                a.mark_acted(di);
+            }
+        }
+        (rv, ops)
+    }
+
+    /// an action of `ops` ticks, for the cactus rounds of --audit
+    fn obs_act(sim: &mut Sim, di: usize, kind: u8, ops: i64, x: i32, y: i32) {
+        let t = dur_seconds(sim.current_time);
+        let dt = ops as f64 * dur_seconds(sim.op_duration);
+        if let Some(cp) = sim.cact_prof.as_mut() {
+            cp.note_act(di, t, t + dt, kind, x, y);
+        }
+    }
+
+    /// What tells a read from the others of its function: its line, and how many calls come before
+    /// it there. (Not its address: a loop's condition is compiled twice, before the loop and at its
+    /// end, and both are the same read.)
+    #[cold]
+    fn obs_read_id(prog: &FProgram, pos: usize) -> usize {
+        let (fid, pc) = ((pos >> 32) as u32, (pos as u32).saturating_sub(1));
+        let line = prog.line_at(fid, pc);
+        let f = &prog.funcs[fid as usize];
+        let insts = prog.func_insts(f);
+        let before = (0..pc).rev().take_while(|&q| prog.line_at(fid, q) == line);
+        let n = before.filter(|&q| matches!(insts.get(q as usize), Some(FInst::CallBuiltin(..)))).count();
+        (fid as usize) << 40 | (line as usize) << 12 | n.min(4095)
+    }
+
+    /// what obs_after needs to know of the side effect
+    #[derive(Clone, Copy)]
+    struct ObsSe {
+        tag: u8,
+        op: i64,
+        is_clear: bool,
+    }
+
+    /// Before drone `di`'s pending side effect is applied (Sim::prof_before, and the start of
+    /// Sim::apply_side_effect).
+    #[cold]
+    #[inline(never)]
+    fn obs_before(sim: &mut Sim, prog: &FProgram, d: &FastDrone, di: usize) -> ObsSe {
+        let tag = d.se_tag;
+        let is_clear = tag == SE_COLD && matches!(d.pending_se, FastSE::Clear);
+        if let Some(mut prof) = sim.prof.take() {
+            // the args of a read only have to tell two reads at one place apart
+            let small = |tag: u8, a: u8, b: u16| (tag as u64) << 32 | (a as u64) << 16 | b as u64;
+            let mut se = ProfSe {
+                cat: PC_READ,
+                is_read: true,
+                stack: 0,
+                line: 0,
+                key: (0, small(tag, d.se_a, d.se_b)),
+                op: d.op as f64,
+                last_op: d.last as f64,
+                start_op: d.start_op as f64,
+                unlock: None,
+                is_unlock: false,
+                spawns: false,
+                await_on: None,
+                terminated: false,
+                is_clear,
+                no_power: false,
+            };
+            match tag {
+                SE_MOVE => (se.cat, se.is_read) = (0, false),
+                SE_HARVEST => (se.cat, se.is_read) = (1, false),
+                SE_PLANT => (se.cat, se.is_read) = (2, false),
+                SE_TILL => (se.cat, se.is_read) = (3, false),
+                SE_SWAP => (se.cat, se.is_read) = (4, false),
+                SE_USE_ITEM => (se.cat, se.is_read) = (5, false),
+                SE_COLD => match &d.pending_se {
+                    FastSE::UseItem(..) => (se.cat, se.is_read) = (5, false),
+                    FastSE::SpawnDrone(_) => (se.cat, se.is_read, se.spawns) = (6, false, true),
+                    FastSE::Unlock(uid) => (se.cat, se.is_read, se.is_unlock, se.unlock) = (7, false, true, Some(&UNLOCKS[*uid as usize])),
+                    FastSE::ChangeHat(_) | FastSE::SetExecutionSpeed(_) | FastSE::SetWorldSize(_) | FastSE::Clear => (se.cat, se.is_read) = (7, false),
+                    FastSE::DoAFlip | FastSE::PetThePiggy | FastSE::Print(_) => (se.cat, se.is_read, se.no_power) = (12, false, true),
+                    FastSE::Await(h) => (se.is_read, se.await_on) = (false, Some(h.id)),
+                    FastSE::Terminated => (se.is_read, se.terminated) = (false, true),
+                    FastSE::Error(_) | FastSE::None | FastSE::NotPorted(_) => se.is_read = false,
+                    FastSE::GetCost(c) => se.key.1 = small(251, c.0, c.1),
+                    FastSE::NumUnlocked(a, b) => se.key.1 = small(SE_NUM_UNLOCKED, *a, *b),
+                    FastSE::HasFinished(h) => se.key.1 = small(252, 0, h.id as u16),
+                    FastSE::GetPosZ => se.key.1 = small(253, 0, 0),
+                    _ => {}
+                },
+                _ => {}
+            }
+            let mut v = std::mem::take(&mut prof.scratch);
+            v.clear();
+            for f in d.frames.iter() {
+                let id = match prof.fn_ids.get(&(f.fid as usize)) {
+                    Some(&id) => id,
+                    None => {
+                        let name = if f.fid == 0 { format!("<{}.py>", prog.file_name) } else { prog.func_name(f.fid as usize).to_string() };
+                        let id = prof.fn_names.len() as u32;
+                        prof.fn_names.push(name);
+                        prof.fn_ids.insert(f.fid as usize, id);
+                        id
+                    }
+                };
+                v.push(id);
+            }
+            se.stack = prof.intern_stack(v);
+            let at = if d.frames.is_empty() { d.end_pos } else { d.pos() } as usize;
+            se.line = match prof.line_ids.get(&at) {
+                Some(&id) => id,
+                None => {
+                    let ln = if at == 0 { 0 } else { prog.line_at((at >> 32) as u32, (at as u32).saturating_sub(1)) };
+                    prof.line_named(at, (prog.file_name.to_string(), ln as usize))
+                }
+            };
+            se.key.0 = match prof.read_ids.get(&at) {
+                Some(&k) => k,
+                None => {
+                    let k = obs_read_id(prog, at);
+                    prof.read_ids.insert(at, k);
+                    k
+                }
+            };
+            sim.prof = Some(prof);
+            sim.prof_book(di, se);
+        }
+        if sim.audit.is_some() {
+            let t = dur_seconds(sim.current_time);
+            let a = sim.audit.as_mut().unwrap();
+            a.t_now = t;
+            if let Some(f) = d.frames.last() {
+                let fid = f.fid as usize;
+                a.fast_fid = fid;
+                let name = a.fn_cache.entry(fid).or_insert_with(|| {
+                    if fid == 0 { format!("<{}.py>", prog.file_name) } else { prog.func_name(fid).to_string() }
+                });
+                if matches!(a.handoff_pending.get(di), Some(Some(_))) {
+                    a.cur_leaf = name.clone();
+                }
+            }
+            if tag == SE_HARVEST {
+                sim.audit_dry_harvest(di);
+            } else if tag == SE_GET_COMPANION || tag == SE_COLD && matches!(d.pending_se, FastSE::GetCompanion) {
+                if let Some(e) = sim.entity_under_drone(di) {
+                    sim.ent_mut(e).set_comp_queried(true);
+                }
+            }
+        }
+        ObsSe { tag, op: d.op, is_clear }
+    }
+
+    /// After it was applied (Sim::prof_after, and what Sim::apply_side_effect books of its result).
+    #[cold]
+    #[inline(never)]
+    fn obs_after(sim: &mut Sim, fe: &FastExec, di: usize, se: ObsSe, ok: bool) {
+        let new_di = if se.is_clear { 0 } else { di };
+        let (op, awaiting) = fe.drones.get(new_di).and_then(|d| d.as_ref()).map_or((se.op, -1), |d| (d.op, d.awaited_drone_id));
+        if sim.audit.is_some() && ok {
+            let ops = op - se.op;
+            let done = ops > 1;
+            match se.tag {
+                SE_MOVE if done => {
+                    let (x, y) = sim.dpos(di);
+                    obs_act(sim, di, 0, ops, x, y);
+                }
+                SE_TILL => {
+                    let (x, y) = sim.dpos(di);
+                    obs_act(sim, di, 5, ops, x, y);
+                }
+                SE_SWAP if done => {
+                    let (x, y) = sim.dpos(di);
+                    obs_act(sim, di, 2, ops, x, y);
+                    let wx = sim.wx;
+                    if let Some(a) = &mut sim.audit {
+                        a.cactus_swaps += 1;
+                        a.cactus_by_size.entry(wx).or_default().1 += 1;
+                        a.mark_acted(di);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if sim.prof.is_some() {
+            sim.prof_done(di, op as f64, awaiting, new_di, ok);
+        }
+    }
+
     // ---- Apply Side Effect (FastExec — hot/cold split for tiny stack frame!) ----------------
     #[cold]
     #[inline(never)]
@@ -125432,7 +125893,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                 ops = OPERATION_OPS;
             }
             FastSE::UseItem(item_idx, num3) => {
-                let (rv, o) = exec_use_item_fast(sim, di, item_idx, num3);
+                let (rv, o) = if sim.obs { obs_use_item(sim, di, item_idx, num3) } else { exec_use_item_fast(sim, di, item_idx, num3) };
                 if o < 0 {
                     return Err(hot_action_err_cold(0, o));
                 }
@@ -125621,6 +126082,12 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                     };
                     let new_id = sim.add_drone(di)?;
                     prefix_opt::note_fid(cfid);
+                    if let Some(a) = sim.audit.as_mut() {
+                        if a.handoff_pending.len() <= new_id {
+                            a.handoff_pending.resize(new_id + 1, None);
+                        }
+                        a.handoff_pending[new_id] = Some((a.t_now, fe.prog.func_name(cfid as usize).to_string()));
+                    }
                     let start_op = fe.global_op_count + (ACTION_OPS * sim.tweak.action_scale()).round() as i64;
                     let handle = Rc::new(FHandle {
                         id: new_id as i32,
@@ -125628,7 +126095,8 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                         return_val: Cell::new(VAL_UNASSIGNED),
                         taken: Cell::new(false),
                     });
-                    let pure_kind = if pure_memo_enabled() {
+                    // (a replayed drone has no frames or side effects to book)
+                    let pure_kind = if pure_memo_enabled() && !sim.obs {
                         fe.prog.funcs[cfid as usize].pure_drone_kind
                     } else {
                         PURE_DRONE_NO
@@ -126041,6 +126509,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                 }
                 (val_bool(r), if r { 200 } else { 1 })
             }
+            SE_USE_ITEM if sim.obs => obs_use_item(sim, di, a, b as i32),
             SE_USE_ITEM => exec_use_item_fast(sim, di, a, b as i32),
             _ => unreachable!(),
         }
@@ -127719,6 +128188,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                         continue;
                     }
                     let scaled = cs.m_cfn & bit != 0;
+                    let seen = if sim.obs { Some(obs_before(sim, prog, d, di)) } else { None };
                     // (a drone moved ahead is at the read it stands at now)
                     cs.m_sl &= !bit;
                     if tag != SE_COLD {
@@ -127741,6 +128211,9 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                             } else {
                                 apply_pure_read_body(sim, d, di, fe.active_count, rb);
                             }
+                            if let Some(b) = seen {
+                                obs_after(sim, fe, di, b, true);
+                            }
                             num2 += d.op - op0;
                             let nb = !bit;
                             fe.m_se &= nb;
@@ -127760,6 +128233,9 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                         let plain_move = tag == SE_MOVE && (sim.fast_move_ok || sim.fast_maze_ok);
                         let old_od = sim.op_duration;
                         let ops_res: R<i64> = apply_hot_se::<AVX2>(sim, d, di, fe.active_count, rb);
+                        if let Some(b) = seen {
+                            obs_after(sim, fe, di, b, ops_res.is_ok());
+                        }
                         match ops_res {
                             Ok(ops_i) => {
                                 if scaled {
@@ -127838,7 +128314,11 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                     }
                     let op0 = d.op;
                     let old_od = sim.op_duration;
-                    match apply_cold_se_multi(sim, fe, const_strs, di, g, may_wake_spin, may_wake_cell, mut_cell, mut_items, mut_flags, &mut num2, &mut di_mask) {
+                    let applied = apply_cold_se_multi(sim, fe, const_strs, di, g, may_wake_spin, may_wake_cell, mut_cell, mut_items, mut_flags, &mut num2, &mut di_mask);
+                    if let Some(b) = seen {
+                        obs_after(sim, fe, di, b, !sim.has_error);
+                    }
+                    match applied {
                         Ok(true) => return true,
                         Ok(false) => {
                             if scaled && !fe.drone_ptrs[di].is_null() {
@@ -129592,7 +130072,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
         let lut_ok = sim.tweak.compute == 1.0;
 
         // Dedicated single-drone fast loop (outlined to keep multi-drone hot loop tiny in L1i)
-        if fe.active_count == 1 && !(cfn_on() && cfn_need()) {
+        if fe.active_count == 1 && !(cfn_on() && cfn_need()) && !sim.obs {
             if let Some(stop) = execute_one_chunk_single::<AVX2>(
                 sim, fe, prog,
                 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
@@ -129691,7 +130171,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                         const_strs, num,
                     );
                 }
-                if cfn_on() && cfn_need() {
+                if cfn_on() && cfn_need() || sim.obs {
                     // (a held drone's program ended in the pass the others are still in)
                     let first = !fe.m_hold;
                     fe.m_hold = 0;
@@ -131423,6 +131903,7 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
                     loop_rec_multi: Vec::new(),
                     ov_cache: OV_KEY_CACHE_EMPTY,
                     cfn_n: CFN_ONE,
+                    end_pos: 0,
                     cfn_k: 0,
                     cfn_u: 0,
                     cfn_c: 0,
@@ -133351,6 +133832,7 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
     }
     sim.recompute_fast_flags();
     sim.use_fast = fast_exec::can_use(cfg, &sim);
+    sim.obs = sim.use_fast && (sim.prof.is_some() || sim.audit.is_some());
     let main_prog = if sim.use_fast && script_defines.is_empty() {
         match fast_exec::get_or_load_fast_path(&cfg.script, &name)? {
             Some(p) => ScriptProg::Fast(p),
@@ -133416,6 +133898,7 @@ fn run_once_inner(cfg: &Config, seed: i32) -> R<RunResult> {
         && !rtrace::on()
         && !cfn_on()
         && !cln_on()
+        && !cov_on()
         && !check::probes_on()
         && cactus_lb_diag_level() == 0
         && sim.replay.is_none()
@@ -134963,6 +135446,7 @@ fn run_rounds(cfgs: &[Config], first_seed: i32, plan: &seq_stop::Plan, workers: 
         && !rtrace::on()
         && !cfn_on()
         && !cln_on()
+        && !cov_on()
         && !check::probes_on();
     fast_exec::clear_batch_base();
     fast_exec::prefix_opt::end_batch();
@@ -135205,6 +135689,7 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
         && !rtrace::on()
         && !cfn_on()
         && !cln_on()
+        && !cov_on()
         && !check::probes_on();
     // For large fixed-seed multi-script runs (>64 seeds, <=32 scripts), execute in 64-seed
     // windows so prefix snapshots stay bounded in RAM while covering 100% of seeds.
@@ -136421,8 +136906,11 @@ fn main() {
                 Ok(p) => stop_early = Some(p),
                 Err(e) => fail(&e),
             },
-            "--profile" => profile = true,
-            "--audit" => audit = true,
+            "--profile" | "--audit" => {
+                profile |= a == "--profile";
+                audit |= a == "--audit";
+                OBS_ON.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             "--trace" => traces.push(val()),
             "--whatif" => whatif = true,
             "--whatif-step" => whatif_step = val().parse().unwrap_or_else(|_| fail("--whatif-step needs a number")),
