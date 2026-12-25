@@ -1393,7 +1393,7 @@ def _run_3x3():
 				harvest()
 			move(East)
 			x = 0
-	clim = 64
+	clim = 68
 	w3 = 0.01
 	c1_s3b = False
 	while not t1:
@@ -1483,7 +1483,7 @@ def _run_3x3():
 		if t1:
 			break
 		chk_c1 = num_items(ITEM_CARROT) >= 88 and num_items(ITEM_WOOD) >= 35
-		need_h = num_items(ITEM_HAY) < 55
+		need_h = num_items(ITEM_HAY) < 35
 		for mv in (South, South, (West, East)[need_h]):
 			if can_harvest():
 				harvest()
@@ -2011,7 +2011,7 @@ def power_mini():
 		if get_ground_type() != GROUND_SOIL:
 			till()
 		plant(ENTITY_SUNFLOWER)
-		if get_water() < 0.28:
+		if get_water() < 0.22:
 			use_item(ITEM_WATER)
 		c = px * 7 + py
 		if not (py - px) % 4:
@@ -2915,7 +2915,7 @@ def _run_4x4():
 			if ih < 324:
 				last_d3 = True
 				iw = num_items(ITEM_WOOD)
-				if iw < 850:
+				if iw < 800:
 					if ih < 180:
 						if iw < 500:
 							nc2 = e_4_d3_4(nc2)
@@ -2945,7 +2945,7 @@ def _run_4x4():
 			else:
 				last_d3 = False
 				iw = num_items(ITEM_WOOD)
-				if 10 <= iw < 850:
+				if 10 <= iw < 800:
 					nc2 = e_4_c3_d1w(nc2)
 				elif iw < 10:
 					for s4 in r4s:
@@ -3013,7 +3013,7 @@ def _run_4x4():
 										if can_harvest():
 											harvest()
 											plant(ENTITY_CARROT)
-										if get_water() < 0.3:
+										if get_water() < 0.27:
 											use_item(ITEM_WATER)
 										move(East)
 								else:
@@ -3029,7 +3029,7 @@ def _run_4x4():
 										if can_harvest():
 											harvest()
 											plant(ENTITY_CARROT)
-										if get_water() < 0.3:
+										if get_water() < 0.27:
 											use_item(ITEM_WATER)
 										move(East)
 								continue
@@ -5644,9 +5644,9 @@ def sun_plant2(i, d, wet, b):
 					else:
 						t_bar = (t_pre + get_time()) * 0.5
 					t0 = t_bar + act_p * 0.8
-					fd = act_p * 1.8
+					fd = act_p * 1.3
 					if b >= 5:
-						fd = act_p * 3.1
+						fd = act_p * 2.4
 					elif b >= 3:
 						fd = act_p * 2.2
 					elif b == 1:
@@ -5660,7 +5660,7 @@ def sun_plant2(i, d, wet, b):
 								continue
 							if get_entity_type() == ENTITY_SUNFLOWER:
 								harvest()
-					t_mz = t0 + 6 * fd + act_p * 4.0
+					t_mz = t0 + 6 * fd + act_p * 3.8
 					if not b:
 						t_mz = t_bar + act_p * 3
 					_sd = SUNFLOWER_CHAIN_MAZE_DATA
