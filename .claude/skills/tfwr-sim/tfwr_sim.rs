@@ -51046,6 +51046,13 @@ mod fast_exec {
         let jit_key = if let Some(Some(jm)) = p.jit.get() {
             jm.flush_disk_cache(&p);
             jm.batch_jit_key()
+        } else if prefix_opt::base_prog_is(&p) {
+            if let Some(wjm) = prefix_opt::get_watch_jit() {
+                wjm.flush_disk_cache(&p);
+                wjm.batch_jit_key()
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -51077,6 +51084,12 @@ mod fast_exec {
             if let Some(Some(jm)) = p.jit.get() {
                 if let Some(pt) = jm.cached_prog_types() {
                     let _ = base_ptypes.set(pt);
+                }
+            } else if prefix_opt::base_prog_is(&p) {
+                if let Some(wjm) = prefix_opt::get_watch_jit() {
+                    if let Some(pt) = wjm.cached_prog_types() {
+                        let _ = base_ptypes.set(pt);
+                    }
                 }
             }
         }
@@ -58233,17 +58246,24 @@ mod fast_exec {
                     if let Some((name, _)) = prog.content_key.get() {
                         let _t = icdiag::start(icdiag::PURE_INHERIT);
                         let fh = prog.fn_hashes();
-                        let old_key_opt = get_batch_base()
-                            .and_then(|bb| bb.pure_key)
-                            .filter(|&k| k != key)
-                            .or_else(|| read_latest(dir, name).filter(|&k| k != key))
-                            .or_else(|| {
-                                prog_cache::family_key_from_prog(prog)
-                                    .and_then(|f| read_latest_family(dir, f))
-                                    .filter(|&k| k != key)
-                            });
-                        if let Some(old_key) = old_key_opt {
+                        let mut cand_keys: [Option<run_cache::Key>; 3] = [
+                            get_batch_base().and_then(|bb| bb.pure_key).filter(|&k| k != key),
+                            read_latest(dir, name).filter(|&k| k != key),
+                            prog_cache::family_key_from_prog(prog)
+                                .and_then(|f| read_latest_family(dir, f))
+                                .filter(|&k| k != key),
+                        ];
+                        // Deduplicate while preserving priority order (batch base -> latest -> family)
+                        if cand_keys[1] == cand_keys[0] { cand_keys[1] = None; }
+                        if cand_keys[2] == cand_keys[0] || cand_keys[2] == cand_keys[1] { cand_keys[2] = None; }
+                        let mut found_backing = None;
+                        for old_key in cand_keys.into_iter().flatten() {
                             if let Some(backing) = map_file(&path_for(dir, old_key)) {
+                                found_backing = Some((old_key, backing));
+                                break;
+                            }
+                        }
+                        if let Some((old_key, backing)) = found_backing {
                                     match deserialize(old_key, backing, prog.funcs.len(), prog.global_names.len(), &mut l2, Some(fh)) {
                                         Some(heur_kept) => {
                                             let stored = l2.total_entries;
@@ -58274,8 +58294,7 @@ mod fast_exec {
                                             l2.disk_key = Some(key);
                                         }
                                     }
-                                }
-                            }
+                        }
                         }
                     }
                 }
@@ -60973,7 +60992,7 @@ mod fast_exec {
         let _t = icdiag::start(icdiag::PURE_PUBLISH);
         let fid = entry.fid;
         let total_ops = entry.total_ops;
-        let want_l2 = prog.multi_thread.load(std::sync::atomic::Ordering::Acquire) || pure_disk_enabled();
+        let want_l2 = prog.multi_thread.load(std::sync::atomic::Ordering::Acquire) || (pure_disk_enabled() && !prog.ephemeral);
         if want_l2 {
             if prog.pure_disk_pending.load(std::sync::atomic::Ordering::Acquire) {
                 pure_disk::ensure_loaded(prog);
@@ -94477,33 +94496,42 @@ mod fast_exec {
                     // Records of an earlier version of the script (or the batch base, or structural family)
                     // are reused between programs without tier-2 regions.
                     if tier2.is_none() && inherit_enabled() {
-                        if !prog.ephemeral && !is_watched {
+                        if !prog.ephemeral {
                             latest_path = jit_cache::latest_path(prog, cpu_features, opt_mask);
                             latest_family_path = jit_cache::latest_family_path(prog, cpu_features, opt_mask);
                         }
                         if dc.is_none() {
-                            let pk_opt = get_batch_base()
-                                .and_then(|bb| bb.jit_key)
-                                .filter(|&(pk, cf, om)| pk != k && cf == cpu_features && om == opt_mask)
-                                .map(|(pk, _, _)| pk)
-                                .or_else(|| {
-                                    let lp = latest_path.as_deref().map(std::borrow::Cow::Borrowed).or_else(|| {
-                                        jit_cache::latest_path(prog, cpu_features, opt_mask).map(std::borrow::Cow::Owned)
-                                    });
-                                    lp.as_deref().and_then(jit_cache::read_latest).filter(|&pk| pk != k)
-                                })
-                                .or_else(|| {
-                                    let lfp = latest_family_path.as_deref().map(std::borrow::Cow::Borrowed).or_else(|| {
-                                        jit_cache::latest_family_path(prog, cpu_features, opt_mask).map(std::borrow::Cow::Owned)
-                                    });
-                                    lfp.as_deref().and_then(jit_cache::read_latest).filter(|&pk| pk != k)
+                            let lp_key = {
+                                let lp = latest_path.as_deref().map(std::borrow::Cow::Borrowed).or_else(|| {
+                                    jit_cache::latest_path(prog, cpu_features, opt_mask).map(std::borrow::Cow::Owned)
                                 });
-                            if let Some(pk) = pk_opt {
-                                inherit = jit_cache::open(pk, None, stub_labels.len());
+                                lp.as_deref().and_then(jit_cache::read_latest).filter(|&pk| pk != k)
+                            };
+                            let lfp_key = {
+                                let lfp = latest_family_path.as_deref().map(std::borrow::Cow::Borrowed).or_else(|| {
+                                    jit_cache::latest_family_path(prog, cpu_features, opt_mask).map(std::borrow::Cow::Owned)
+                                });
+                                lfp.as_deref().and_then(jit_cache::read_latest).filter(|&pk| pk != k)
+                            };
+                            let mut cand_pks: [Option<run_cache::Key>; 3] = [
+                                get_batch_base()
+                                    .and_then(|bb| bb.jit_key)
+                                    .filter(|&(pk, cf, om)| pk != k && cf == cpu_features && om == opt_mask)
+                                    .map(|(pk, _, _)| pk),
+                                lp_key,
+                                lfp_key,
+                            ];
+                            if cand_pks[1] == cand_pks[0] { cand_pks[1] = None; }
+                            if cand_pks[2] == cand_pks[0] || cand_pks[2] == cand_pks[1] { cand_pks[2] = None; }
+                            for pk in cand_pks.into_iter().flatten() {
+                                if let Some(ic) = jit_cache::open(pk, None, stub_labels.len()) {
+                                    inherit = Some(ic);
+                                    break;
+                                }
                             }
                         }
                     }
-                    (if is_watched { None } else { Some(k) }, dc)
+                    (Some(k), dc)
                 } else {
                     (None, None)
                 }
@@ -109624,7 +109652,7 @@ mod fast_exec {
                     (ho, co)
                 };
 
-                if self.cache_key.is_some() {
+                if self.cache_key.is_some() && fn_watches.is_empty() {
                     let hsnap = a.resolve_fixups_and_snapshot(1, hot_off, hot_off, cold_off);
                     let csnap = cold.resolve_fixups_and_snapshot(2, cold_off, hot_off, cold_off);
                     if let (Some((hot_bytes, hot_relocs)), Some((cold_bytes, cold_relocs))) = (hsnap, csnap) {
@@ -132539,6 +132567,14 @@ uint32_t t2_move_fn(JitCtx *ctx, uint64_t dir_v, uint32_t next_pc, int64_t *op_p
             }
         }
 
+        pub fn base_prog_is(p: &Arc<FProgram>) -> bool {
+            BASE_PROG
+                .read()
+                .ok()
+                .and_then(|g| g.as_ref().map(|bp| Arc::ptr_eq(bp, p)))
+                .unwrap_or(false)
+        }
+
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
         pub fn get_watch_jit() -> Option<Arc<jit::JitModule>> {
             WATCH_JIT.read().ok().and_then(|g| g.clone())
@@ -137885,11 +137921,12 @@ fn run_rounds(cfgs: &[Config], first_seed: i32, plan: &seq_stop::Plan, workers: 
         && !check::probes_on();
     fast_exec::clear_batch_base();
     fast_exec::prefix_opt::end_batch();
-    let mut base_registered = false;
+    let mut base_flushed = false;
+    let mut prefix_prepared = false;
     if use_prefix && ns <= 32 && *plan.looks.last().unwrap_or(&0) >= 4 {
         let cpaths: Vec<std::path::PathBuf> = cfgs[1..].iter().map(|c| c.script.clone()).collect();
         fast_exec::prefix_opt::prepare_batch(&cfgs[0].script, &cpaths, use_ephemeral, workers);
-        base_registered = true;
+        prefix_prepared = true;
     }
     let mut lo = 0usize;
     for (look, &hi) in plan.looks.iter().enumerate() {
@@ -137929,12 +137966,12 @@ fn run_rounds(cfgs: &[Config], first_seed: i32, plan: &seq_stop::Plan, workers: 
                     stopped[0] = true;
                 }
             }
-            if !base_registered {
+            if !base_flushed {
                 fast_exec::register_batch_base(&cfgs[0].script);
-                if use_prefix {
+                if use_prefix && !prefix_prepared {
                     fast_exec::prefix_opt::register_base_from_path(&cfgs[0].script);
                 }
-                base_registered = true;
+                base_flushed = true;
             }
             if stopped[0] {
                 if use_prefix {
@@ -138148,14 +138185,15 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
         let mut cur_rec = rec_idx;
         fast_exec::clear_batch_base();
         fast_exec::prefix_opt::end_batch();
-        let mut base_registered = false;
+        let mut base_flushed = false;
+        let mut prefix_prepared = false;
         if total_n >= 4 {
             let cpaths: Vec<std::path::PathBuf> = (0..ns)
                 .filter(|&i| i != cur_rec)
                 .map(|i| cfgs[i].script.clone())
                 .collect();
             fast_exec::prefix_opt::prepare_batch(&cfgs[cur_rec].script, &cpaths, use_ephemeral, workers);
-            base_registered = true;
+            prefix_prepared = true;
         }
         let mut w0 = 0usize;
         while w0 < total_n {
@@ -138169,11 +138207,12 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
                         .filter(|&i| i != cur_rec && !wstopped[i])
                         .map(|i| cfgs[i].script.clone())
                         .collect();
+                    base_flushed = false;
                     if !cpaths.is_empty() && (total_n - w0) >= 4 {
                         fast_exec::prefix_opt::prepare_batch(&cfgs[cur_rec].script, &cpaths, use_ephemeral, workers);
-                        base_registered = true;
+                        prefix_prepared = true;
                     } else {
-                        base_registered = false;
+                        prefix_prepared = false;
                     }
                 }
             }
@@ -138192,10 +138231,12 @@ fn run_leaderboards(cfgs: &[Config], first_seed: i32, fixed_runs: Option<i32>, w
                     wres[cur_rec].push((seed, r));
                     if failed { wstopped[cur_rec] = true; }
                 }
-                if !base_registered {
+                if !base_flushed {
                     fast_exec::register_batch_base(&cfgs[cur_rec].script);
-                    fast_exec::prefix_opt::register_base_from_path(&cfgs[cur_rec].script);
-                    base_registered = true;
+                    if !prefix_prepared {
+                        fast_exec::prefix_opt::register_base_from_path(&cfgs[cur_rec].script);
+                    }
+                    base_flushed = true;
                 }
             }
             fast_exec::set_batch_ephemeral(use_ephemeral);
