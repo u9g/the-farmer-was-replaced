@@ -9148,7 +9148,7 @@ def mz_wait_md(goal, per, cost, g0):
 			continue
 		go_for = False
 		adj_k = -1
-		cfr = False
+		tq = None
 		if c != last:
 			last = c
 			g_now = num_items(ITEM_GOLD)
@@ -9396,11 +9396,11 @@ def mz_wait_md(goal, per, cost, g0):
 					t = measure()
 					while True:
 						if t not in lt1:
-							cfr = True
+							tq = t
 							break
 						t = measure()
 						if t not in lt1:
-							cfr = True
+							tq = t
 							break
 						if get_time() >= deadline:
 							go_for = True
@@ -9452,11 +9452,11 @@ def mz_wait_md(goal, per, cost, g0):
 						t = measure()
 						while True:
 							if t not in lt1:
-								cfr = True
+								tq = t
 								break
 							t = measure()
 							if t not in lt1:
-								cfr = True
+								tq = t
 								break
 							if get_time() >= deadline:
 								lgo = True
@@ -9480,59 +9480,59 @@ def mz_wait_md(goal, per, cost, g0):
 						t = measure()
 						while t in lt1:
 							t = measure()
-						cfr = True
+						tq = t
 					else:
 						t = measure()
 						while t in lt1:
 							t = measure()
 						pref_t = t
 						continue
-		if cfr:
-			if t in fast_p:
-				c, fpk, frp = fast_p[t]
-				for d in fpk:
-					move(d)
-				fok = use_item(ITEM_WEIRD_SUBSTANCE, cost)
-				cur = c
-				if fok:
-					g_now += per
-					if g_now >= goal_h4:
-						fast_p = {}
-					last = -1
-					nt = measure()
-					if nt in own_t:
-						pref_t = nt
-						continue
-					if nt:
-						if g_now < lim_h4:
-							_cx, _cy = t
-							_nx, _ny = nt
-							if -3 <= _nx - _cx <= 3:
-								if -3 <= _ny - _cy <= 3:
-									cur, g_now, last, _gs_pt, med_st = mz_gs_post(cur, _cx, _cy, nt, cost, per, g_now, last, tm, prb, own_t, own_s, pend_wk, med_st, can_med, lim_h4)
-									if _gs_pt:
-										pref_t = _gs_pt
-										continue
-									if cur != c:
-										continue
-				else:
-					nt = -1
-					if mz_endh(lim, cost):
-						MAZE_CURRENT_TILE = cur
-						return 2
-					if measure():
-						if mz16_su(-1, c, t, fast_p):
-							med_st = 1
-				x, wk, brk, ow2 = mz_wh_prb(c, frp, nt, own_s, prb, tm, 16, 15, 240)
-				if ow2:
-					pref_t = ow2
-				if wk:
-					med_st, pr, _u = _free_slot_14(wk, brk, paths, 7, own_t, d2mv, fast_p or None, race_p, pend_wk, med_st, can_med)
-					if pr:
-						pref_t = pr
-				cur = x
-				continue
-			elif t in race_p:
+		if tq in fast_p:
+			c, fpk, frp = fast_p[t]
+			for d in fpk:
+				move(d)
+			fok = use_item(ITEM_WEIRD_SUBSTANCE, cost)
+			cur = c
+			if fok:
+				g_now += per
+				if g_now >= goal_h4:
+					fast_p = {}
+				last = -1
+				nt = measure()
+				if nt in own_t:
+					pref_t = nt
+					continue
+				if nt:
+					if g_now < lim_h4:
+						_cx, _cy = t
+						_nx, _ny = nt
+						if -3 <= _nx - _cx <= 3:
+							if -3 <= _ny - _cy <= 3:
+								cur, g_now, last, _gs_pt, med_st = mz_gs_post(cur, _cx, _cy, nt, cost, per, g_now, last, tm, prb, own_t, own_s, pend_wk, med_st, can_med, lim_h4)
+								if _gs_pt:
+									pref_t = _gs_pt
+									continue
+								if cur != c:
+									continue
+			else:
+				nt = -1
+				if mz_endh(lim, cost):
+					MAZE_CURRENT_TILE = cur
+					return 2
+				if measure():
+					if mz16_su(-1, c, t, fast_p):
+						med_st = 1
+			x, wk, brk, ow2 = mz_wh_prb(c, frp, nt, own_s, prb, tm, 16, 15, 240)
+			if ow2:
+				pref_t = ow2
+			if wk:
+				med_st, pr, _u = _free_slot_14(wk, brk, paths, 7, own_t, d2mv, fast_p or None, race_p, pend_wk, med_st, can_med)
+				if pr:
+					pref_t = pr
+			cur = x
+			continue
+		if tq:
+			if t in race_p:
 				if g_now < lim_h4:
 					rab, rat, rok = mz_do_race(race_p[t], t, cost)
 					cur = get_pos_x() + get_pos_y() * 16
